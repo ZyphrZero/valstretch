@@ -1,0 +1,280 @@
+// 可复用的主题化组件。参考 owu/wsl-dashboard 的组件拆分与
+// TouchArea 悬停 / 按下反馈、animate 过渡、选中态等交互写法。
+
+import { Theme } from "theme.slint";
+
+// 带标题的卡片容器。内容通过 @children 注入。
+export component Section inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;                 // 可选：标题前的图标字形
+    background: Theme.surface;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: Theme.shadow;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        if root.title != "": HorizontalLayout {
+            spacing: 7px;
+            alignment: start;
+            if root.icon != "": Text {
+                text: root.icon;
+                font-family: Theme.icon-font;
+                font-size: 15px;
+                color: Theme.accent;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: Theme.fs-h2;
+                font-weight: 600;
+                font-family: Theme.font-family;
+                vertical-alignment: center;
+            }
+        }
+
+        @children
+    }
+}
+
+// 主操作按钮：支持 primary / default 两种风格 + 悬停 / 按下 / 禁用态。
+export component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;                 // 可选：Segoe Fluent Icons 字形
+    in property <string> kind: "default";      // "primary" | "default"
+    in property <bool> enabled: true;
+    callback clicked();
+
+    property <bool> is-primary: kind == "primary";
+
+    height: 34px;
+    border-radius: Theme.radius-md;
+    border-width: is-primary ? 0px : 1px;
+    border-color: Theme.border-strong;
+    opacity: enabled ? 1.0 : 0.55;
+    background: !enabled ? (is-primary ? Theme.accent-pressed : Theme.surface-inset)
+        : is-primary
+            ? (touch.pressed ? Theme.accent-pressed : (touch.has-hover ? Theme.accent-hover : Theme.accent))
+            : (touch.pressed ? Theme.selected-bg : (touch.has-hover ? Theme.hover-bg : Theme.surface));
+
+    animate background { duration: 120ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: root.icon != "" ? 13px : 16px;
+        padding-right: 16px;
+        spacing: 7px;
+        alignment: center;
+        if root.icon != "": Text {
+            text: root.icon;
+            font-family: Theme.icon-font;
+            font-size: 14px;
+            color: !root.enabled ? Theme.text-muted
+                : (root.is-primary ? Theme.accent-text : Theme.text-secondary);
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.text;
+            color: !root.enabled ? Theme.text-muted
+                : (root.is-primary ? Theme.accent-text : Theme.text-primary);
+            font-size: Theme.fs-body;
+            font-family: Theme.font-family;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: root.text;
+}
+
+// 分辨率预设小标签：选中时用主色高亮。
+export component PresetChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: selected ? Theme.accent : Theme.border-strong;
+    background: selected ? Theme.accent-soft
+        : (touch.pressed ? Theme.selected-bg : (touch.has-hover ? Theme.hover-bg : Theme.surface));
+
+    animate background, border-color { duration: 120ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: root.selected ? Theme.accent : Theme.text-secondary;
+            font-size: Theme.fs-small;
+            font-family: Theme.font-family;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 状态胶囊：游戏运行时变绿并显示圆点。
+export component StatusPill inherits Rectangle {
+    in property <bool> running: false;
+    in property <string> text;
+
+    height: 30px;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: running ? Theme.success : Theme.border;
+    background: running ? Theme.success-bg : Theme.surface;
+
+    animate background, border-color { duration: 200ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+
+        Text {
+            text: root.text;
+            color: root.running ? Theme.success : Theme.text-secondary;
+            font-size: Theme.fs-small;
+            font-family: Theme.font-family;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// 主题化开关：轨道用主色 / 中性灰，滑块恒为白色（不会随暗色变黑），带滑动动画。
+export component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled();
+
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    background: checked ? Theme.accent : Theme.border-strong;
+    animate background { duration: 150ms; easing: ease-out; }
+
+    // 滑块（始终白色）
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: #ffffff;
+        y: (parent.height - self.height) / 2;
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000055;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+// 无边框窗口的标题栏按钮（最小化 / 关闭）。
+export component WindowButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> danger: false; // 关闭按钮悬停变红
+    callback clicked();
+
+    width: 46px;
+    background: touch.has-hover ? (danger ? #e81123 : Theme.hover-bg) : transparent;
+    animate background { duration: 100ms; }
+
+    Text {
+        text: root.icon;
+        font-family: Theme.icon-font;
+        font-size: 10px;
+        color: (root.danger && touch.has-hover) ? #ffffff : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 浮层提示（toast）：由外部控制 shown，淡入淡出；可点关闭手动消除。
+export component Toast inherits Rectangle {
+    in property <string> text;
+    in property <bool> shown: false;
+    callback dismiss();
+
+    height: 42px;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    background: Theme.surface;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #00000066;
+    clip: true;
+    opacity: shown ? 1.0 : 0.0;
+    // 隐藏时彻底不可见，避免其关闭按钮在透明状态下仍拦截点击。
+    visible: self.opacity > 0.01;
+
+    animate opacity { duration: 220ms; easing: ease-out; }
+
+    HorizontalLayout {
+        spacing: 10px;
+
+        // 左侧主色条
+        Rectangle {
+            width: 3px;
+            background: Theme.accent;
+        }
+        Text {
+            text: root.text;
+            color: Theme.text-primary;
+            font-size: Theme.fs-body;
+            font-family: Theme.font-family;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        // 关闭按钮
+        close-ta := TouchArea {
+            width: 34px;
+            mouse-cursor: pointer;
+            clicked => {
+                root.dismiss();
+            }
+            Text {
+                text: "\u{E8BB}";
+                font-family: Theme.icon-font;
+                font-size: 10px;
+                color: close-ta.has-hover ? Theme.text-primary : Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

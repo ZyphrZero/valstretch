@@ -1,0 +1,897 @@
+import { LineEdit, SpinBox, CheckBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Section, ActionButton, PresetChip, Toast, WindowButton, ToggleSwitch } from "components.slint";
+
+export component AppWindow inherits Window {
+    title: "VALORANT-STRETCHED";
+    no-frame: true;
+    preferred-width: 780px;
+    preferred-height: 960px;
+    min-width: 680px;
+    min-height: 820px;
+    // 透明背景 + 外层圆角裁剪 = 圆角窗口
+    background: transparent;
+
+    // ---- 与 Rust 交互的属性（名称保持不变） ----
+    in-out property <string> config-root;
+    in-out property <int> target-width: 1440;
+    in-out property <int> target-height: 1080;
+    in-out property <bool> auto-mode: false;
+
+    in property <string> status-text: "空闲";
+    in property <string> current-res: "未知";
+    in property <string> original-res: "未知";
+    in-out property <string> log-text;
+    in property <[string]> ini-files;
+    in property <bool> game-running: false;
+
+    // ---- 回调（名称保持不变） ----
+    callback browse-folder();
+    callback detect-files();
+    callback apply-config();
+    callback restore-config();
+    callback auto-mode-toggled(bool);
+
+    // ---- 无边框窗口控制回调 ----
+    callback move-window(length, length);
+    callback minimize-window();
+    callback close-window();
+
+    // ---- 文件预览 ----
+    in property <string> preview-title;
+    in property <string> preview-content;
+    in-out property <bool> preview-visible: false;
+    callback preview-file(string);
+    callback open-file-external(string);
+
+    // ---- 鼠标灵敏度换算 ----
+    in-out property <string> sens-input;
+    in property <string> sens-output: "—";
+    callback convert-sens(string);
+
+    // ---- 关于页面 ----
+    in property <string> app-version: "0.1.0";
+    in-out property <bool> about-visible: false;
+
+    // ---- 明暗切换动画 ----
+    // 用带动画的本地因子驱动全局 Theme.t，让所有颜色平滑过渡。
+    property <float> theme-t: Theme.dark-mode ? 1.0 : 0.0;
+    animate theme-t { duration: 260ms; easing: ease-in-out; }
+    changed theme-t => { Theme.t = root.theme-t; }
+
+    // ---- 浮层提示内部状态 ----
+    property <string> toast-message;
+    property <bool> toast-shown: false;
+
+    // ---- 关于页面内容 ----
+    property <[string]> about-tech: ["Rust", "Slint", "Win32 GDI", "sysinfo"];
+    property <[string]> about-features: [
+        "自动定位 GameUserSettings.ini 并改写为真实拉伸配置（自动备份 .valbak）",
+        "一键应用 / 恢复，幂等改写并保留 CRLF 换行风格",
+        "自动模式：游戏启动时自动应用、退出时自动还原",
+        "自动切换桌面分辨率，并将 GPU 缩放设为全屏以消除黑边",
+        "16:9 → 4:3 鼠标灵敏度换算（×0.815）",
+    ];
+
+    changed status-text => {
+        root.toast-message = root.status-text;
+        root.toast-shown = true;
+        toast-timer.running = true;
+    }
+
+    toast-timer := Timer {
+        interval: 2600ms;
+        running: false;
+        triggered => {
+            root.toast-shown = false;
+            toast-timer.running = false;
+        }
+    }
+
+    // 整窗外框：圆角 + 1px 描边，clip 让内部(含标题栏)裁出圆角
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.background;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        border-radius: Theme.radius-window;
+        clip: true;
+
+        VerticalLayout {
+            padding: 0px;
+            spacing: 0px;
+
+            // ===== 自定义标题栏（无边框、可拖动） =====
+            Rectangle {
+                height: 40px;
+                background: Theme.surface;
+
+                // 底层拖动区（点击空白处拖动窗口）
+                TouchArea {
+                    moved => {
+                        root.move-window(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                    }
+                }
+
+                // 标题栏下边线
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    spacing: 10px;
+
+                    // Logo + 标题
+                    Rectangle {
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 4px;
+                        background: Theme.accent;
+                    }
+                    Text {
+                        text: "VALORANT-STRETCHED";
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-body;
+                        font-weight: 600;
+                        font-family: Theme.font-family;
+                        vertical-alignment: center;
+                    }
+
+                    // 中间留白（拖动区）
+                    Rectangle { horizontal-stretch: 1; }
+
+                    // 深浅色切换
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "\u{E706}";
+                            font-family: Theme.icon-font;
+                            font-size: 14px;
+                            color: Theme.dark-mode ? Theme.text-muted : Theme.accent;
+                            vertical-alignment: center;
+                        }
+                        ToggleSwitch {
+                            checked <=> Theme.dark-mode;
+                        }
+                        Text {
+                            text: "\u{E708}";
+                            font-family: Theme.icon-font;
+                            font-size: 14px;
+                            color: Theme.dark-mode ? Theme.accent : Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // 关于本工具
+                    WindowButton {
+                        icon: "\u{E946}";
+                        clicked => { root.about-visible = true; }
+                    }
+
+                    // 窗口按钮：最小化 / 关闭
+                    WindowButton {
+                        icon: "\u{E921}";
+                        clicked => { root.minimize-window(); }
+                    }
+                    WindowButton {
+                        icon: "\u{E8BB}";
+                        danger: true;
+                        clicked => { root.close-window(); }
+                    }
+                }
+            }
+
+            // ===== 内容区 =====
+            VerticalLayout {
+                padding: 16px;
+                spacing: 14px;
+
+                // 状态信息条（顶部）
+                Rectangle {
+                    height: 40px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    drop-shadow-blur: 12px;
+                    drop-shadow-color: Theme.shadow;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 10px;
+                        Text {
+                            text: "状态";
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-small;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.status-text;
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-body;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 1px;
+                            background: Theme.border;
+                        }
+                        Text {
+                            text: "当前桌面分辨率";
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-small;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.current-res;
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-body;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 1px;
+                            background: Theme.border;
+                        }
+                        Text {
+                            text: "原始桌面分辨率";
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-small;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.original-res;
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-body;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+
+                // ① VALORANT 安装目录
+                Section {
+                    title: "VALORANT 安装目录";
+                    icon: "\u{E8B7}";
+                    VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                placeholder-text: "例如: F:\\Riot Games\\VALORANT";
+                                text <=> root.config-root;
+                                horizontal-stretch: 1;
+                            }
+                            ActionButton {
+                                text: "浏览…";
+                                icon: "\u{ED25}";
+                                clicked => { root.browse-folder(); }
+                            }
+                            ActionButton {
+                                text: "检测配置文件";
+                                icon: "\u{E721}";
+                                kind: "primary";
+                                enabled: root.config-root != "";
+                                clicked => { root.detect-files(); }
+                            }
+                        }
+                        Text {
+                            text: "已检测到 " + root.ini-files.length + " 个 GameUserSettings.ini";
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-small;
+                            font-family: Theme.font-family;
+                        }
+
+                        // 空状态提示
+                        if root.ini-files.length == 0: Rectangle {
+                            height: 42px;
+                            border-radius: Theme.radius-md;
+                            background: Theme.surface-inset;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            HorizontalLayout {
+                                alignment: center;
+                                Text {
+                                    text: "暂无配置文件。填写 VALORANT 目录后点击「检测配置文件」。";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-small;
+                                    font-family: Theme.font-family;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // 检测到的文件，逐个行卡片（点击可预览内容、长路径自动换行）
+                        for f in root.ini-files: Rectangle {
+                            border-radius: Theme.radius-sm;
+                            background: row-touch.has-hover ? Theme.hover-bg : Theme.surface-inset;
+                            border-width: 1px;
+                            border-color: row-touch.has-hover ? Theme.border-strong : Theme.border;
+                            animate background, border-color { duration: 120ms; easing: ease-out; }
+
+                            row-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.preview-file(f); }
+                            }
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 8px;
+                                Text {
+                                    text: "\u{E7C3}";
+                                    font-family: Theme.icon-font;
+                                    font-size: 14px;
+                                    color: Theme.accent;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: f;
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.fs-small;
+                                    font-family: Theme.font-family;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                                Text {
+                                    text: "\u{E7B3}";
+                                    font-family: Theme.icon-font;
+                                    font-size: 14px;
+                                    color: row-touch.has-hover ? Theme.accent : Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ② 目标分辨率
+                Section {
+                    title: "目标分辨率（推荐标准 4:3 分辨率预设）";
+                    icon: "\u{E7F4}";
+                    VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Text { text: "宽度 X"; color: Theme.text-secondary; font-family: Theme.font-family; vertical-alignment: center; }
+                            SpinBox {
+                                minimum: 1;
+                                maximum: 16000;
+                                value <=> root.target-width;
+                                width: 130px;
+                            }
+                            Text { text: "高度 Y"; color: Theme.text-secondary; font-family: Theme.font-family; vertical-alignment: center; }
+                            SpinBox {
+                                minimum: 1;
+                                maximum: 16000;
+                                value <=> root.target-height;
+                                width: 130px;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text { text: "常用预设"; color: Theme.text-muted; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
+                            PresetChip {
+                                text: "1440×1080";
+                                selected: root.target-width == 1440 && root.target-height == 1080;
+                                clicked => { root.target-width = 1440; root.target-height = 1080; }
+                            }
+                            PresetChip {
+                                text: "1280×960";
+                                selected: root.target-width == 1280 && root.target-height == 960;
+                                clicked => { root.target-width = 1280; root.target-height = 960; }
+                            }
+                            PresetChip {
+                                text: "1280×1024";
+                                selected: root.target-width == 1280 && root.target-height == 1024;
+                                clicked => { root.target-width = 1280; root.target-height = 1024; }
+                            }
+                            PresetChip {
+                                text: "1680×1050";
+                                selected: root.target-width == 1680 && root.target-height == 1050;
+                                clicked => { root.target-width = 1680; root.target-height = 1050; }
+                            }
+                        }
+                    }
+                }
+
+                // ③ 手动操作 & ④ 自动模式
+                HorizontalLayout {
+                    spacing: 12px;
+                    Section {
+                        title: "手动操作 (仅修改 ini)";
+                        icon: "\u{E70F}";
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ActionButton {
+                                text: "应用拉伸配置";
+                                icon: "\u{E73E}";
+                                kind: "primary";
+                                enabled: root.ini-files.length > 0;
+                                clicked => { root.apply-config(); }
+                            }
+                            ActionButton {
+                                text: "恢复原始配置";
+                                icon: "\u{E7A7}";
+                                enabled: root.ini-files.length > 0;
+                                clicked => { root.restore-config(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                    Section {
+                        title: "自动模式";
+                        icon: "\u{E895}";
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                CheckBox {
+                                    checked <=> root.auto-mode;
+                                    toggled => { root.auto-mode-toggled(self.checked); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.auto-mode = !root.auto-mode;
+                                        root.auto-mode-toggled(root.auto-mode);
+                                    }
+                                    Text {
+                                        text: "检测到 VALORANT 启动时自动应用 / 退出时自动恢复";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-body;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ⑤ 鼠标灵敏度换算
+                Section {
+                    title: "鼠标灵敏度换算 (16:9 → 4:3)";
+                    icon: "\u{E713}";
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: "16:9 灵敏度";
+                            color: Theme.text-secondary;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        LineEdit {
+                            placeholder-text: "如 0.4";
+                            text <=> root.sens-input;
+                            width: 120px;
+                            edited(t) => { root.convert-sens(t); }
+                        }
+                        Text {
+                            text: "× 0.815 =";
+                            color: Theme.text-muted;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.sens-output;
+                            color: Theme.accent;
+                            font-size: Theme.fs-h2;
+                            font-weight: 700;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "(4:3 灵敏度)";
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-small;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+
+                // 日志区
+                Section {
+                    title: "运行日志";
+                    icon: "\u{E7C3}";
+                    vertical-stretch: 1;
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 200px;
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface-inset;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        ScrollView {
+                            VerticalLayout {
+                                padding: 8px;
+                                Text {
+                                    text: root.log-text;
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.fs-small;
+                                    font-family: Theme.font-family;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // —— 浮层提示（顶部居中，可手动关闭，不遮挡日志） ——
+    Toast {
+        text: root.toast-message;
+        shown: root.toast-shown;
+        width: min(440px, root.width - 40px);
+        x: (root.width - self.width) / 2;
+        y: 48px;
+        dismiss => {
+            root.toast-shown = false;
+            toast-timer.running = false;
+        }
+    }
+
+    // —— 配置文件预览弹窗 ——
+    if root.preview-visible: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000099;
+
+        // 点击遮罩关闭
+        TouchArea {
+            clicked => { root.preview-visible = false; }
+        }
+
+        Rectangle {
+            width: min(700px, root.width - 80px);
+            height: min(540px, root.height - 120px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-radius: Theme.radius-lg;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #000000aa;
+            clip: true;
+
+            // 吸收卡片内部点击，避免穿透到遮罩
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "\u{E7C3}";
+                        font-family: Theme.icon-font;
+                        font-size: 15px;
+                        color: Theme.accent;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "配置文件预览";
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-h2;
+                        font-weight: 600;
+                        font-family: Theme.font-family;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    WindowButton {
+                        icon: "\u{E8BB}";
+                        danger: true;
+                        clicked => { root.preview-visible = false; }
+                    }
+                }
+
+                Text {
+                    text: root.preview-title;
+                    color: Theme.text-muted;
+                    font-size: Theme.fs-small;
+                    font-family: Theme.font-family;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-inset;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    ScrollView {
+                        VerticalLayout {
+                            padding: 10px;
+                            Text {
+                                text: root.preview-content;
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-small;
+                                font-family: Theme.mono-family;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    ActionButton {
+                        text: "用记事本打开";
+                        icon: "\u{E70F}";
+                        clicked => { root.open-file-external(root.preview-title); }
+                    }
+                    ActionButton {
+                        text: "关闭";
+                        kind: "primary";
+                        clicked => { root.preview-visible = false; }
+                    }
+                }
+            }
+        }
+    }
+
+    // —— 关于本工具弹窗 ——
+    if root.about-visible: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000099;
+
+        // 点击遮罩关闭
+        TouchArea {
+            clicked => { root.about-visible = false; }
+        }
+
+        Rectangle {
+            width: min(560px, root.width - 80px);
+            height: min(600px, root.height - 120px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-radius: Theme.radius-lg;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #000000aa;
+            clip: true;
+
+            // 吸收卡片内部点击，避免穿透到遮罩
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
+
+                // —— 顶部品牌横幅 ——
+                Rectangle {
+                    height: 100px;
+                    background: Theme.surface-inset;
+
+                    // 横幅底边线
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    HorizontalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+
+                        // Logo
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 56px;
+                                height: 56px;
+                                border-radius: Theme.radius-md;
+                                background: Theme.accent;
+                                drop-shadow-blur: 14px;
+                                drop-shadow-color: Theme.accent-soft;
+                                Text {
+                                    text: "VS";
+                                    color: Theme.accent-text;
+                                    font-size: Theme.fs-title;
+                                    font-weight: 800;
+                                    font-family: Theme.font-family;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // 名称 + 版本
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            Text {
+                                text: "VALORANT-STRETCHED";
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-title;
+                                font-weight: 700;
+                                font-family: Theme.font-family;
+                            }
+                            Text {
+                                text: "真实拉伸分辨率工具  ·  v" + root.app-version;
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-small;
+                                font-family: Theme.font-family;
+                            }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; }
+
+                        // 关闭按钮
+                        VerticalLayout {
+                            alignment: start;
+                            WindowButton {
+                                height: 36px;
+                                icon: "\u{E8BB}";
+                                danger: true;
+                                clicked => { root.about-visible = false; }
+                            }
+                        }
+                    }
+                }
+
+                // —— 可滚动内容区 ——
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.surface;
+                    ScrollView {
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 16px;
+
+                            // 简介
+                            Text {
+                                text: "一个使用 Rust + Slint 构建的 Windows 桌面小工具：自动把 VALORANT 改写为「真实拉伸」分辨率，并在游戏启动 / 退出时自动切换桌面分辨率与游戏配置。";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-body;
+                                font-family: Theme.font-family;
+                                wrap: word-wrap;
+                            }
+
+                            // 技术栈
+                            VerticalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "技术栈";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-small;
+                                    font-family: Theme.font-family;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    for t in root.about-tech: Rectangle {
+                                        height: 28px;
+                                        border-radius: Theme.radius-sm;
+                                        border-width: 1px;
+                                        border-color: Theme.accent;
+                                        background: Theme.accent-soft;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            Text {
+                                                text: t;
+                                                color: Theme.accent;
+                                                font-size: Theme.fs-small;
+                                                font-weight: 600;
+                                                font-family: Theme.font-family;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 主要功能
+                            VerticalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "主要功能";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-small;
+                                    font-family: Theme.font-family;
+                                }
+                                for feat in root.about-features: HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: "\u{E73E}";
+                                        font-family: Theme.icon-font;
+                                        font-size: 13px;
+                                        color: Theme.accent;
+                                    }
+                                    Text {
+                                        text: feat;
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+
+                            // 拉伸原理
+                            VerticalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "拉伸原理";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-small;
+                                    font-family: Theme.font-family;
+                                }
+                                Text {
+                                    text: "把桌面切换到标准 4:3 分辨率（如 1440×1080）并在游戏内关闭信箱黑边，即可获得真实拉伸画面，无需在显卡控制面板新增自定义分辨率。";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.fs-small;
+                                    font-family: Theme.font-family;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // —— 底部信息条 ——
+                Rectangle {
+                    height: 56px;
+                    background: Theme.surface-inset;
+
+                    // 顶边线
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        spacing: 10px;
+                        Text {
+                            text: "MIT 许可证  ·  仅适用于 Windows";
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-small;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                text: "关闭";
+                                kind: "primary";
+                                clicked => { root.about-visible = false; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

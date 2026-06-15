@@ -1,0 +1,396 @@
+// 发布版（Windows）不弹出控制台窗口。
+#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use vsg::config::{self, ResolutionConfig};
+use vsg::display;
+use vsg::monitor::{Monitor, MonitorConfig, MonitorEvent};
+use vsg::settings::Settings;
+
+slint::include_modules!();
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    let ui = AppWindow::new()?;
+
+    // 关于页面：注入编译期版本号。
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
+
+    // 载入已保存的设置。
+    let saved = Settings::load();
+    ui.set_config_root(saved.config_root.clone().into());
+    ui.set_target_width(saved.width as i32);
+    ui.set_target_height(saved.height as i32);
+
+    // 显示当前桌面分辨率（启动时当前即为原始分辨率）。
+    match display::get_current_resolution() {
+        Ok((w, h)) => {
+            ui.set_current_res(format!("{w} x {h}").into());
+            ui.set_original_res(format!("{w} x {h}").into());
+        }
+        Err(e) => log::warn!("读取当前分辨率失败: {e}"),
+    }
+
+    // 自动监控句柄（仅在 UI 线程访问）。
+    let monitor_slot: Rc<RefCell<Option<Monitor>>> = Rc::new(RefCell::new(None));
+
+    // 手动模式下，记录“应用前”的桌面分辨率，供「恢复原始配置」切回。
+    let saved_res_slot: Rc<RefCell<Option<(u32, u32)>>> = Rc::new(RefCell::new(None));
+
+    push_log(&ui, "程序已启动。请填写 VALORANT 安装目录并点击“检测配置文件”。");
+
+    // ---- 浏览文件夹 ----
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_browse_folder(move || {
+            let ui = ui_weak.unwrap();
+            if let Some(path) = browse_folder() {
+                ui.set_config_root(path.into());
+            }
+        });
+    }
+
+    // ---- 检测配置文件 ----
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_detect_files(move || {
+            let ui = ui_weak.unwrap();
+            let root = PathBuf::from(ui.get_config_root().to_string());
+            if root.as_os_str().is_empty() {
+                push_log(&ui, "请先填写 VALORANT 安装目录。");
+                return;
+            }
+            let files = config::find_ini_files(&root);
+            set_ini_files(&ui, &files);
+            push_log(
+                &ui,
+                &format!("Config 目录: {}", config::config_dir(&root).display()),
+            );
+            if files.is_empty() {
+                push_log(&ui, "未找到 GameUserSettings.ini，请确认 VALORANT 安装目录是否正确。");
+            } else {
+                push_log(&ui, &format!("检测到 {} 个配置文件。", files.len()));
+            }
+        });
+    }
+
+    // ---- 手动应用拉伸配置（改 ini + 切换桌面分辨率）----
+    {
+        let ui_weak = ui.as_weak();
+        let saved_res = saved_res_slot.clone();
+        ui.on_apply_config(move || {
+            let ui = ui_weak.unwrap();
+            let root = PathBuf::from(ui.get_config_root().to_string());
+            let w = ui.get_target_width().max(1) as u32;
+            let h = ui.get_target_height().max(1) as u32;
+            let res = ResolutionConfig::new(w, h);
+            let files = config::find_ini_files(&root);
+            set_ini_files(&ui, &files);
+            if files.is_empty() {
+                push_log(&ui, "未找到配置文件，无法应用。");
+                ui.set_status_text("未找到配置文件".into());
+                return;
+            }
+            let mut ok = 0usize;
+            for f in &files {
+                let r = config::create_backup(f).and_then(|_| config::apply_to_file(f, &res));
+                match r {
+                    Ok(()) => ok += 1,
+                    Err(e) => push_log(&ui, &format!("写入失败 {}: {e}", f.display())),
+                }
+            }
+            push_log(
+                &ui,
+                &format!(
+                    "已应用拉伸配置 ({w}x{h}) 到 {}/{} 个文件（原配置已备份为 .valbak）。",
+                    ok,
+                    files.len()
+                ),
+            );
+
+            // 切换桌面分辨率：首次应用前记录当前分辨率，供恢复时切回。
+            if saved_res.borrow().is_none() {
+                if let Ok(cur) = display::get_current_resolution() {
+                    *saved_res.borrow_mut() = Some(cur);
+                    ui.set_original_res(format!("{} x {}", cur.0, cur.1).into());
+                }
+            }
+            match display::set_resolution(w, h) {
+                Ok(()) => {
+                    push_log(&ui, &format!("已将桌面分辨率切换为 {w}x{h}。"));
+                    ui.set_current_res(format!("{w} x {h}").into());
+                    ui.set_status_text("已应用拉伸并切换分辨率".into());
+                }
+                Err(e) => {
+                    push_log(&ui, &format!("切换桌面分辨率失败: {e}"));
+                    ui.set_status_text("已改 ini，但切换分辨率失败".into());
+                }
+            }
+
+            // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
+            match vsg::scaling::set_fullscreen_scaling() {
+                Ok(n) if n > 0 => {
+                    push_log(&ui, &format!("已将 GPU 缩放设为全屏（{n} 个目标），消除两侧黑边。"))
+                }
+                Ok(_) => push_log(&ui, "未找到可设置的显示目标，GPU 缩放未改动。"),
+                Err(e) => push_log(
+                    &ui,
+                    &format!("自动设置 GPU 全屏缩放未成功（{e}）。若仍有黑边，请在显卡/显示器里把缩放设为「全屏」。"),
+                ),
+            }
+
+            save_settings(&ui);
+        });
+    }
+
+    // ---- 手动恢复原始配置（还原 ini + 切回桌面分辨率）----
+    {
+        let ui_weak = ui.as_weak();
+        let saved_res = saved_res_slot.clone();
+        ui.on_restore_config(move || {
+            let ui = ui_weak.unwrap();
+            let root = PathBuf::from(ui.get_config_root().to_string());
+            let files = config::find_ini_files(&root);
+            if files.is_empty() {
+                push_log(&ui, "未找到配置文件，无法恢复。");
+                return;
+            }
+            let mut ok = 0usize;
+            let mut missing = 0usize;
+            for f in &files {
+                match config::restore_backup(f) {
+                    Ok(true) => ok += 1,
+                    Ok(false) => missing += 1,
+                    Err(e) => push_log(&ui, &format!("恢复失败 {}: {e}", f.display())),
+                }
+            }
+            push_log(
+                &ui,
+                &format!("已从备份恢复 {ok} 个文件（{missing} 个无备份）。"),
+            );
+
+            // 切回应用前的桌面分辨率。
+            if let Some((w, h)) = saved_res.borrow_mut().take() {
+                match display::set_resolution(w, h) {
+                    Ok(()) => {
+                        push_log(&ui, &format!("已恢复桌面分辨率为 {w}x{h}。"));
+                        ui.set_current_res(format!("{w} x {h}").into());
+                    }
+                    Err(e) => push_log(&ui, &format!("恢复桌面分辨率失败: {e}")),
+                }
+            }
+            ui.set_status_text("已恢复原始配置".into());
+        });
+    }
+
+    // ---- 自动模式开关 ----
+    {
+        let ui_weak = ui.as_weak();
+        let monitor_slot = monitor_slot.clone();
+        ui.on_auto_mode_toggled(move |checked| {
+            let ui = ui_weak.unwrap();
+            if checked {
+                let root = PathBuf::from(ui.get_config_root().to_string());
+                if root.as_os_str().is_empty() {
+                    push_log(&ui, "请先填写 Config 目录后再开启自动模式。");
+                    ui.set_auto_mode(false);
+                    return;
+                }
+                let files = config::find_ini_files(&root);
+                if files.is_empty() {
+                    push_log(&ui, "该目录下未找到配置文件，已取消开启自动模式。");
+                    ui.set_auto_mode(false);
+                    return;
+                }
+                set_ini_files(&ui, &files);
+
+                let cfg = MonitorConfig {
+                    config_root: root,
+                    width: ui.get_target_width().max(1) as u32,
+                    height: ui.get_target_height().max(1) as u32,
+                    poll_interval: Duration::from_secs(2),
+                };
+
+                let ui_weak_cb = ui.as_weak();
+                let mon = Monitor::start(cfg, move |ev| {
+                    let w = ui_weak_cb.clone();
+                    let _ = w.upgrade_in_event_loop(move |ui| handle_event(&ui, ev));
+                });
+                *monitor_slot.borrow_mut() = Some(mon);
+
+                ui.set_status_text("自动模式已开启，等待游戏启动…".into());
+                push_log(&ui, "自动模式已开启。");
+                save_settings(&ui);
+            } else {
+                if let Some(mut mon) = monitor_slot.borrow_mut().take() {
+                    mon.stop();
+                }
+                ui.set_status_text("自动模式已关闭".into());
+                push_log(&ui, "自动模式已关闭。");
+            }
+        });
+    }
+
+    // ---- 无边框窗口控制：拖动 / 最小化 / 关闭 ----
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_move_window(move |dx, dy| {
+            let ui = ui_weak.unwrap();
+            let win = ui.window();
+            let scale = win.scale_factor();
+            let pos = win.position();
+            win.set_position(slint::PhysicalPosition::new(
+                pos.x + (dx * scale).round() as i32,
+                pos.y + (dy * scale).round() as i32,
+            ));
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_minimize_window(move || {
+            ui_weak.unwrap().window().set_minimized(true);
+        });
+    }
+    ui.on_close_window(|| {
+        let _ = slint::quit_event_loop();
+    });
+
+    // ---- 文件预览：读取 ini 内容显示在弹窗里 ----
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_preview_file(move |path| {
+            let ui = ui_weak.unwrap();
+            let p = path.to_string();
+            let content = match std::fs::read_to_string(&p) {
+                Ok(c) => c,
+                Err(e) => format!("无法读取文件：{e}"),
+            };
+            ui.set_preview_title(p.into());
+            ui.set_preview_content(content.into());
+            ui.set_preview_visible(true);
+        });
+    }
+    ui.on_open_file_external(move |path| {
+        let p = path.to_string();
+        if let Err(e) = std::process::Command::new("notepad.exe").arg(&p).spawn() {
+            log::warn!("用记事本打开失败: {e}");
+        }
+    });
+
+    // ---- 鼠标灵敏度换算（16:9 → 4:3，×0.815）----
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_convert_sens(move |t| {
+            let ui = ui_weak.unwrap();
+            let out = match t.to_string().trim().parse::<f64>() {
+                Ok(v) => format!("{:.3}", v * 0.815),
+                Err(_) => "—".to_string(),
+            };
+            ui.set_sens_output(out.into());
+        });
+    }
+
+    // ---- 关闭窗口时停止监控并还原 ----
+    {
+        let monitor_slot = monitor_slot.clone();
+        ui.window().on_close_requested(move || {
+            if let Some(mut mon) = monitor_slot.borrow_mut().take() {
+                mon.stop();
+            }
+            let _ = slint::quit_event_loop();
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    ui.run()?;
+
+    // 兜底：事件循环结束后确保监控线程被停止（触发还原）。
+    if let Some(mut mon) = monitor_slot.borrow_mut().take() {
+        mon.stop();
+    }
+
+    // 兜底：手动模式若已切换分辨率，退出时切回原分辨率。
+    if let Some((w, h)) = saved_res_slot.borrow_mut().take() {
+        let _ = display::set_resolution(w, h);
+    }
+
+    Ok(())
+}
+
+/// 把检测到的 ini 文件列表写入 UI。
+fn set_ini_files(ui: &AppWindow, files: &[PathBuf]) {
+    let model: Vec<SharedString> = files
+        .iter()
+        .map(|p| SharedString::from(p.display().to_string()))
+        .collect();
+    ui.set_ini_files(ModelRc::new(VecModel::from(model)));
+}
+
+/// 向日志区追加一行（最新的在最上方）。
+fn push_log(ui: &AppWindow, msg: &str) {
+    let line = format!("[{}] {}\n", chrono::Local::now().format("%H:%M:%S"), msg);
+    let current = ui.get_log_text().to_string();
+    ui.set_log_text(format!("{line}{current}").into());
+}
+
+/// 把监控事件反映到 UI。
+fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
+    match ev {
+        MonitorEvent::GameRunning(running) => {
+            ui.set_game_running(running);
+        }
+        MonitorEvent::Applied {
+            files,
+            from_res,
+            to_res,
+        } => {
+            push_log(
+                ui,
+                &format!(
+                    "检测到 VALORANT 启动：已应用拉伸配置到 {} 个文件；分辨率 {}x{} -> {}x{}。",
+                    files, from_res.0, from_res.1, to_res.0, to_res.1
+                ),
+            );
+            ui.set_status_text("游戏运行中（已应用拉伸）".into());
+            ui.set_current_res(format!("{} x {}", to_res.0, to_res.1).into());
+            ui.set_original_res(format!("{} x {}", from_res.0, from_res.1).into());
+        }
+        MonitorEvent::Restored { res } => {
+            push_log(
+                ui,
+                &format!("检测到 VALORANT 退出：已恢复原始配置；分辨率恢复为 {}x{}。", res.0, res.1),
+            );
+            ui.set_status_text("已恢复，等待游戏启动…".into());
+            if res.0 > 0 && res.1 > 0 {
+                ui.set_current_res(format!("{} x {}", res.0, res.1).into());
+            }
+        }
+        MonitorEvent::Log(s) => push_log(ui, &s),
+        MonitorEvent::Error(s) => push_log(ui, &format!("[错误] {s}")),
+    }
+}
+
+/// 把 UI 当前的设置保存到磁盘。
+fn save_settings(ui: &AppWindow) {
+    let s = Settings {
+        config_root: ui.get_config_root().to_string(),
+        width: ui.get_target_width().max(1) as u32,
+        height: ui.get_target_height().max(1) as u32,
+    };
+    s.save();
+}
+
+/// 原生文件夹选择对话框。
+fn browse_folder() -> Option<String> {
+    rfd::FileDialog::new()
+        .set_title("选择 VALORANT 安装目录（如 …\\Riot Games\\VALORANT）")
+        .pick_folder()
+        .map(|p| p.display().to_string())
+}

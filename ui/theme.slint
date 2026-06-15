@@ -1,0 +1,66 @@
+// 集中式主题：所有颜色 / 圆角 / 字体 / 间距都从这里取，组件不再写死色值。
+// 参考 owu/wsl-dashboard 的 `global Theme` 设计，支持 dark_mode 切换。
+// 主色采用 VALORANT 品牌红 #ff4655。
+//
+// 明暗切换动画：用一个随 dark-mode 平滑过渡的因子 t（0=浅色, 1=深色），
+// 所有颜色用 浅色.mix(深色, t) 计算，于是切换时全部颜色统一淡入淡出。
+
+export global Theme {
+    // 是否暗色（本工具默认暗色，开关绑定此属性）。
+    in property <bool> dark-mode: true;
+
+    // 动画因子：0 = 浅色，1 = 深色。由 AppWindow 用带动画的属性平滑写入，
+    // 从而让所有颜色（背景 / 文字 / 边框）统一淡入淡出。
+    // （全局组件不允许写 animate，故动画放在 AppWindow 里驱动。）
+    in property <float> t: 1.0;
+
+    // —— 背景层级 ——
+    out property <color> background: (#f3f4f6).mix(#14161b, t);     // 窗口底色
+    out property <color> surface: (#ffffff).mix(#1e2128, t);        // 卡片
+    out property <color> surface-inset: (#f7f8fa).mix(#0f1115, t);  // 内嵌区域（列表 / 日志）
+
+    // —— 交互态背景 ——
+    out property <color> hover-bg: (#eceef2).mix(#2a2e37, t);
+    out property <color> selected-bg: (#e2e5ea).mix(#333845, t);
+
+    // —— 边框 ——
+    out property <color> border: (#e3e6ea).mix(#2a2e37, t);
+    out property <color> border-strong: (#cdd2d9).mix(#3a404b, t);
+
+    // —— 卡片阴影 ——
+    out property <color> shadow: (#0000001a).mix(#00000066, t);
+
+    // —— 文本 ——
+    out property <color> text-primary: (#1a1c20).mix(#f3f5f8, t);
+    out property <color> text-secondary: (#5b626c).mix(#aab1bd, t);
+    out property <color> text-muted: (#8a909a).mix(#757d89, t);
+
+    // —— 主色（品牌红，明暗一致） ——
+    out property <color> accent: #ff4655;
+    out property <color> accent-hover: #ff5a67;
+    out property <color> accent-pressed: #e03e4c;
+    out property <color> accent-soft: #ff46552e; // 半透明，用于选中态填充
+    out property <color> accent-text: #ffffff;
+
+    // —— 语义色 ——
+    out property <color> success: (#16a34a).mix(#4ade80, t);
+    out property <color> success-bg: (#dcfce7).mix(#14532d, t);
+    out property <color> danger: (#dc2626).mix(#f87171, t);
+    out property <color> warning: (#ea580c).mix(#fb923c, t);
+
+    // —— 圆角 ——
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+    out property <length> radius-window: 12px;
+
+    // —— 字体 ——
+    out property <string> font-family: "Microsoft YaHei UI";
+    out property <string> mono-family: "Consolas";
+    // 图标字体：Windows 10/11 自带（Win11 为 Segoe Fluent Icons）。
+    out property <string> icon-font: "Segoe Fluent Icons";
+    out property <length> fs-title: 20px;
+    out property <length> fs-h2: 14px;
+    out property <length> fs-body: 13px;
+    out property <length> fs-small: 12px;
+}

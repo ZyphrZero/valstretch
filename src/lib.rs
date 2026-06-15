@@ -1,0 +1,15 @@
+//! VALORANT 真实拉伸分辨率工具 —— 核心逻辑库。
+//!
+//! 这里集中放置与界面无关的逻辑，便于单元测试与跨平台编译：
+//! - [`config`]   GameUserSettings.ini 的查找/备份/还原/拉伸改写
+//! - [`display`]  桌面分辨率读取与切换
+//! - [`process`]  VALORANT 进程检测
+//! - [`monitor`]  自动监控线程（启动应用、退出还原）
+//! - [`settings`] 应用设置持久化
+
+pub mod config;
+pub mod display;
+pub mod monitor;
+pub mod process;
+pub mod scaling;
+pub mod settings;
