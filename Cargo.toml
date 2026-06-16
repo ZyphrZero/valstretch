@@ -30,6 +30,10 @@ anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# 让底层 icu_provider（经 slint -> parley -> icu_segmenter）的
+# “ICU4X data error: No segmentation model for language: ja” 警告改走 log 门面，
+# 而不是在 debug 构建里直接 eprintln! 刷屏；随后由 env_logger 过滤掉（见 main.rs）。
+icu_provider = { version = "2", features = ["logging"] }
 
 # 仅在 Windows 目标上编译的依赖（系统 API + 原生文件夹选择对话框）
 [target.'cfg(windows)'.dependencies]

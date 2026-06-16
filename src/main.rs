@@ -16,7 +16,14 @@ use vsg::settings::Settings;
 slint::include_modules!();
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // 默认日志级别 info；同时屏蔽 icu_provider 的换行分词警告
+    //（“No segmentation model for language: ja”，由 slint/parley 渲染 CJK 文本触发，无害）。
+    // 已为 icu_provider 开启 logging feature（见 Cargo.toml），这些警告才会走 log 门面，从而能在此被过滤。
+    // 用户仍可用 RUST_LOG 覆盖此默认值。
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,icu_provider=off"),
+    )
+    .init();
 
     let ui = AppWindow::new()?;
 
