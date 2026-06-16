@@ -1,5 +1,4 @@
 // 集中式主题：所有颜色 / 圆角 / 字体 / 间距都从这里取，组件不再写死色值。
-// 参考 owu/wsl-dashboard 的 `global Theme` 设计，支持 dark_mode 切换。
 // 主色采用 VALORANT 品牌红 #ff4655。
 //
 // 明暗切换动画：用一个随 dark-mode 平滑过渡的因子 t（0=浅色, 1=深色），
@@ -53,7 +52,9 @@ export global Theme {
     out property <length> radius-sm: 6px;
     out property <length> radius-md: 8px;
     out property <length> radius-lg: 12px;
-    out property <length> radius-window: 14px;
+    // 窗口外框圆角：与 Windows 11 原生圆角(DWM, ~8px)对齐
+    // 避免软件渲染下内容圆角(14px)与系统裁切(8px)在角落出现细缝
+    out property <length> radius-window: 8px;
 
     // —— 字体 ——
     out property <string> font-family: "Microsoft YaHei UI";

@@ -17,7 +17,14 @@ use vsg::settings::Settings;
 
 slint::include_modules!();
 
+const MAX_LOG_CHARS: usize = 8 * 1024;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 当前 UI 不依赖 GPU 渲染能力；固定使用软件渲染可显著降低空载内存占用。
+    slint::BackendSelector::new()
+        .backend_name("winit-software".into())
+        .select()?;
+
     // 默认日志级别 info；同时屏蔽 icu_provider 的换行分词警告
     //（“No segmentation model for language: ja”，由 slint/parley 渲染 CJK 文本触发，无害）。
     // 已为 icu_provider 开启 logging feature（见 Cargo.toml），这些警告才会走 log 门面，从而能在此被过滤。
@@ -72,7 +79,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 手动模式下，记录“应用前”的桌面分辨率，供「恢复原始配置」切回。
     let saved_res_slot: Rc<RefCell<Option<(u32, u32)>>> = Rc::new(RefCell::new(None));
 
-    push_log(&ui, "程序已启动。请填写 VALORANT 安装目录并点击“检测配置文件”。");
+    push_log(
+        &ui,
+        "程序已启动。请填写 VALORANT 安装目录并点击“检测配置文件”。",
+    );
 
     // ---- 浏览文件夹 ----
     {
@@ -102,7 +112,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &format!("Config 目录: {}", config::config_dir(&root).display()),
             );
             if files.is_empty() {
-                push_log(&ui, "未找到 GameUserSettings.ini，请确认 VALORANT 安装目录是否正确。");
+                push_log(
+                    &ui,
+                    "未找到 GameUserSettings.ini，请确认 VALORANT 安装目录是否正确。",
+                );
             } else {
                 push_log(&ui, &format!("检测到 {} 个配置文件。", files.len()));
             }
@@ -227,14 +240,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if checked {
                 let root = PathBuf::from(ui.get_config_root().to_string());
                 if root.as_os_str().is_empty() {
-                    push_log(&ui, "请先填写 Config 目录后再开启自动模式。");
                     ui.set_auto_mode(false);
+                    ui.set_hint_text(
+                        "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」，然后再开启自动拉伸。"
+                            .into(),
+                    );
+                    ui.set_need_dir_hint(true);
+                    push_log(&ui, "尚未设置游戏目录，已提示前往「高级设置」填写。");
                     return;
                 }
                 let files = config::find_ini_files(&root);
                 if files.is_empty() {
-                    push_log(&ui, "该目录下未找到配置文件，已取消开启自动模式。");
                     ui.set_auto_mode(false);
+                    ui.set_hint_text(
+                        "在该目录下未找到 GameUserSettings.ini。请到「高级设置」确认 VALORANT 安装目录是否正确，并重新「检测配置」。"
+                            .into(),
+                    );
+                    ui.set_need_dir_hint(true);
+                    push_log(&ui, "未检测到配置文件，已提示前往「高级设置」检查目录。");
                     return;
                 }
                 set_ini_files(&ui, &files);
@@ -446,9 +469,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // 启动时强制为收起态尺寸（声明式约束在该后端不可靠，需主动 set_size）。
-    ui.window()
-        .set_size(slint::LogicalSize::new(380.0, 258.0));
+    // 启动时强制为收起态（主页）尺寸（声明式约束在该后端不可靠，需主动 set_size）。
+    ui.window().set_size(slint::LogicalSize::new(380.0, 350.0));
+
+    // 窗口已创建（带标题 HWND），进入事件循环前应用 Win11 原生圆角。
+    apply_window_corners();
 
     ui.run()?;
 
@@ -478,7 +503,13 @@ fn set_ini_files(ui: &AppWindow, files: &[PathBuf]) {
 fn push_log(ui: &AppWindow, msg: &str) {
     let line = format!("[{}] {}\n", chrono::Local::now().format("%H:%M:%S"), msg);
     let current = ui.get_log_text().to_string();
-    ui.set_log_text(format!("{line}{current}").into());
+    let mut next = String::with_capacity((line.len() + current.len()).min(MAX_LOG_CHARS));
+    next.push_str(&line);
+    next.push_str(&current);
+    if next.len() > MAX_LOG_CHARS {
+        next.truncate(MAX_LOG_CHARS);
+    }
+    ui.set_log_text(next.into());
 }
 
 /// 把监控事件反映到 UI。
@@ -506,7 +537,10 @@ fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
         MonitorEvent::Restored { res } => {
             push_log(
                 ui,
-                &format!("检测到 VALORANT 退出：已恢复原始配置；分辨率恢复为 {}x{}。", res.0, res.1),
+                &format!(
+                    "检测到 VALORANT 退出：已恢复原始配置；分辨率恢复为 {}x{}。",
+                    res.0, res.1
+                ),
             );
             ui.set_status_text("已恢复，等待游戏启动…".into());
             if res.0 > 0 && res.1 > 0 {
@@ -549,7 +583,10 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) {
         FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
         HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
-    let title: Vec<u16> = "VSG-Toast".encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "VSG-Toast"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
             if !hwnd.0.is_null() {
@@ -558,7 +595,15 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | want);
                 // 先隐藏再以 TOOLWINDOW 样式显示，确保不在任务栏出现。
                 let _ = ShowWindow(hwnd, SW_HIDE);
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
             }
         }
     }
@@ -569,7 +614,10 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) {
 fn hide_toast_win() {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_HIDE};
-    let title: Vec<u16> = "VSG-Toast".encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "VSG-Toast"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
             if !hwnd.0.is_null() {
@@ -584,3 +632,39 @@ fn show_toast_win(_x: i32, _y: i32, _w: i32, _h: i32) {}
 
 #[cfg(not(windows))]
 fn hide_toast_win() {}
+
+/// 为无边框主窗口应用 Windows 11 原生圆角（DWM Window Corner Preference）。
+///
+/// 本项目固定使用软件渲染（winit-software），逐像素透明在软件后端下不可靠（角落易出现黑边）。
+/// 改由 DWM 在系统层把窗口裁成圆角，绕开渲染器差异；Win10 无此 API 时静默失败、不影响运行。
+#[cfg(windows)]
+fn apply_window_corners() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    // 主窗口标题见 app-window.slint 的 `title`。与通知窗口同样按标题定位 HWND。
+    let title: Vec<u16> = "VALORANT Stretched"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
+            if hwnd.0.is_null() {
+                return;
+            }
+            // DWMWCP_ROUND 在 windows 0.58 是 newtype 结构体（内含 i32），直接传其引用即可。
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &DWMWCP_ROUND as *const _ as *const std::ffi::c_void,
+                std::mem::size_of_val(&DWMWCP_ROUND) as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_window_corners() {}

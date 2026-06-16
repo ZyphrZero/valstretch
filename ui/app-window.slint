@@ -1,6 +1,6 @@
 import { LineEdit, SpinBox, ScrollView, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, PresetChip, Toast, ToggleSwitch, IconButton } from "components.slint";
+import { ActionButton, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, SquareButton } from "components.slint";
 
 export component AppWindow inherits Window {
     title: "VALORANT Stretched";
@@ -8,14 +8,14 @@ export component AppWindow inherits Window {
     // 透明背景 + 外层圆角裁剪 = 圆角窗口
     background: transparent;
 
-    // 小面板：固定窄宽；高度随「高级抽屉 / 弹窗」展开而增长。
+    // 小面板：固定窄宽；主页保持紧凑，进入「高级设置」二级页面 / 弹窗时切到稍高的紧凑尺寸（非长条）。
     // 注意：Window 的 height 绑定无法驱动 OS 窗口缩放，实际缩放由 Rust 经 resize-panel 回调 set_size 完成。
-    property <bool> expanded: root.advanced-expanded || root.preview-visible || root.about-visible;
+    property <bool> expanded: root.advanced-page || root.preview-visible || root.about-visible;
     preferred-width: 380px;
     min-width: 380px;
     max-width: 380px;
-    preferred-height: 258px;
-    min-height: 258px;
+    preferred-height: 330px;
+    min-height: 350px;
 
     // ---- 与 Rust 交互的属性（名称保持不变） ----
     in-out property <string> config-root;
@@ -64,8 +64,14 @@ export component AppWindow inherits Window {
     in property <string> app-version: "0.1.0";
     in-out property <bool> about-visible: false;
 
-    // ---- 高级抽屉展开状态（内部） ----
-    property <bool> advanced-expanded: false;
+    // ---- 引导提示：开启自动拉伸但未设置 / 未检测到游戏目录时弹出，引导用户去「高级设置」 ----
+    in-out property <bool> need-dir-hint: false;
+    in-out property <string> hint-text;
+
+    // ---- 二级页面：是否处于「高级设置」页（内部） ----
+    property <bool> advanced-page: false;
+    // ---- 主页视图：0=自动 1=手动（仅切换显示哪组控件，手动操作藏在「手动」标签后） ----
+    property <int> mode: 0;
     // ---- 运行日志显示开关（默认关闭，不显示日志窗口） ----
     property <bool> show-log: false;
 
@@ -98,9 +104,9 @@ export component AppWindow inherits Window {
         }
     }
 
-    // 展开 / 收起时请求 Rust 缩放窗口高度。
+    // 进入二级页面 / 弹窗时切到紧凑的 500px（内部用 ScrollView 承载溢出），收起回 350px。
     changed expanded => {
-        root.resize-panel(root.expanded ? 815px : 258px);
+        root.resize-panel(root.expanded ? 500px : 350px);
     }
 
     // 整窗外框：圆角 + 1px 描边，clip 让内部(含标题栏)裁出圆角
@@ -142,20 +148,24 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     alignment: stretch;
 
-                    // Logo（垂直居中）
+                    // Logo / 返回（垂直居中）：主页显示 Logo，二级页显示返回箭头
                     VerticalLayout {
                         horizontal-stretch: 0;
                         alignment: center;
-                        Rectangle {
+                        if !root.advanced-page: Rectangle {
                             width: 14px;
                             height: 14px;
                             border-radius: 4px;
                             background: Theme.accent;
                         }
+                        if root.advanced-page: IconButton {
+                            icon: "\u{E72B}";
+                            clicked => { root.advanced-page = false; }
+                        }
                     }
-                    // 标题
+                    // 标题（二级页显示该页页名）
                     Text {
-                        text: "VALORANT 拉伸";
+                        text: root.advanced-page ? "高级设置" : "VALORANT 拉伸";
                         color: Theme.text-primary;
                         font-size: Theme.fs-body;
                         font-weight: 600;
@@ -166,7 +176,7 @@ export component AppWindow inherits Window {
                     // 中间留白（拖动区）
                     Rectangle { horizontal-stretch: 1; }
 
-                    // 右侧迷你按钮组：主题 / 关于 / 最小化 / 关闭
+                    // 右侧迷你按钮组：主题 / 高级设置 / 关于 / 最小化 / 关闭
                     HorizontalLayout {
                         horizontal-stretch: 0;
                         alignment: end;
@@ -182,7 +192,14 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        VerticalLayout {
+                        if !root.advanced-page: VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: "\u{E713}";
+                                clicked => { root.advanced-page = true; }
+                            }
+                        }
+                        if !root.advanced-page: VerticalLayout {
                             alignment: center;
                             IconButton {
                                 icon: "\u{E946}";
@@ -210,17 +227,135 @@ export component AppWindow inherits Window {
 
             // ===== 内容区 =====
             VerticalLayout {
-                padding: 12px;
-                spacing: 10px;
+                padding: 14px;
+                spacing: 12px;
 
-                // —— 主控制卡：自动拉伸总开关（核心） ——
-                Rectangle {
+                // —— 自动 / 手动 视图切换（仅主页显示；手动操作藏在「手动」后） ——
+                if !root.advanced-page: SegmentedTabs {
+                    options: ["自动", "手动"];
+                    current: root.mode;
+                    changed(i) => { root.mode = i; }
+                }
+
+                // —— 目标分辨率（标签 + 预设，仅主页显示） ——
+                if !root.advanced-page: VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "目标分辨率";
+                        color: Theme.text-muted;
+                        font-size: Theme.fs-tiny;
+                        font-family: Theme.font-family;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        PresetChip {
+                            text: "1440×1080";
+                            horizontal-stretch: 1;
+                            selected: root.target-width == 1440 && root.target-height == 1080;
+                            clicked => { root.target-width = 1440; root.target-height = 1080; }
+                        }
+                        PresetChip {
+                            text: "1280×960";
+                            horizontal-stretch: 1;
+                            selected: root.target-width == 1280 && root.target-height == 960;
+                            clicked => { root.target-width = 1280; root.target-height = 960; }
+                        }
+                        PresetChip {
+                            text: "1280×1024";
+                            horizontal-stretch: 1;
+                            selected: root.target-width == 1280 && root.target-height == 1024;
+                            clicked => { root.target-width = 1280; root.target-height = 1024; }
+                        }
+                    }
+                }
+
+                // —— 显示分辨率（标签 + 状态卡：当前 → 目标，仅主页显示） ——
+                if !root.advanced-page: VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "显示分辨率";
+                        color: Theme.text-muted;
+                        font-size: Theme.fs-tiny;
+                        font-family: Theme.font-family;
+                    }
+                    Rectangle {
+                        height: 46px;
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Text {
+                                    text: "\u{E7F4}";
+                                    font-family: Theme.icon-font;
+                                    font-size: 16px;
+                                    color: Theme.text-secondary;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Text {
+                                    text: "当前 \{root.current-res}";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.fs-small;
+                                    font-family: Theme.font-family;
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Text {
+                                    text: "\u{E72A}";
+                                    font-family: Theme.icon-font;
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Rectangle {
+                                    height: 24px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.accent-soft;
+                                    border-width: 1px;
+                                    border-color: Theme.accent;
+                                    HorizontalLayout {
+                                        padding-left: 9px;
+                                        padding-right: 9px;
+                                        Text {
+                                            text: "\{root.target-width}×\{root.target-height}";
+                                            color: Theme.accent;
+                                            font-size: Theme.fs-tiny;
+                                            font-weight: 700;
+                                            font-family: Theme.font-family;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // —— 自动视图：自动拉伸开关卡（开启后品牌红描边 + 状态点，仅主页显示） ——
+                if !root.advanced-page && root.mode == 0: Rectangle {
                     height: 64px;
                     border-radius: Theme.radius-lg;
                     background: Theme.surface;
                     border-width: 1px;
                     border-color: root.auto-mode ? Theme.accent : Theme.border;
-                    animate border-color { duration: 160ms; easing: ease-out; }
+                    animate border-color { duration: 180ms; easing: ease-out; }
 
                     HorizontalLayout {
                         padding-left: 14px;
@@ -230,6 +365,7 @@ export component AppWindow inherits Window {
                         // 状态点
                         VerticalLayout {
                             alignment: center;
+                            horizontal-stretch: 0;
                             Rectangle {
                                 width: 10px;
                                 height: 10px;
@@ -240,8 +376,7 @@ export component AppWindow inherits Window {
                                 animate background { duration: 160ms; }
                             }
                         }
-
-                        // 标题 + 副标题
+                        // 标题 + 状态副标题
                         VerticalLayout {
                             alignment: center;
                             spacing: 2px;
@@ -255,7 +390,7 @@ export component AppWindow inherits Window {
                             Text {
                                 text: root.auto-mode
                                     ? (root.game-running ? "游戏中 · 已应用拉伸" : "待命中 · 等待游戏启动")
-                                    : "已关闭 · 开启后启动游戏自动拉伸";
+                                    : "开启后启动游戏自动拉伸";
                                 color: root.auto-mode
                                     ? (root.game-running ? Theme.success : Theme.text-secondary)
                                     : Theme.text-muted;
@@ -264,12 +399,11 @@ export component AppWindow inherits Window {
                                 overflow: elide;
                             }
                         }
-
                         Rectangle { horizontal-stretch: 1; }
-
                         // 大号开关
                         VerticalLayout {
                             alignment: center;
+                            horizontal-stretch: 0;
                             ToggleSwitch {
                                 track-width: 52px;
                                 track-height: 30px;
@@ -281,103 +415,43 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // —— 分辨率预设（紧凑分段） ——
-                HorizontalLayout {
-                    spacing: 6px;
-                    PresetChip {
-                        text: "1440×1080";
-                        horizontal-stretch: 1;
-                        selected: root.target-width == 1440 && root.target-height == 1080;
-                        clicked => { root.target-width = 1440; root.target-height = 1080; }
-                    }
-                    PresetChip {
-                        text: "1280×960";
-                        horizontal-stretch: 1;
-                        selected: root.target-width == 1280 && root.target-height == 960;
-                        clicked => { root.target-width = 1280; root.target-height = 960; }
-                    }
-                    PresetChip {
-                        text: "1280×1024";
-                        horizontal-stretch: 1;
-                        selected: root.target-width == 1280 && root.target-height == 1024;
-                        clicked => { root.target-width = 1280; root.target-height = 1024; }
-                    }
-                }
-
-                // —— 状态 + 手动应用 / 恢复 ——
-                HorizontalLayout {
-                    spacing: 8px;
-                    VerticalLayout {
-                        alignment: center;
-                        Text {
-                            text: "目标 \{root.target-width}×\{root.target-height}  ·  当前 \{root.current-res}";
-                            color: Theme.text-muted;
-                            font-size: Theme.fs-tiny;
-                            font-family: Theme.font-family;
-                            overflow: elide;
-                        }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
+                // —— 手动视图：大号「手动应用」+ 方形「恢复」（仅主页显示） ——
+                if !root.advanced-page && root.mode == 1: HorizontalLayout {
+                    spacing: 10px;
                     ActionButton {
-                        text: "应用";
+                        text: "手动应用";
                         icon: "\u{E73E}";
                         kind: "primary";
+                        btn-height: 44px;
                         enabled: root.ini-files.length > 0;
-                        clicked => { root.apply-config(); }
+                        force-touch-enabled: root.ini-files.length == 0;
+                        clicked => {
+                            if (root.ini-files.length > 0) {
+                                root.apply-config();
+                            } else {
+                                root.hint-text = "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」。";
+                                root.need-dir-hint = true;
+                            }
+                        }
                     }
-                    ActionButton {
-                        text: "恢复";
+                    SquareButton {
                         icon: "\u{E7A7}";
+                        size: 44px;
                         enabled: root.ini-files.length > 0;
-                        clicked => { root.restore-config(); }
-                    }
-                }
-
-                // —— 高级抽屉展开按钮 ——
-                Rectangle {
-                    height: 34px;
-                    border-radius: Theme.radius-md;
-                    background: exp-touch.has-hover ? Theme.hover-bg : Theme.surface-inset;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    animate background { duration: 120ms; easing: ease-out; }
-
-                    exp-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.advanced-expanded = !root.advanced-expanded; }
-                    }
-
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 8px;
-                        Text {
-                            text: "\u{E713}";
-                            font-family: Theme.icon-font;
-                            font-size: 13px;
-                            color: Theme.text-secondary;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: "高级设置";
-                            color: Theme.text-secondary;
-                            font-size: Theme.fs-small;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        Text {
-                            text: root.advanced-expanded ? "\u{E70E}" : "\u{E70D}";
-                            font-family: Theme.icon-font;
-                            font-size: 12px;
-                            color: Theme.text-muted;
-                            vertical-alignment: center;
+                        force-touch-enabled: root.ini-files.length == 0;
+                        clicked => {
+                            if (root.ini-files.length > 0) {
+                                root.restore-config();
+                            } else {
+                                root.hint-text = "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」。";
+                                root.need-dir-hint = true;
+                            }
                         }
                     }
                 }
 
-                // —— 高级抽屉内容（展开时） ——
-                if root.advanced-expanded: Rectangle {
+                // ===== 「高级设置」二级页面（整页占据内容区，内部 ScrollView 承载溢出） =====
+                if root.advanced-page: Rectangle {
                     vertical-stretch: 1;
                     border-radius: Theme.radius-md;
                     background: Theme.surface-inset;
@@ -588,7 +662,7 @@ export component AppWindow inherits Window {
                                     }
                                     Text { text: "停留"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
                                     SpinBox {
-                                        width: 66px;
+                                        width: 80px;
                                         minimum: 1;
                                         maximum: 20;
                                         value <=> root.notify-duration-secs;
@@ -644,8 +718,8 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // 收起态：底部弹性留白，使内容顶部对齐
-                if !root.advanced-expanded: Rectangle { vertical-stretch: 1; }
+                // 主页底部弹性留白，使内容顶部对齐
+                if !root.advanced-page: Rectangle { vertical-stretch: 1; }
             }
         }
     }
@@ -964,6 +1038,91 @@ export component AppWindow inherits Window {
                                 kind: "primary";
                                 clicked => { root.about-visible = false; }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // —— 引导提示弹窗：开启自动拉伸但未设置 / 未检测到游戏目录时，引导去「高级设置」 ——
+    if root.need-dir-hint: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000099;
+
+        // 点击遮罩关闭
+        TouchArea {
+            clicked => { root.need-dir-hint = false; }
+        }
+
+        Rectangle {
+            width: root.width - 56px;
+            height: 188px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-radius: Theme.radius-lg;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #000000aa;
+            clip: true;
+
+            // 吸收卡片内部点击，避免穿透到遮罩
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+
+                // 标题行：警告图标 + 标题
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: "\u{E7BA}";
+                        font-family: Theme.icon-font;
+                        font-size: 18px;
+                        color: Theme.warning;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "尚未设置游戏目录";
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-h2;
+                        font-weight: 700;
+                        font-family: Theme.font-family;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // 正文（具体说明由 Rust 设置）
+                Text {
+                    text: root.hint-text;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-small;
+                    font-family: Theme.font-family;
+                    wrap: word-wrap;
+                    vertical-stretch: 1;
+                }
+
+                // 按钮行：知道了 / 去高级设置
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton {
+                        text: "知道了";
+                        horizontal-stretch: 1;
+                        clicked => { root.need-dir-hint = false; }
+                    }
+                    ActionButton {
+                        text: "去高级设置";
+                        icon: "\u{E713}";
+                        kind: "primary";
+                        horizontal-stretch: 1;
+                        clicked => {
+                            root.need-dir-hint = false;
+                            root.advanced-page = true;
                         }
                     }
                 }

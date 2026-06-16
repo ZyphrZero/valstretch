@@ -1,4 +1,4 @@
-// 可复用的主题化组件。参考 owu/wsl-dashboard 的组件拆分与
+// 可复用的主题化组件，组件拆分与
 // TouchArea 悬停 / 按下反馈、animate 过渡、选中态等交互写法。
 
 import { Theme } from "theme.slint";
@@ -48,11 +48,13 @@ export component ActionButton inherits Rectangle {
     in property <string> icon;                 // 可选：Segoe Fluent Icons 字形
     in property <string> kind: "default";      // "primary" | "default"
     in property <bool> enabled: true;
+    in property <bool> force-touch-enabled: false; // 禁用时仍可点击（用于引导对话框）
+    in property <length> btn-height: 34px;     // 可选：放大为主 CTA（如 44px）
     callback clicked();
 
     property <bool> is-primary: kind == "primary";
 
-    height: 34px;
+    height: root.btn-height;
     border-radius: Theme.radius-md;
     border-width: is-primary ? 0px : 1px;
     border-color: Theme.border-strong;
@@ -88,8 +90,8 @@ export component ActionButton inherits Rectangle {
     }
 
     touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        enabled: root.force-touch-enabled || root.enabled;
+        mouse-cursor: (root.force-touch-enabled || root.enabled) ? pointer : default;
         clicked => {
             root.clicked();
         }
@@ -317,4 +319,92 @@ export component Toast inherits Rectangle {
             }
         }
     }
+}
+
+// 分段切换控件（自动 / 手动）：选中项是带阴影的白色卡片，随选中态平滑滑动；
+// 选中文字用品牌主色高亮。current 由外部驱动，点击只发 changed(i) 让外部决定。
+export component SegmentedTabs inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current: 0;
+    callback changed(int);
+
+    height: 38px;
+    border-radius: Theme.radius-md;
+    background: Theme.surface-inset;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+
+    // 滑动指示器（白色卡片 + 轻阴影）
+    Rectangle {
+        x: 4px + root.current * (root.width - 8px) / max(root.options.length, 1);
+        y: 4px;
+        width: (root.width - 8px) / max(root.options.length, 1);
+        height: parent.height - 8px;
+        background: Theme.surface;
+        border-radius: Theme.radius-sm;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: Theme.shadow;
+        animate x { duration: 220ms; easing: ease-in-out; }
+    }
+
+    HorizontalLayout {
+        padding: 0px;
+        spacing: 0px;
+        for opt[i] in root.options: Rectangle {
+            horizontal-stretch: 1;
+            tab-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.changed(i); }
+            }
+            Text {
+                text: opt;
+                color: i == root.current ? Theme.accent : Theme.text-secondary;
+                font-size: Theme.fs-body;
+                font-weight: i == root.current ? 700 : 500;
+                font-family: Theme.font-family;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                animate color { duration: 150ms; }
+            }
+        }
+    }
+
+    accessible-role: tab;
+}
+
+// 次要方形按钮（填充灰底 + 描边 + 悬停），用于主 CTA 旁的辅助动作（如「恢复」）。
+export component SquareButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <bool> force-touch-enabled: false; // 禁用时仍可点击（用于引导对话框）
+    in property <length> size: 44px;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    opacity: root.enabled ? 1.0 : 0.55;
+    background: !root.enabled ? Theme.surface-inset
+        : (touch.pressed ? Theme.selected-bg : (touch.has-hover ? Theme.hover-bg : Theme.surface));
+    animate background { duration: 120ms; easing: ease-out; }
+
+    Text {
+        text: root.icon;
+        font-family: Theme.icon-font;
+        font-size: 16px;
+        color: root.enabled ? Theme.text-secondary : Theme.text-muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.force-touch-enabled || root.enabled;
+        mouse-cursor: (root.force-touch-enabled || root.enabled) ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
 }
