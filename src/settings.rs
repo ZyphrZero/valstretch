@@ -11,6 +11,25 @@ pub struct Settings {
     pub width: u32,
     /// 目标分辨率高。
     pub height: u32,
+    /// 是否启用屏幕通知。
+    #[serde(default = "default_notify_enabled")]
+    pub notify_enabled: bool,
+    /// 通知显示位置：0=右下 1=右上 2=左下 3=左上 4=顶部居中 5=底部居中。
+    #[serde(default = "default_notify_position")]
+    pub notify_position: i32,
+    /// 通知停留时长（秒）。
+    #[serde(default = "default_notify_duration_secs")]
+    pub notify_duration_secs: u32,
+}
+
+fn default_notify_enabled() -> bool {
+    true
+}
+fn default_notify_position() -> i32 {
+    0
+}
+fn default_notify_duration_secs() -> u32 {
+    3
 }
 
 impl Default for Settings {
@@ -20,6 +39,9 @@ impl Default for Settings {
             // 默认 1440x1080：经典 4:3 拉伸，属标准模式，无需新增自定义分辨率。
             width: 1440,
             height: 1080,
+            notify_enabled: default_notify_enabled(),
+            notify_position: default_notify_position(),
+            notify_duration_secs: default_notify_duration_secs(),
         }
     }
 }

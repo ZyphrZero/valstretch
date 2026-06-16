@@ -1,16 +1,21 @@
-import { LineEdit, SpinBox, CheckBox, ScrollView } from "std-widgets.slint";
+import { LineEdit, SpinBox, ScrollView, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Section, ActionButton, PresetChip, Toast, WindowButton, ToggleSwitch } from "components.slint";
+import { ActionButton, PresetChip, Toast, ToggleSwitch, IconButton } from "components.slint";
 
 export component AppWindow inherits Window {
-    title: "VALORANT-STRETCHED";
+    title: "VALORANT Stretched";
     no-frame: true;
-    preferred-width: 780px;
-    preferred-height: 960px;
-    min-width: 680px;
-    min-height: 820px;
     // 透明背景 + 外层圆角裁剪 = 圆角窗口
     background: transparent;
+
+    // 小面板：固定窄宽；高度随「高级抽屉 / 弹窗」展开而增长。
+    // 注意：Window 的 height 绑定无法驱动 OS 窗口缩放，实际缩放由 Rust 经 resize-panel 回调 set_size 完成。
+    property <bool> expanded: root.advanced-expanded || root.preview-visible || root.about-visible;
+    preferred-width: 380px;
+    min-width: 380px;
+    max-width: 380px;
+    preferred-height: 258px;
+    min-height: 258px;
 
     // ---- 与 Rust 交互的属性（名称保持不变） ----
     in-out property <string> config-root;
@@ -36,6 +41,12 @@ export component AppWindow inherits Window {
     callback move-window(length, length);
     callback minimize-window();
     callback close-window();
+    // 由 Rust 实际缩放窗口（声明式 height 约束在该后端不可靠）。
+    callback resize-panel(length);
+    // 弹出独立的屏幕通知窗口（由 Rust 驱动并定位到屏幕角落）。
+    callback show-toast(string);
+    // 明暗切换时通知 Rust，把主题同步到独立的通知窗口（它有自己的 Theme 实例）。
+    callback theme-toggled(bool);
 
     // ---- 文件预览 ----
     in property <string> preview-title;
@@ -53,13 +64,21 @@ export component AppWindow inherits Window {
     in property <string> app-version: "0.1.0";
     in-out property <bool> about-visible: false;
 
-    // ---- 明暗切换 ----
-    // 配色由全局 Theme.t 直接从 Theme.dark-mode 派生（见 theme.slint），
-    // 开关、图标与配色因此始终一致，无需在此手动同步。
+    // ---- 高级抽屉展开状态（内部） ----
+    property <bool> advanced-expanded: false;
+    // ---- 运行日志显示开关（默认关闭，不显示日志窗口） ----
+    property <bool> show-log: false;
 
-    // ---- 浮层提示内部状态 ----
-    property <string> toast-message;
-    property <bool> toast-shown: false;
+    // ---- 通知设置（与 Rust 交互；由 Rust 持久化） ----
+    in-out property <bool> notify-enabled: true;
+    // 位置：0=右下 1=右上 2=左下 3=左上 4=顶部居中 5=底部居中
+    in-out property <int> notify-position: 0;
+    // 停留时长（秒）
+    in-out property <int> notify-duration-secs: 3;
+    // 通知位置下拉选项
+    property <[string]> notify-pos-options: ["右下角", "右上角", "左下角", "左上角", "顶部居中", "底部居中"];
+    // 通知设置变化时请求 Rust 持久化
+    callback persist-settings();
 
     // ---- 关于页面内容 ----
     property <[string]> about-tech: ["Rust", "Slint", "Win32 GDI", "sysinfo"];
@@ -71,19 +90,17 @@ export component AppWindow inherits Window {
         "16:9 → 4:3 鼠标灵敏度换算（×0.815）",
     ];
 
+    // 状态变化时，弹出独立的屏幕通知窗口（由 Rust 驱动，不再压在面板之上）。
+    // 通知开关关闭时不弹出。
     changed status-text => {
-        root.toast-message = root.status-text;
-        root.toast-shown = true;
-        toast-timer.running = true;
+        if (root.notify-enabled) {
+            root.show-toast(root.status-text);
+        }
     }
 
-    toast-timer := Timer {
-        interval: 2600ms;
-        running: false;
-        triggered => {
-            root.toast-shown = false;
-            toast-timer.running = false;
-        }
+    // 展开 / 收起时请求 Rust 缩放窗口高度。
+    changed expanded => {
+        root.resize-panel(root.expanded ? 815px : 258px);
     }
 
     // 整窗外框：圆角 + 1px 描边，clip 让内部(含标题栏)裁出圆角
@@ -102,7 +119,7 @@ export component AppWindow inherits Window {
 
             // ===== 自定义标题栏（无边框、可拖动） =====
             Rectangle {
-                height: 40px;
+                height: 34px;
                 background: Theme.surface;
 
                 // 底层拖动区（点击空白处拖动窗口）
@@ -120,8 +137,9 @@ export component AppWindow inherits Window {
                 }
 
                 HorizontalLayout {
-                    padding-left: 12px;
-                    spacing: 10px;
+                    padding-left: 11px;
+                    padding-right: 5px;
+                    spacing: 8px;
                     alignment: stretch;
 
                     // Logo（垂直居中）
@@ -129,15 +147,15 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 0;
                         alignment: center;
                         Rectangle {
-                            width: 16px;
-                            height: 16px;
+                            width: 14px;
+                            height: 14px;
                             border-radius: 4px;
                             background: Theme.accent;
                         }
                     }
                     // 标题
                     Text {
-                        text: "VALORANT-STRETCHED";
+                        text: "VALORANT 拉伸";
                         color: Theme.text-primary;
                         font-size: Theme.fs-body;
                         font-weight: 600;
@@ -148,58 +166,43 @@ export component AppWindow inherits Window {
                     // 中间留白（拖动区）
                     Rectangle { horizontal-stretch: 1; }
 
-                    // 深浅色切换：horizontal-stretch:0 让本组只占自身宽度，多余空间全部交给左侧
-                    // spacer 吸收，组内 8px 间距才能严格对称。两个图标用等宽居中盒子，抵消字形宽度差异。
+                    // 右侧迷你按钮组：主题 / 关于 / 最小化 / 关闭
                     HorizontalLayout {
                         horizontal-stretch: 0;
                         alignment: end;
-                        spacing: 8px;
-                        padding-right: 6px;
-                        Text {
-                            text: "\u{E706}";
-                            font-family: Theme.icon-font;
-                            font-size: 14px;
-                            width: 16px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            color: Theme.dark-mode ? Theme.text-muted : Theme.accent;
+                        spacing: 2px;
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: Theme.dark-mode ? "\u{E706}" : "\u{E708}";
+                                icon-size: 14px;
+                                clicked => {
+                                    Theme.dark-mode = !Theme.dark-mode;
+                                    root.theme-toggled(Theme.dark-mode);
+                                }
+                            }
                         }
                         VerticalLayout {
                             alignment: center;
-                            ToggleSwitch {
-                                checked <=> Theme.dark-mode;
+                            IconButton {
+                                icon: "\u{E946}";
+                                clicked => { root.about-visible = true; }
                             }
                         }
-                        Text {
-                            text: "\u{E708}";
-                            font-family: Theme.icon-font;
-                            font-size: 14px;
-                            width: 16px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            color: Theme.dark-mode ? Theme.accent : Theme.text-muted;
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: "\u{E921}";
+                                clicked => { root.minimize-window(); }
+                            }
                         }
-                    }
-
-                    // 窗口控制按钮组：彼此紧贴、整组贴右边缘、撑满标题栏高度
-                    HorizontalLayout {
-                        horizontal-stretch: 0;
-                        spacing: 0px;
-                        // 关于本工具
-                        WindowButton {
-                            icon: "\u{E946}";
-                            clicked => { root.about-visible = true; }
-                        }
-                        // 最小化
-                        WindowButton {
-                            icon: "\u{E921}";
-                            clicked => { root.minimize-window(); }
-                        }
-                        // 关闭
-                        WindowButton {
-                            icon: "\u{E8BB}";
-                            danger: true;
-                            clicked => { root.close-window(); }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: "\u{E8BB}";
+                                danger: true;
+                                clicked => { root.close-window(); }
+                            }
                         }
                     }
                 }
@@ -207,368 +210,447 @@ export component AppWindow inherits Window {
 
             // ===== 内容区 =====
             VerticalLayout {
-                padding: 16px;
-                spacing: 14px;
+                padding: 12px;
+                spacing: 10px;
 
-                // 状态信息条（顶部）
+                // —— 主控制卡：自动拉伸总开关（核心） ——
                 Rectangle {
-                    height: 40px;
-                    border-radius: Theme.radius-md;
+                    height: 64px;
+                    border-radius: Theme.radius-lg;
                     background: Theme.surface;
                     border-width: 1px;
-                    border-color: Theme.border;
-                    drop-shadow-blur: 12px;
-                    drop-shadow-color: Theme.shadow;
+                    border-color: root.auto-mode ? Theme.accent : Theme.border;
+                    animate border-color { duration: 160ms; easing: ease-out; }
+
                     HorizontalLayout {
                         padding-left: 14px;
                         padding-right: 14px;
-                        spacing: 10px;
+                        spacing: 12px;
+
+                        // 状态点
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 10px;
+                                height: 10px;
+                                border-radius: 5px;
+                                background: root.auto-mode
+                                    ? (root.game-running ? Theme.success : Theme.accent)
+                                    : Theme.text-muted;
+                                animate background { duration: 160ms; }
+                            }
+                        }
+
+                        // 标题 + 副标题
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "自动拉伸";
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-h2;
+                                font-weight: 700;
+                                font-family: Theme.font-family;
+                            }
+                            Text {
+                                text: root.auto-mode
+                                    ? (root.game-running ? "游戏中 · 已应用拉伸" : "待命中 · 等待游戏启动")
+                                    : "已关闭 · 开启后启动游戏自动拉伸";
+                                color: root.auto-mode
+                                    ? (root.game-running ? Theme.success : Theme.text-secondary)
+                                    : Theme.text-muted;
+                                font-size: Theme.fs-tiny;
+                                font-family: Theme.font-family;
+                                overflow: elide;
+                            }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; }
+
+                        // 大号开关
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                track-width: 52px;
+                                track-height: 30px;
+                                knob-inset: 4px;
+                                checked <=> root.auto-mode;
+                                toggled => { root.auto-mode-toggled(self.checked); }
+                            }
+                        }
+                    }
+                }
+
+                // —— 分辨率预设（紧凑分段） ——
+                HorizontalLayout {
+                    spacing: 6px;
+                    PresetChip {
+                        text: "1440×1080";
+                        horizontal-stretch: 1;
+                        selected: root.target-width == 1440 && root.target-height == 1080;
+                        clicked => { root.target-width = 1440; root.target-height = 1080; }
+                    }
+                    PresetChip {
+                        text: "1280×960";
+                        horizontal-stretch: 1;
+                        selected: root.target-width == 1280 && root.target-height == 960;
+                        clicked => { root.target-width = 1280; root.target-height = 960; }
+                    }
+                    PresetChip {
+                        text: "1280×1024";
+                        horizontal-stretch: 1;
+                        selected: root.target-width == 1280 && root.target-height == 1024;
+                        clicked => { root.target-width = 1280; root.target-height = 1024; }
+                    }
+                }
+
+                // —— 状态 + 手动应用 / 恢复 ——
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
                         Text {
-                            text: "状态";
+                            text: "目标 \{root.target-width}×\{root.target-height}  ·  当前 \{root.current-res}";
                             color: Theme.text-muted;
+                            font-size: Theme.fs-tiny;
+                            font-family: Theme.font-family;
+                            overflow: elide;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    ActionButton {
+                        text: "应用";
+                        icon: "\u{E73E}";
+                        kind: "primary";
+                        enabled: root.ini-files.length > 0;
+                        clicked => { root.apply-config(); }
+                    }
+                    ActionButton {
+                        text: "恢复";
+                        icon: "\u{E7A7}";
+                        enabled: root.ini-files.length > 0;
+                        clicked => { root.restore-config(); }
+                    }
+                }
+
+                // —— 高级抽屉展开按钮 ——
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-md;
+                    background: exp-touch.has-hover ? Theme.hover-bg : Theme.surface-inset;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    animate background { duration: 120ms; easing: ease-out; }
+
+                    exp-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.advanced-expanded = !root.advanced-expanded; }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: "\u{E713}";
+                            font-family: Theme.icon-font;
+                            font-size: 13px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "高级设置";
+                            color: Theme.text-secondary;
                             font-size: Theme.fs-small;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: root.status-text;
-                            color: Theme.text-primary;
-                            font-size: Theme.fs-body;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                        }
-                        Rectangle {
-                            width: 1px;
-                            background: Theme.border;
-                        }
-                        Text {
-                            text: "当前桌面分辨率";
-                            color: Theme.text-muted;
-                            font-size: Theme.fs-small;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: root.current-res;
-                            color: Theme.text-primary;
-                            font-size: Theme.fs-body;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                        }
-                        Rectangle {
-                            width: 1px;
-                            background: Theme.border;
-                        }
-                        Text {
-                            text: "原始桌面分辨率";
-                            color: Theme.text-muted;
-                            font-size: Theme.fs-small;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: root.original-res;
-                            color: Theme.text-primary;
-                            font-size: Theme.fs-body;
                             font-family: Theme.font-family;
                             vertical-alignment: center;
                         }
                         Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: root.advanced-expanded ? "\u{E70E}" : "\u{E70D}";
+                            font-family: Theme.icon-font;
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 
-                // ① VALORANT 安装目录
-                Section {
-                    title: "VALORANT 安装目录";
-                    icon: "\u{E8B7}";
-                    VerticalLayout {
-                        spacing: 8px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            LineEdit {
-                                placeholder-text: "例如: F:\\Riot Games\\VALORANT";
-                                text <=> root.config-root;
-                                horizontal-stretch: 1;
-                            }
-                            ActionButton {
-                                text: "浏览…";
-                                icon: "\u{ED25}";
-                                clicked => { root.browse-folder(); }
-                            }
-                            ActionButton {
-                                text: "检测配置文件";
-                                icon: "\u{E721}";
-                                kind: "primary";
-                                enabled: root.config-root != "";
-                                clicked => { root.detect-files(); }
-                            }
-                        }
-                        Text {
-                            text: "已检测到 " + root.ini-files.length + " 个 GameUserSettings.ini";
-                            color: Theme.text-secondary;
-                            font-size: Theme.fs-small;
-                            font-family: Theme.font-family;
-                        }
+                // —— 高级抽屉内容（展开时） ——
+                if root.advanced-expanded: Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-inset;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
 
-                        // 空状态提示
-                        if root.ini-files.length == 0: Rectangle {
-                            height: 42px;
-                            border-radius: Theme.radius-md;
-                            background: Theme.surface-inset;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            HorizontalLayout {
-                                alignment: center;
-                                Text {
-                                    text: "暂无配置文件。填写 VALORANT 目录后点击「检测配置文件」。";
-                                    color: Theme.text-muted;
-                                    font-size: Theme.fs-small;
-                                    font-family: Theme.font-family;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
+                    ScrollView {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 14px;
 
-                        // 检测到的文件，逐个行卡片（点击可预览内容、长路径自动换行）
-                        for f in root.ini-files: Rectangle {
-                            border-radius: Theme.radius-sm;
-                            background: row-touch.has-hover ? Theme.hover-bg : Theme.surface-inset;
-                            border-width: 1px;
-                            border-color: row-touch.has-hover ? Theme.border-strong : Theme.border;
-                            animate background, border-color { duration: 120ms; easing: ease-out; }
-
-                            row-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.preview-file(f); }
-                            }
-                            HorizontalLayout {
-                                padding: 8px;
+                            // ① VALORANT 安装目录
+                            VerticalLayout {
                                 spacing: 8px;
                                 Text {
-                                    text: "\u{E7C3}";
-                                    font-family: Theme.icon-font;
-                                    font-size: 14px;
-                                    color: Theme.accent;
-                                    vertical-alignment: center;
-                                }
-                                Text {
-                                    text: f;
-                                    color: Theme.text-secondary;
-                                    font-size: Theme.fs-small;
+                                    text: "VALORANT 安装目录";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-tiny;
                                     font-family: Theme.font-family;
-                                    wrap: word-wrap;
-                                    horizontal-stretch: 1;
+                                }
+                                LineEdit {
+                                    placeholder-text: "例如: F:\\Riot Games\\VALORANT";
+                                    text <=> root.config-root;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ActionButton {
+                                        text: "浏览…";
+                                        icon: "\u{ED25}";
+                                        horizontal-stretch: 1;
+                                        clicked => { root.browse-folder(); }
+                                    }
+                                    ActionButton {
+                                        text: "检测配置";
+                                        icon: "\u{E721}";
+                                        kind: "primary";
+                                        horizontal-stretch: 1;
+                                        enabled: root.config-root != "";
+                                        clicked => { root.detect-files(); }
+                                    }
                                 }
                                 Text {
-                                    text: "\u{E7B3}";
-                                    font-family: Theme.icon-font;
-                                    font-size: 14px;
-                                    color: row-touch.has-hover ? Theme.accent : Theme.text-muted;
-                                    vertical-alignment: center;
+                                    text: "已检测到 \{root.ini-files.length} 个 GameUserSettings.ini";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.fs-tiny;
+                                    font-family: Theme.font-family;
+                                }
+
+                                if root.ini-files.length == 0: Rectangle {
+                                    height: 38px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    Text {
+                                        text: "填写目录后点「检测配置」";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-tiny;
+                                        font-family: Theme.font-family;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                for f in root.ini-files: Rectangle {
+                                    border-radius: Theme.radius-sm;
+                                    background: row-touch.has-hover ? Theme.hover-bg : Theme.surface;
+                                    border-width: 1px;
+                                    border-color: row-touch.has-hover ? Theme.border-strong : Theme.border;
+                                    animate background, border-color { duration: 120ms; easing: ease-out; }
+
+                                    row-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.preview-file(f); }
+                                    }
+                                    HorizontalLayout {
+                                        padding: 7px;
+                                        spacing: 7px;
+                                        Text {
+                                            text: "\u{E7C3}";
+                                            font-family: Theme.icon-font;
+                                            font-size: 13px;
+                                            color: Theme.accent;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: f;
+                                            color: Theme.text-secondary;
+                                            font-size: Theme.fs-tiny;
+                                            font-family: Theme.font-family;
+                                            wrap: word-wrap;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: "\u{E7B3}";
+                                            font-family: Theme.icon-font;
+                                            font-size: 12px;
+                                            color: row-touch.has-hover ? Theme.accent : Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
-                }
 
-                // ② 目标分辨率
-                Section {
-                    title: "目标分辨率（推荐标准 4:3 分辨率预设）";
-                    icon: "\u{E7F4}";
-                    VerticalLayout {
-                        spacing: 10px;
-                        HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Text { text: "宽度 X"; color: Theme.text-secondary; font-family: Theme.font-family; vertical-alignment: center; }
-                            SpinBox {
-                                minimum: 1;
-                                maximum: 16000;
-                                value <=> root.target-width;
-                                width: 130px;
-                            }
-                            Text { text: "高度 Y"; color: Theme.text-secondary; font-family: Theme.font-family; vertical-alignment: center; }
-                            SpinBox {
-                                minimum: 1;
-                                maximum: 16000;
-                                value <=> root.target-height;
-                                width: 130px;
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            Text { text: "常用预设"; color: Theme.text-muted; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
-                            PresetChip {
-                                text: "1440×1080";
-                                selected: root.target-width == 1440 && root.target-height == 1080;
-                                clicked => { root.target-width = 1440; root.target-height = 1080; }
-                            }
-                            PresetChip {
-                                text: "1280×960";
-                                selected: root.target-width == 1280 && root.target-height == 960;
-                                clicked => { root.target-width = 1280; root.target-height = 960; }
-                            }
-                            PresetChip {
-                                text: "1280×1024";
-                                selected: root.target-width == 1280 && root.target-height == 1024;
-                                clicked => { root.target-width = 1280; root.target-height = 1024; }
-                            }
-                            PresetChip {
-                                text: "1680×1050";
-                                selected: root.target-width == 1680 && root.target-height == 1050;
-                                clicked => { root.target-width = 1680; root.target-height = 1050; }
-                            }
-                        }
-                    }
-                }
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
 
-                // ③ 手动操作 & ④ 自动模式
-                HorizontalLayout {
-                    spacing: 12px;
-                    Section {
-                        title: "手动操作 (仅修改 ini)";
-                        icon: "\u{E70F}";
-                        horizontal-stretch: 1;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            ActionButton {
-                                text: "应用拉伸配置";
-                                icon: "\u{E73E}";
-                                kind: "primary";
-                                enabled: root.ini-files.length > 0;
-                                clicked => { root.apply-config(); }
-                            }
-                            ActionButton {
-                                text: "恢复原始配置";
-                                icon: "\u{E7A7}";
-                                enabled: root.ini-files.length > 0;
-                                clicked => { root.restore-config(); }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                        }
-                    }
-                    Section {
-                        title: "自动模式";
-                        icon: "\u{E895}";
-                        horizontal-stretch: 1;
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: 8px;
+                            // ② 自定义目标分辨率
                             VerticalLayout {
-                                alignment: center;
-                                CheckBox {
-                                    checked <=> root.auto-mode;
-                                    toggled => { root.auto-mode-toggled(self.checked); }
+                                spacing: 8px;
+                                Text {
+                                    text: "自定义目标分辨率";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-tiny;
+                                    font-family: Theme.font-family;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text { text: "X"; color: Theme.text-secondary; font-family: Theme.font-family; vertical-alignment: center; }
+                                    SpinBox {
+                                        minimum: 1;
+                                        maximum: 16000;
+                                        value <=> root.target-width;
+                                        width: 110px;
+                                    }
+                                    Text { text: "Y"; color: Theme.text-secondary; font-family: Theme.font-family; vertical-alignment: center; }
+                                    SpinBox {
+                                        minimum: 1;
+                                        maximum: 16000;
+                                        value <=> root.target-height;
+                                        width: 110px;
+                                    }
                                 }
                             }
+
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
+
+                            // ③ 鼠标灵敏度换算
                             VerticalLayout {
-                                alignment: center;
-                                TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.auto-mode = !root.auto-mode;
-                                        root.auto-mode-toggled(root.auto-mode);
+                                spacing: 8px;
+                                Text {
+                                    text: "鼠标灵敏度换算 (16:9 → 4:3)";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-tiny;
+                                    font-family: Theme.font-family;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    LineEdit {
+                                        placeholder-text: "如 0.4";
+                                        text <=> root.sens-input;
+                                        width: 110px;
+                                        edited(t) => { root.convert-sens(t); }
                                     }
                                     Text {
-                                        text: "检测到 VALORANT 启动时自动应用 / 退出时自动恢复";
-                                        color: Theme.text-primary;
-                                        font-size: Theme.fs-body;
+                                        text: "× 0.815 =";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.sens-output;
+                                        color: Theme.accent;
+                                        font-size: Theme.fs-h2;
+                                        font-weight: 700;
                                         font-family: Theme.font-family;
                                         vertical-alignment: center;
                                     }
                                 }
                             }
-                        }
-                    }
-                }
 
-                // ⑤ 鼠标灵敏度换算
-                Section {
-                    title: "鼠标灵敏度换算 (16:9 → 4:3)";
-                    icon: "\u{E713}";
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
-                        Text {
-                            text: "16:9 灵敏度";
-                            color: Theme.text-secondary;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                        }
-                        LineEdit {
-                            placeholder-text: "如 0.4";
-                            text <=> root.sens-input;
-                            width: 120px;
-                            edited(t) => { root.convert-sens(t); }
-                        }
-                        Text {
-                            text: "× 0.815 =";
-                            color: Theme.text-muted;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: root.sens-output;
-                            color: Theme.accent;
-                            font-size: Theme.fs-h2;
-                            font-weight: 700;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: "(4:3 灵敏度)";
-                            color: Theme.text-muted;
-                            font-size: Theme.fs-small;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                }
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
 
-                // 日志区
-                Section {
-                    title: "运行日志";
-                    icon: "\u{E7C3}";
-                    vertical-stretch: 1;
-                    Rectangle {
-                        vertical-stretch: 1;
-                        min-height: 200px;
-                        border-radius: Theme.radius-md;
-                        background: Theme.surface-inset;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        ScrollView {
+                            // 屏幕通知设置（开关 / 位置 / 停留时长）
                             VerticalLayout {
-                                padding: 8px;
-                                Text {
-                                    text: root.log-text;
-                                    color: Theme.text-secondary;
-                                    font-size: Theme.fs-small;
-                                    font-family: Theme.font-family;
-                                    wrap: word-wrap;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "屏幕通知";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-tiny;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    ToggleSwitch {
+                                        checked <=> root.notify-enabled;
+                                        toggled => { root.persist-settings(); }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text { text: "位置"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
+                                    ComboBox {
+                                        width: 124px;
+                                        model: root.notify-pos-options;
+                                        current-index <=> root.notify-position;
+                                        enabled: root.notify-enabled;
+                                        selected(v) => { root.persist-settings(); }
+                                    }
+                                    Text { text: "停留"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
+                                    SpinBox {
+                                        width: 66px;
+                                        minimum: 1;
+                                        maximum: 20;
+                                        value <=> root.notify-duration-secs;
+                                        enabled: root.notify-enabled;
+                                        edited(v) => { root.persist-settings(); }
+                                    }
+                                    Text { text: "秒"; color: Theme.text-muted; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
+                                }
+                            }
+
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
+
+                            // ④ 运行日志（默认关闭，不显示日志窗口）
+                            VerticalLayout {
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "运行日志";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-tiny;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    ToggleSwitch {
+                                        checked <=> root.show-log;
+                                    }
+                                }
+                                if root.show-log: Rectangle {
+                                    height: 130px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    clip: true;
+                                    ScrollView {
+                                        VerticalLayout {
+                                            padding: 8px;
+                                            Text {
+                                                text: root.log-text;
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.fs-tiny;
+                                                font-family: Theme.font-family;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                // 收起态：底部弹性留白，使内容顶部对齐
+                if !root.advanced-expanded: Rectangle { vertical-stretch: 1; }
             }
         }
     }
 
-    // —— 浮层提示（顶部居中，可手动关闭，不遮挡日志） ——
-    Toast {
-        text: root.toast-message;
-        shown: root.toast-shown;
-        width: min(440px, root.width - 40px);
-        x: (root.width - self.width) / 2;
-        y: 48px;
-        dismiss => {
-            root.toast-shown = false;
-            toast-timer.running = false;
-        }
-    }
+    // 通知改由独立的 ToastWindow（见文件末尾）显示在屏幕角落，不再压在面板之上。
 
     // —— 配置文件预览弹窗 ——
     if root.preview-visible: Rectangle {
@@ -582,8 +664,8 @@ export component AppWindow inherits Window {
         }
 
         Rectangle {
-            width: min(700px, root.width - 80px);
-            height: min(540px, root.height - 120px);
+            width: root.width - 28px;
+            height: root.height - 56px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: Theme.surface;
@@ -598,15 +680,15 @@ export component AppWindow inherits Window {
             TouchArea { }
 
             VerticalLayout {
-                padding: 14px;
-                spacing: 10px;
+                padding: 12px;
+                spacing: 8px;
 
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
                         text: "\u{E7C3}";
                         font-family: Theme.icon-font;
-                        font-size: 15px;
+                        font-size: 14px;
                         color: Theme.accent;
                         vertical-alignment: center;
                     }
@@ -619,7 +701,7 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
                     Rectangle { horizontal-stretch: 1; }
-                    WindowButton {
+                    IconButton {
                         icon: "\u{E8BB}";
                         danger: true;
                         clicked => { root.preview-visible = false; }
@@ -629,10 +711,9 @@ export component AppWindow inherits Window {
                 Text {
                     text: root.preview-title;
                     color: Theme.text-muted;
-                    font-size: Theme.fs-small;
+                    font-size: Theme.fs-tiny;
                     font-family: Theme.font-family;
-                    wrap: no-wrap;
-                    overflow: elide;
+                    wrap: word-wrap;
                 }
 
                 Rectangle {
@@ -641,13 +722,14 @@ export component AppWindow inherits Window {
                     background: Theme.surface-inset;
                     border-width: 1px;
                     border-color: Theme.border;
+                    clip: true;
                     ScrollView {
                         VerticalLayout {
                             padding: 10px;
                             Text {
                                 text: root.preview-content;
                                 color: Theme.text-secondary;
-                                font-size: Theme.fs-small;
+                                font-size: Theme.fs-tiny;
                                 font-family: Theme.mono-family;
                                 wrap: word-wrap;
                             }
@@ -657,15 +739,16 @@ export component AppWindow inherits Window {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    Rectangle { horizontal-stretch: 1; }
                     ActionButton {
-                        text: "用记事本打开";
+                        text: "记事本打开";
                         icon: "\u{E70F}";
+                        horizontal-stretch: 1;
                         clicked => { root.open-file-external(root.preview-title); }
                     }
                     ActionButton {
                         text: "关闭";
                         kind: "primary";
+                        horizontal-stretch: 1;
                         clicked => { root.preview-visible = false; }
                     }
                 }
@@ -685,8 +768,8 @@ export component AppWindow inherits Window {
         }
 
         Rectangle {
-            width: min(560px, root.width - 80px);
-            height: min(600px, root.height - 120px);
+            width: root.width - 28px;
+            height: root.height - 56px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: Theme.surface;
@@ -706,10 +789,9 @@ export component AppWindow inherits Window {
 
                 // —— 顶部品牌横幅 ——
                 Rectangle {
-                    height: 100px;
+                    height: 86px;
                     background: Theme.surface-inset;
 
-                    // 横幅底边线
                     Rectangle {
                         y: parent.height - 1px;
                         height: 1px;
@@ -717,15 +799,14 @@ export component AppWindow inherits Window {
                     }
 
                     HorizontalLayout {
-                        padding: 18px;
-                        spacing: 14px;
+                        padding: 14px;
+                        spacing: 12px;
 
-                        // Logo
                         VerticalLayout {
                             alignment: center;
                             Rectangle {
-                                width: 56px;
-                                height: 56px;
+                                width: 48px;
+                                height: 48px;
                                 border-radius: Theme.radius-md;
                                 background: Theme.accent;
                                 drop-shadow-blur: 14px;
@@ -742,32 +823,29 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // 名称 + 版本
                         VerticalLayout {
                             alignment: center;
-                            spacing: 4px;
+                            spacing: 3px;
                             Text {
-                                text: "VALORANT-STRETCHED";
+                                text: "VALORANT 拉伸";
                                 color: Theme.text-primary;
-                                font-size: Theme.fs-title;
+                                font-size: Theme.fs-h2;
                                 font-weight: 700;
                                 font-family: Theme.font-family;
                             }
                             Text {
-                                text: "真实拉伸分辨率工具  ·  v" + root.app-version;
+                                text: "真实拉伸分辨率工具 · v" + root.app-version;
                                 color: Theme.text-secondary;
-                                font-size: Theme.fs-small;
+                                font-size: Theme.fs-tiny;
                                 font-family: Theme.font-family;
                             }
                         }
 
                         Rectangle { horizontal-stretch: 1; }
 
-                        // 关闭按钮
                         VerticalLayout {
                             alignment: start;
-                            WindowButton {
-                                height: 36px;
+                            IconButton {
                                 icon: "\u{E8BB}";
                                 danger: true;
                                 clicked => { root.about-visible = false; }
@@ -782,43 +860,41 @@ export component AppWindow inherits Window {
                     background: Theme.surface;
                     ScrollView {
                         VerticalLayout {
-                            padding: 18px;
-                            spacing: 16px;
+                            padding: 14px;
+                            spacing: 14px;
 
-                            // 简介
                             Text {
                                 text: "一个使用 Rust + Slint 构建的 Windows 桌面小工具：自动把 VALORANT 改写为「真实拉伸」分辨率，并在游戏启动 / 退出时自动切换桌面分辨率与游戏配置。";
                                 color: Theme.text-secondary;
-                                font-size: Theme.fs-body;
+                                font-size: Theme.fs-small;
                                 font-family: Theme.font-family;
                                 wrap: word-wrap;
                             }
 
-                            // 技术栈
                             VerticalLayout {
                                 spacing: 8px;
                                 Text {
                                     text: "技术栈";
                                     color: Theme.text-muted;
-                                    font-size: Theme.fs-small;
+                                    font-size: Theme.fs-tiny;
                                     font-family: Theme.font-family;
                                 }
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: 6px;
                                     alignment: start;
                                     for t in root.about-tech: Rectangle {
-                                        height: 28px;
+                                        height: 26px;
                                         border-radius: Theme.radius-sm;
                                         border-width: 1px;
                                         border-color: Theme.accent;
                                         background: Theme.accent-soft;
                                         HorizontalLayout {
-                                            padding-left: 12px;
-                                            padding-right: 12px;
+                                            padding-left: 10px;
+                                            padding-right: 10px;
                                             Text {
                                                 text: t;
                                                 color: Theme.accent;
-                                                font-size: Theme.fs-small;
+                                                font-size: Theme.fs-tiny;
                                                 font-weight: 600;
                                                 font-family: Theme.font-family;
                                                 vertical-alignment: center;
@@ -828,13 +904,12 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            // 主要功能
                             VerticalLayout {
                                 spacing: 8px;
                                 Text {
                                     text: "主要功能";
                                     color: Theme.text-muted;
-                                    font-size: Theme.fs-small;
+                                    font-size: Theme.fs-tiny;
                                     font-family: Theme.font-family;
                                 }
                                 for feat in root.about-features: HorizontalLayout {
@@ -843,35 +918,17 @@ export component AppWindow inherits Window {
                                     Text {
                                         text: "\u{E73E}";
                                         font-family: Theme.icon-font;
-                                        font-size: 13px;
+                                        font-size: 12px;
                                         color: Theme.accent;
                                     }
                                     Text {
                                         text: feat;
                                         color: Theme.text-secondary;
-                                        font-size: Theme.fs-small;
+                                        font-size: Theme.fs-tiny;
                                         font-family: Theme.font-family;
                                         wrap: word-wrap;
                                         horizontal-stretch: 1;
                                     }
-                                }
-                            }
-
-                            // 拉伸原理
-                            VerticalLayout {
-                                spacing: 8px;
-                                Text {
-                                    text: "拉伸原理";
-                                    color: Theme.text-muted;
-                                    font-size: Theme.fs-small;
-                                    font-family: Theme.font-family;
-                                }
-                                Text {
-                                    text: "把桌面切换到标准 4:3 分辨率（如 1440×1080）并在游戏内关闭信箱黑边，即可获得真实拉伸画面，无需在显卡控制面板新增自定义分辨率。";
-                                    color: Theme.text-secondary;
-                                    font-size: Theme.fs-small;
-                                    font-family: Theme.font-family;
-                                    wrap: word-wrap;
                                 }
                             }
                         }
@@ -880,23 +937,22 @@ export component AppWindow inherits Window {
 
                 // —— 底部信息条 ——
                 Rectangle {
-                    height: 56px;
+                    height: 50px;
                     background: Theme.surface-inset;
 
-                    // 顶边线
                     Rectangle {
                         height: 1px;
                         background: Theme.border;
                     }
 
                     HorizontalLayout {
-                        padding-left: 18px;
-                        padding-right: 18px;
+                        padding-left: 14px;
+                        padding-right: 14px;
                         spacing: 10px;
                         Text {
-                            text: "MIT 许可证  ·  仅适用于 Windows";
+                            text: "MIT · 仅 Windows";
                             color: Theme.text-muted;
-                            font-size: Theme.fs-small;
+                            font-size: Theme.fs-tiny;
                             font-family: Theme.font-family;
                             vertical-alignment: center;
                         }
@@ -913,5 +969,41 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+}
+
+// 独立的屏幕通知窗口：无边框、透明、置顶。由 Rust 定位到屏幕角落、控制显示/隐藏，
+// 并通过 Win32 设为 NOACTIVATE + TOOLWINDOW，避免抢占游戏焦点、不进任务栏。
+export component ToastWindow inherits Window {
+    no-frame: true;
+    background: transparent;
+    always-on-top: true;
+    title: "VSG-Toast";
+
+    in property <string> text;
+    in-out property <bool> shown: false;
+    callback dismiss();
+
+    // 由 Rust 同步主面板的明暗状态（通知窗口有独立的 Theme 实例）。
+    in-out property <bool> dark-mode: true;
+    changed dark-mode => {
+        Theme.dark-mode = root.dark-mode;
+    }
+
+    preferred-width: 380px;
+    preferred-height: 64px;
+    min-width: 380px;
+    min-height: 64px;
+    max-width: 380px;
+    max-height: 64px;
+
+    Toast {
+        x: 14px;
+        y: 10px;
+        width: parent.width - 28px;
+        height: parent.height - 20px;
+        text: root.text;
+        shown: root.shown;
+        dismiss => { root.dismiss(); }
     }
 }

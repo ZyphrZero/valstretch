@@ -4,6 +4,8 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -27,6 +29,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let ui = AppWindow::new()?;
 
+    // 独立的屏幕通知窗口（懒显示；首次显示后设为 NOACTIVATE，避免抢占游戏焦点）。
+    let toast = ToastWindow::new()?;
+
     // 关于页面：注入编译期版本号。
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
 
@@ -35,6 +40,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_config_root(saved.config_root.clone().into());
     ui.set_target_width(saved.width as i32);
     ui.set_target_height(saved.height as i32);
+    ui.set_notify_enabled(saved.notify_enabled);
+    ui.set_notify_position(saved.notify_position);
+    ui.set_notify_duration_secs(saved.notify_duration_secs as i32);
 
     // 显示当前桌面分辨率（启动时当前即为原始分辨率）。
     match display::get_current_resolution() {
@@ -43,6 +51,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_original_res(format!("{w} x {h}").into());
         }
         Err(e) => log::warn!("读取当前分辨率失败: {e}"),
+    }
+
+    // 启动时若已有保存的安装目录，自动检测一次配置文件，
+    // 让小面板的「应用 / 恢复 / 自动模式」按钮无需先手动「检测」即可使用。
+    {
+        let root = PathBuf::from(saved.config_root.clone());
+        if !root.as_os_str().is_empty() {
+            let files = config::find_ini_files(&root);
+            if !files.is_empty() {
+                push_log(&ui, &format!("已自动检测到 {} 个配置文件。", files.len()));
+            }
+            set_ini_files(&ui, &files);
+        }
     }
 
     // 自动监控句柄（仅在 UI 线程访问）。
@@ -269,6 +290,115 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = slint::quit_event_loop();
     });
 
+    // ---- 面板高度缩放（展开/收起高级抽屉、打开弹窗时）----
+    // 声明式 height/min-height 约束在当前后端不能驱动 OS 窗口缩放，改由此处主动 set_size。
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_resize_panel(move |h| {
+            let ui = ui_weak.unwrap();
+            ui.window()
+                .set_size(slint::LogicalSize::new(380.0, h.max(120.0)));
+        });
+    }
+
+    // ---- 屏幕通知（独立窗口，显示在主屏右下角，不压在面板上、不抢游戏焦点）----
+    // 自动隐藏用线程 + 代次防抖驱动（不依赖 Slint 定时器，跨平台可靠）。
+    let toast_gen = Arc::new(AtomicU64::new(0));
+    {
+        let toast_weak = toast.as_weak();
+        let ui_weak = ui.as_weak();
+        let gen = toast_gen.clone();
+        ui.on_show_toast(move |msg| {
+            let toast = match toast_weak.upgrade() {
+                Some(t) => t,
+                None => return,
+            };
+            // 位置与停留时长来自 UI 设置。
+            let (pos, dur_secs) = match ui_weak.upgrade() {
+                Some(ui) => (
+                    ui.get_notify_position(),
+                    ui.get_notify_duration_secs().max(1) as u64,
+                ),
+                None => (0, 3),
+            };
+            let myg = gen.fetch_add(1, Ordering::SeqCst) + 1;
+            toast.set_text(msg);
+            toast.set_shown(true);
+            // 实体化窗口（创建 HWND）；该后端下 Slint 的 show()/set_position 对二级窗口不可靠，
+            // 实际的“显示 + 定位 + 置顶 + 不抢焦点”改由 Win32 完成。
+            let _ = toast.show();
+            toast
+                .window()
+                .set_size(slint::LogicalSize::new(380.0, 64.0));
+            let scale = {
+                let s = toast.window().scale_factor();
+                if s > 0.1 {
+                    s
+                } else {
+                    1.0
+                }
+            };
+            let (sw, sh) = display::get_current_resolution().unwrap_or((1920, 1080));
+            let sw = sw as i32;
+            let sh = sh as i32;
+            let w = (380.0 * scale) as i32;
+            let h = (64.0 * scale) as i32;
+            let m = (24.0 * scale) as i32;
+            // 位置：0=右下 1=右上 2=左下 3=左上 4=顶部居中 5=底部居中
+            let (x, y) = match pos {
+                1 => (sw - w - m, m),
+                2 => (m, sh - h - m),
+                3 => (m, m),
+                4 => ((sw - w) / 2, m),
+                5 => ((sw - w) / 2, sh - h - m),
+                _ => (sw - w - m, sh - h - m),
+            };
+            show_toast_win(x.max(0), y.max(0), w, h);
+
+            // 停留 dur_secs 秒后隐藏；若期间有更新的通知（代次变化）则跳过本次隐藏。
+            let toast_weak2 = toast.as_weak();
+            let gen2 = gen.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(dur_secs.saturating_mul(1000)));
+                if gen2.load(Ordering::SeqCst) == myg {
+                    hide_toast_win();
+                    let _ = toast_weak2.upgrade_in_event_loop(|t| t.set_shown(false));
+                }
+            });
+        });
+    }
+    {
+        let toast_weak = toast.as_weak();
+        let gen = toast_gen.clone();
+        toast.on_dismiss(move || {
+            gen.fetch_add(1, Ordering::SeqCst);
+            hide_toast_win();
+            if let Some(t) = toast_weak.upgrade() {
+                t.set_shown(false);
+            }
+        });
+    }
+
+    // ---- 持久化通知设置（开关 / 位置 / 停留时长变化时）----
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_persist_settings(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                save_settings(&ui);
+            }
+        });
+    }
+
+    // ---- 明暗切换：把主题同步到独立的通知窗口 ----
+    {
+        let toast_weak = toast.as_weak();
+        ui.on_theme_toggled(move |dark| {
+            if let Some(t) = toast_weak.upgrade() {
+                t.set_dark_mode(dark);
+            }
+        });
+    }
+
     // ---- 文件预览：读取 ini 内容显示在弹窗里 ----
     {
         let ui_weak = ui.as_weak();
@@ -315,6 +445,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             slint::CloseRequestResponse::HideWindow
         });
     }
+
+    // 启动时强制为收起态尺寸（声明式约束在该后端不可靠，需主动 set_size）。
+    ui.window()
+        .set_size(slint::LogicalSize::new(380.0, 258.0));
 
     ui.run()?;
 
@@ -390,6 +524,9 @@ fn save_settings(ui: &AppWindow) {
         config_root: ui.get_config_root().to_string(),
         width: ui.get_target_width().max(1) as u32,
         height: ui.get_target_height().max(1) as u32,
+        notify_enabled: ui.get_notify_enabled(),
+        notify_position: ui.get_notify_position(),
+        notify_duration_secs: ui.get_notify_duration_secs().max(1) as u32,
     };
     s.save();
 }
@@ -401,3 +538,49 @@ fn browse_folder() -> Option<String> {
         .pick_folder()
         .map(|p| p.display().to_string())
 }
+
+/// 通过 Win32 显示并定位通知窗口（标题 "VSG-Toast"）：
+/// 置顶、不抢占前台焦点（NOACTIVATE，避免打断游戏）、不进任务栏（TOOLWINDOW）。
+/// 该后端下 Slint 的 show()/set_position() 对二级窗口不可靠，故改由此处用 Win32 控制。
+#[cfg(windows)]
+fn show_toast_win(x: i32, y: i32, w: i32, h: i32) {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+        HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+    let title: Vec<u16> = "VSG-Toast".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
+            if !hwnd.0.is_null() {
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let want = (WS_EX_NOACTIVATE.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | want);
+                // 先隐藏再以 TOOLWINDOW 样式显示，确保不在任务栏出现。
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        }
+    }
+}
+
+/// 通过 Win32 隐藏通知窗口。
+#[cfg(windows)]
+fn hide_toast_win() {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_HIDE};
+    let title: Vec<u16> = "VSG-Toast".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
+            if !hwnd.0.is_null() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn show_toast_win(_x: i32, _y: i32, _w: i32, _h: i32) {}
+
+#[cfg(not(windows))]
+fn hide_toast_win() {}
