@@ -53,11 +53,9 @@ export component AppWindow inherits Window {
     in property <string> app-version: "0.1.0";
     in-out property <bool> about-visible: false;
 
-    // ---- 明暗切换动画 ----
-    // 用带动画的本地因子驱动全局 Theme.t，让所有颜色平滑过渡。
-    property <float> theme-t: Theme.dark-mode ? 1.0 : 0.0;
-    animate theme-t { duration: 260ms; easing: ease-in-out; }
-    changed theme-t => { Theme.t = root.theme-t; }
+    // ---- 明暗切换 ----
+    // 配色由全局 Theme.t 直接从 Theme.dark-mode 派生（见 theme.slint），
+    // 开关、图标与配色因此始终一致，无需在此手动同步。
 
     // ---- 浮层提示内部状态 ----
     property <string> toast-message;
@@ -124,14 +122,20 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     padding-left: 12px;
                     spacing: 10px;
+                    alignment: stretch;
 
-                    // Logo + 标题
-                    Rectangle {
-                        width: 16px;
-                        height: 16px;
-                        border-radius: 4px;
-                        background: Theme.accent;
+                    // Logo（垂直居中）
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 4px;
+                            background: Theme.accent;
+                        }
                     }
+                    // 标题
                     Text {
                         text: "VALORANT-STRETCHED";
                         color: Theme.text-primary;
@@ -144,43 +148,59 @@ export component AppWindow inherits Window {
                     // 中间留白（拖动区）
                     Rectangle { horizontal-stretch: 1; }
 
-                    // 深浅色切换
+                    // 深浅色切换：horizontal-stretch:0 让本组只占自身宽度，多余空间全部交给左侧
+                    // spacer 吸收，组内 8px 间距才能严格对称。两个图标用等宽居中盒子，抵消字形宽度差异。
                     HorizontalLayout {
-                        spacing: 6px;
+                        horizontal-stretch: 0;
+                        alignment: end;
+                        spacing: 8px;
+                        padding-right: 6px;
                         Text {
                             text: "\u{E706}";
                             font-family: Theme.icon-font;
                             font-size: 14px;
-                            color: Theme.dark-mode ? Theme.text-muted : Theme.accent;
+                            width: 16px;
+                            horizontal-alignment: center;
                             vertical-alignment: center;
+                            color: Theme.dark-mode ? Theme.text-muted : Theme.accent;
                         }
-                        ToggleSwitch {
-                            checked <=> Theme.dark-mode;
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                checked <=> Theme.dark-mode;
+                            }
                         }
                         Text {
                             text: "\u{E708}";
                             font-family: Theme.icon-font;
                             font-size: 14px;
-                            color: Theme.dark-mode ? Theme.accent : Theme.text-muted;
+                            width: 16px;
+                            horizontal-alignment: center;
                             vertical-alignment: center;
+                            color: Theme.dark-mode ? Theme.accent : Theme.text-muted;
                         }
                     }
 
-                    // 关于本工具
-                    WindowButton {
-                        icon: "\u{E946}";
-                        clicked => { root.about-visible = true; }
-                    }
-
-                    // 窗口按钮：最小化 / 关闭
-                    WindowButton {
-                        icon: "\u{E921}";
-                        clicked => { root.minimize-window(); }
-                    }
-                    WindowButton {
-                        icon: "\u{E8BB}";
-                        danger: true;
-                        clicked => { root.close-window(); }
+                    // 窗口控制按钮组：彼此紧贴、整组贴右边缘、撑满标题栏高度
+                    HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: 0px;
+                        // 关于本工具
+                        WindowButton {
+                            icon: "\u{E946}";
+                            clicked => { root.about-visible = true; }
+                        }
+                        // 最小化
+                        WindowButton {
+                            icon: "\u{E921}";
+                            clicked => { root.minimize-window(); }
+                        }
+                        // 关闭
+                        WindowButton {
+                            icon: "\u{E8BB}";
+                            danger: true;
+                            clicked => { root.close-window(); }
+                        }
                     }
                 }
             }

@@ -9,10 +9,11 @@ export global Theme {
     // 是否暗色（本工具默认暗色，开关绑定此属性）。
     in property <bool> dark-mode: true;
 
-    // 动画因子：0 = 浅色，1 = 深色。由 AppWindow 用带动画的属性平滑写入，
-    // 从而让所有颜色（背景 / 文字 / 边框）统一淡入淡出。
-    // （全局组件不允许写 animate，故动画放在 AppWindow 里驱动。）
-    in property <float> t: 1.0;
+    // 明暗因子，作为各颜色 `(浅色).mix(深色, t)` 的混合权重。
+    // 注意 Slint 的 mix：factor 是「第一个颜色(浅色)」的权重 —— t=1 → 浅色，t=0 → 深色。
+    // 因此 dark-mode=true（深色主题）需要 t=0，反之 t=1。直接由 dark-mode 派生，
+    // 保证开关 / 图标 / 配色三者严格一致。
+    out property <float> t: dark-mode ? 0.0 : 1.0;
 
     // —— 背景层级 ——
     out property <color> background: (#f3f4f6).mix(#14161b, t);     // 窗口底色
