@@ -13,6 +13,10 @@ use std::time::Duration;
 use crate::config::{self, ResolutionConfig};
 use crate::display;
 use crate::process::{self, ProcessWatcher};
+use crate::scaling::{self, ScalingReport};
+
+/// 屏幕分辨率：(宽, 高)。
+pub type Res = (u32, u32);
 
 /// 监控所需的配置快照（在开启自动模式时确定）。
 #[derive(Debug, Clone)]
@@ -31,11 +35,11 @@ pub enum MonitorEvent {
     /// 已应用拉伸配置与分辨率。
     Applied {
         files: usize,
-        from_res: (u32, u32),
-        to_res: (u32, u32),
+        from_res: Res,
+        to_res: Res,
     },
     /// 已恢复原始配置与分辨率。
-    Restored { res: (u32, u32) },
+    Restored { res: Res },
     /// 普通日志。
     Log(String),
     /// 错误信息。
@@ -84,7 +88,7 @@ where
 {
     let mut watcher = ProcessWatcher::new();
     let mut applied = false;
-    let mut saved_res: Option<(u32, u32)> = None;
+    let mut saved_res: Option<Res> = None;
 
     cb(MonitorEvent::Log(format!(
         "自动监控已启动，目标分辨率 {}x{}，每 {} 秒检测一次进程 {}",
@@ -109,14 +113,14 @@ where
                         to_res: to,
                     });
                     // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
-                    match crate::scaling::set_fullscreen_scaling() {
-                        Ok(n) if n > 0 => cb(MonitorEvent::Log(format!(
-                            "已将 GPU 缩放设为全屏（{n} 个目标），消除两侧黑边。"
-                        ))),
-                        Ok(_) => {}
-                        Err(e) => cb(MonitorEvent::Error(format!(
-                            "自动设置 GPU 全屏缩放未成功: {e}"
-                        ))),
+                    match scaling::apply_fullscreen_scaling() {
+                        ScalingReport::Applied(n) => {
+                            cb(MonitorEvent::Log(ScalingReport::applied_message(n)))
+                        }
+                        ScalingReport::NoTargets => {}
+                        ScalingReport::Failed(e) => {
+                            cb(MonitorEvent::Error(format!("自动设置 GPU 全屏缩放未成功: {e}")))
+                        }
                     }
                 }
                 Err(e) => cb(MonitorEvent::Error(format!("应用拉伸配置失败: {e}"))),
@@ -148,13 +152,12 @@ where
 }
 
 /// 备份并应用拉伸配置 + 切换分辨率。返回（处理的文件数，原分辨率，目标分辨率）。
-fn apply_all(cfg: &MonitorConfig) -> anyhow::Result<(usize, (u32, u32), (u32, u32))> {
+fn apply_all(cfg: &MonitorConfig) -> anyhow::Result<(usize, Res, Res)> {
     let files = config::find_ini_files(&cfg.config_root);
     let res = ResolutionConfig::new(cfg.width, cfg.height);
 
     for f in &files {
-        config::create_backup(f)?;
-        config::apply_to_file(f, &res)?;
+        config::apply_with_backup(f, &res)?;
     }
 
     let from = display::get_current_resolution().unwrap_or((0, 0));
@@ -164,7 +167,7 @@ fn apply_all(cfg: &MonitorConfig) -> anyhow::Result<(usize, (u32, u32), (u32, u3
 }
 
 /// 还原所有 ini 并恢复分辨率。
-fn restore_all(cfg: &MonitorConfig, saved_res: Option<(u32, u32)>) -> anyhow::Result<(u32, u32)> {
+fn restore_all(cfg: &MonitorConfig, saved_res: Option<Res>) -> anyhow::Result<Res> {
     let files = config::find_ini_files(&cfg.config_root);
     for f in &files {
         config::restore_backup(f)?;

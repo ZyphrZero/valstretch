@@ -89,11 +89,6 @@ pub fn backup_path(ini: &Path) -> PathBuf {
     p
 }
 
-/// 是否已存在备份。
-pub fn has_backup(ini: &Path) -> bool {
-    backup_path(ini).is_file()
-}
-
 /// 创建备份。若备份已存在则保留原备份（视为最初的“原始配置”），返回 `Ok(false)`。
 /// 新建备份成功返回 `Ok(true)`。
 pub fn create_backup(ini: &Path) -> io::Result<bool> {
@@ -122,6 +117,12 @@ pub fn apply_to_file(ini: &Path, cfg: &ResolutionConfig) -> io::Result<()> {
     fs::write(ini, new_content)
 }
 
+/// 对单个 ini 先备份（保留最早的原始配置）再改写为拉伸配置。
+pub fn apply_with_backup(ini: &Path, cfg: &ResolutionConfig) -> io::Result<()> {
+    create_backup(ini)?;
+    apply_to_file(ini, cfg)
+}
+
 /// 纯函数：把一段 ini 文本改写成“真实拉伸”配置。
 ///
 /// 具体修改：
@@ -140,26 +141,25 @@ pub fn apply_stretched(content: &str, cfg: &ResolutionConfig) -> String {
     let w = cfg.width.to_string();
     let h = cfg.height.to_string();
 
-    ensure_key(&mut lines, "ResolutionSizeX", &w);
-    ensure_key(&mut lines, "ResolutionSizeY", &h);
-    ensure_key(&mut lines, "LastUserConfirmedResolutionSizeX", &w);
-    ensure_key(&mut lines, "LastUserConfirmedResolutionSizeY", &h);
-    ensure_key(&mut lines, "WindowPosX", "0");
-    ensure_key(&mut lines, "WindowPosY", "0");
-    ensure_key(&mut lines, "bShouldLetterbox", "False");
-    ensure_key(&mut lines, "bLastConfirmedShouldLetterbox", "False");
-    ensure_key(&mut lines, "bUseDynamicResolution", "False");
-    ensure_key(&mut lines, "LastConfirmedFullscreenMode", "2");
-    ensure_key(&mut lines, "PreferredFullscreenMode", "2");
-
-    // FullscreenMode：若已存在则置 2；否则插入到 HDRDisplayOutputNits 之后。
-    if !set_key(&mut lines, "FullscreenMode", "2") {
-        if let Some(pos) = lines.iter().position(|l| is_key_line(l, "HDRDisplayOutputNits")) {
-            lines.insert(pos + 1, "FullscreenMode=2".to_string());
-        } else {
-            ensure_key(&mut lines, "FullscreenMode", "2");
-        }
+    // 直接置值即可的键：存在则改、不存在则补到目标节内。
+    for (key, val) in [
+        ("ResolutionSizeX", w.as_str()),
+        ("ResolutionSizeY", h.as_str()),
+        ("LastUserConfirmedResolutionSizeX", w.as_str()),
+        ("LastUserConfirmedResolutionSizeY", h.as_str()),
+        ("WindowPosX", "0"),
+        ("WindowPosY", "0"),
+        ("bShouldLetterbox", "False"),
+        ("bLastConfirmedShouldLetterbox", "False"),
+        ("bUseDynamicResolution", "False"),
+        ("LastConfirmedFullscreenMode", "2"),
+        ("PreferredFullscreenMode", "2"),
+    ] {
+        ensure_key(&mut lines, key, val);
     }
+
+    // FullscreenMode：存在则置 2；否则插入到 HDRDisplayOutputNits 之后（无锚点时回落到目标节）。
+    ensure_key_after(&mut lines, "FullscreenMode", "2", "HDRDisplayOutputNits");
 
     lines.join(newline)
 }
@@ -196,16 +196,33 @@ fn set_key(lines: &mut [String], key: &str, value: &str) -> bool {
     false
 }
 
+/// 把一行 `key=value` 插入到目标节声明之后；节不存在则追加到末尾。
+fn insert_in_section(lines: &mut Vec<String>, entry: String) {
+    if let Some(pos) = lines.iter().position(|l| l.trim() == TARGET_SECTION) {
+        lines.insert(pos + 1, entry);
+    } else {
+        lines.push(entry);
+    }
+}
+
 /// 确保键为指定值：存在则修改，不存在则插入到目标节之后（或末尾）。
 fn ensure_key(lines: &mut Vec<String>, key: &str, value: &str) {
     if set_key(lines, key, value) {
         return;
     }
+    insert_in_section(lines, format!("{key}={value}"));
+}
+
+/// 同 [`ensure_key`]，但新增键优先插入到 `anchor` 键所在行之后；无锚点则回落到目标节。
+fn ensure_key_after(lines: &mut Vec<String>, key: &str, value: &str, anchor: &str) {
+    if set_key(lines, key, value) {
+        return;
+    }
     let entry = format!("{key}={value}");
-    if let Some(pos) = lines.iter().position(|l| l.trim() == TARGET_SECTION) {
+    if let Some(pos) = lines.iter().position(|l| is_key_line(l, anchor)) {
         lines.insert(pos + 1, entry);
     } else {
-        lines.push(entry);
+        insert_in_section(lines, entry);
     }
 }
 

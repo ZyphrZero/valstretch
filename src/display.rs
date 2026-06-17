@@ -3,9 +3,6 @@
 //! Windows 下使用 Win32 GDI 的 `EnumDisplaySettingsW` / `ChangeDisplaySettingsExW`；
 //! 非 Windows 平台提供桩实现，方便在其它系统上编译/测试逻辑。
 
-/// 一个简单的分辨率类型。
-pub type Resolution = (u32, u32);
-
 #[cfg(windows)]
 mod imp {
     use anyhow::{anyhow, Result};
@@ -16,11 +13,18 @@ mod imp {
         DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
     };
 
+    /// 新建一个 DEVMODEW，仅把 dmSize 置为结构体大小（其余字段保持默认）。
+    fn fresh_devmode() -> DEVMODEW {
+        DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        }
+    }
+
     /// 读取主显示器当前分辨率。
     pub fn get_current_resolution() -> Result<(u32, u32)> {
         unsafe {
-            let mut dm = DEVMODEW::default();
-            dm.dmSize = size_of::<DEVMODEW>() as u16;
+            let mut dm = fresh_devmode();
             let ok = EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut dm);
             if ok.as_bool() {
                 Ok((dm.dmPelsWidth, dm.dmPelsHeight))
@@ -39,8 +43,7 @@ mod imp {
     pub fn set_resolution(width: u32, height: u32) -> Result<()> {
         unsafe {
             // 先取当前 DEVMODE，保留刷新率/色深等字段，仅覆盖宽高。
-            let mut dm = DEVMODEW::default();
-            dm.dmSize = size_of::<DEVMODEW>() as u16;
+            let mut dm = fresh_devmode();
             let _ = EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut dm);
 
             dm.dmPelsWidth = width;

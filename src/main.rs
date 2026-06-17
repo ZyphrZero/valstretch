@@ -13,6 +13,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use vsg::config::{self, ResolutionConfig};
 use vsg::display;
 use vsg::monitor::{Monitor, MonitorConfig, MonitorEvent};
+use vsg::scaling::{self, ScalingReport};
 use vsg::settings::Settings;
 
 slint::include_modules!();
@@ -90,8 +91,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 显示当前桌面分辨率（启动时当前即为原始分辨率）。
     match display::get_current_resolution() {
         Ok((w, h)) => {
-            ui.set_current_res(format!("{w} x {h}").into());
-            ui.set_original_res(format!("{w} x {h}").into());
+            ui.set_current_res(spaced_res(w, h));
+            ui.set_original_res(spaced_res(w, h));
         }
         Err(e) => log::warn!("读取当前分辨率失败: {e}"),
     }
@@ -136,7 +137,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ui_weak = ui.as_weak();
         ui.on_detect_files(move || {
             let ui = ui_weak.unwrap();
-            let root = PathBuf::from(ui.get_config_root().to_string());
+            let root = valorant_root(&ui);
             if root.as_os_str().is_empty() {
                 push_log(&ui, "请先填写 VALORANT 安装目录。");
                 return;
@@ -164,7 +165,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let saved_res = saved_res_slot.clone();
         ui.on_apply_config(move || {
             let ui = ui_weak.unwrap();
-            let root = PathBuf::from(ui.get_config_root().to_string());
+            let root = valorant_root(&ui);
             let w = ui.get_target_width().max(1) as u32;
             let h = ui.get_target_height().max(1) as u32;
             let res = ResolutionConfig::new(w, h);
@@ -177,8 +178,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut ok = 0usize;
             for f in &files {
-                let r = config::create_backup(f).and_then(|_| config::apply_to_file(f, &res));
-                match r {
+                match config::apply_with_backup(f, &res) {
                     Ok(()) => ok += 1,
                     Err(e) => push_log(&ui, &format!("写入失败 {}: {e}", f.display())),
                 }
@@ -196,13 +196,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if saved_res.borrow().is_none() {
                 if let Ok(cur) = display::get_current_resolution() {
                     *saved_res.borrow_mut() = Some(cur);
-                    ui.set_original_res(format!("{} x {}", cur.0, cur.1).into());
+                    ui.set_original_res(spaced_res(cur.0, cur.1));
                 }
             }
             match display::set_resolution(w, h) {
                 Ok(()) => {
                     push_log(&ui, &format!("已将桌面分辨率切换为 {w}x{h}。"));
-                    ui.set_current_res(format!("{w} x {h}").into());
+                    ui.set_current_res(spaced_res(w, h));
                     ui.set_status_text("已应用拉伸并切换分辨率".into());
                 }
                 Err(e) => {
@@ -212,12 +212,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
-            match vsg::scaling::set_fullscreen_scaling() {
-                Ok(n) if n > 0 => {
-                    push_log(&ui, &format!("已将 GPU 缩放设为全屏（{n} 个目标），消除两侧黑边。"))
+            match scaling::apply_fullscreen_scaling() {
+                ScalingReport::Applied(n) => push_log(&ui, &ScalingReport::applied_message(n)),
+                ScalingReport::NoTargets => {
+                    push_log(&ui, "未找到可设置的显示目标，GPU 缩放未改动。")
                 }
-                Ok(_) => push_log(&ui, "未找到可设置的显示目标，GPU 缩放未改动。"),
-                Err(e) => push_log(
+                ScalingReport::Failed(e) => push_log(
                     &ui,
                     &format!("自动设置 GPU 全屏缩放未成功（{e}）。若仍有黑边，请在显卡/显示器里把缩放设为「全屏」。"),
                 ),
@@ -233,7 +233,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let saved_res = saved_res_slot.clone();
         ui.on_restore_config(move || {
             let ui = ui_weak.unwrap();
-            let root = PathBuf::from(ui.get_config_root().to_string());
+            let root = valorant_root(&ui);
             let files = config::find_ini_files(&root);
             if files.is_empty() {
                 push_log(&ui, "未找到配置文件，无法恢复。");
@@ -258,7 +258,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match display::set_resolution(w, h) {
                     Ok(()) => {
                         push_log(&ui, &format!("已恢复桌面分辨率为 {w}x{h}。"));
-                        ui.set_current_res(format!("{w} x {h}").into());
+                        ui.set_current_res(spaced_res(w, h));
                     }
                     Err(e) => push_log(&ui, &format!("恢复桌面分辨率失败: {e}")),
                 }
@@ -274,26 +274,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_auto_mode_toggled(move |checked| {
             let ui = ui_weak.unwrap();
             if checked {
-                let root = PathBuf::from(ui.get_config_root().to_string());
+                let root = valorant_root(&ui);
                 if root.as_os_str().is_empty() {
-                    ui.set_auto_mode(false);
-                    ui.set_hint_text(
-                        "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」，然后再开启自动拉伸。"
-                            .into(),
+                    block_auto_mode(
+                        &ui,
+                        "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」，然后再开启自动拉伸。",
+                        "尚未设置游戏目录，已提示前往「高级设置」填写。",
                     );
-                    ui.set_need_dir_hint(true);
-                    push_log(&ui, "尚未设置游戏目录，已提示前往「高级设置」填写。");
                     return;
                 }
                 let files = config::find_ini_files(&root);
                 if files.is_empty() {
-                    ui.set_auto_mode(false);
-                    ui.set_hint_text(
-                        "在该目录下未找到 GameUserSettings.ini。请到「高级设置」确认 VALORANT 安装目录是否正确，并重新「检测配置」。"
-                            .into(),
+                    block_auto_mode(
+                        &ui,
+                        "在该目录下未找到 GameUserSettings.ini。请到「高级设置」确认 VALORANT 安装目录是否正确，并重新「检测配置」。",
+                        "未检测到配置文件，已提示前往「高级设置」检查目录。",
                     );
-                    ui.set_need_dir_hint(true);
-                    push_log(&ui, "未检测到配置文件，已提示前往「高级设置」检查目录。");
                     return;
                 }
                 set_ini_files(&ui, &files);
@@ -510,7 +506,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 进入事件循环前应用 Win11 原生圆角。直接从 Slint 窗口句柄取 HWND，
     // 比按标题 FindWindowW 可靠（无边框窗口的标题未必落到 HWND 上，按标题查找会落空）。
-    apply_window_corners(&ui.window());
+    apply_window_corners(ui.window());
     // 兜底：winit 的原生窗口要到事件循环里才实体化，new() 时往往拿不到 HWND，
     // 故另起一个短延时线程，等窗口显示后再在 UI 线程补一次，确保圆角确实生效。
     {
@@ -519,7 +515,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::thread::sleep(Duration::from_millis(50));
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
-                    apply_window_corners(&ui.window());
+                    apply_window_corners(ui.window());
                 }
             });
         });
@@ -538,6 +534,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+/// UI 上「宽 x 高」形式的分辨率文本（带空格，用于分辨率展示）。
+fn spaced_res(w: u32, h: u32) -> SharedString {
+    format!("{w} x {h}").into()
+}
+
+/// 从 UI 读取 VALORANT 安装根目录（用户填写的路径）。
+fn valorant_root(ui: &AppWindow) -> PathBuf {
+    PathBuf::from(ui.get_config_root().to_string())
+}
+
+/// 自动模式因前置条件不满足而拒绝开启：关掉开关、给出引导提示并记录日志。
+fn block_auto_mode(ui: &AppWindow, hint: &str, log: &str) {
+    ui.set_auto_mode(false);
+    ui.set_hint_text(hint.into());
+    ui.set_need_dir_hint(true);
+    push_log(ui, log);
 }
 
 /// 把检测到的 ini 文件列表写入 UI。
@@ -581,8 +595,8 @@ fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
                 ),
             );
             ui.set_status_text("游戏运行中（已应用拉伸）".into());
-            ui.set_current_res(format!("{} x {}", to_res.0, to_res.1).into());
-            ui.set_original_res(format!("{} x {}", from_res.0, from_res.1).into());
+            ui.set_current_res(spaced_res(to_res.0, to_res.1));
+            ui.set_original_res(spaced_res(from_res.0, from_res.1));
         }
         MonitorEvent::Restored { res } => {
             push_log(
@@ -594,7 +608,7 @@ fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
             );
             ui.set_status_text("已恢复，等待游戏启动…".into());
             if res.0 > 0 && res.1 > 0 {
-                ui.set_current_res(format!("{} x {}", res.0, res.1).into());
+                ui.set_current_res(spaced_res(res.0, res.1));
             }
         }
         MonitorEvent::Log(s) => push_log(ui, &s),

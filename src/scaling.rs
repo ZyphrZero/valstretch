@@ -5,8 +5,6 @@
 //!
 //! 结构体布局严格按 nvapi.h 转录；版本字段 = `sizeof | (ver << 16)`：若大小与驱动不符，
 //! NVAPI 会返回 INCOMPATIBLE_STRUCT_VERSION 而非崩溃。
-#![allow(dead_code)]
-
 #[cfg(windows)]
 mod imp {
     use anyhow::{anyhow, bail, Result};
@@ -247,3 +245,32 @@ mod imp {
 }
 
 pub use imp::set_fullscreen_scaling;
+
+/// GPU 全屏缩放设置的结果，供调用方各自决定如何上报（日志 / 事件）。
+///
+/// 把 `Ok(n>0)/Ok(_)/Err` 三分支集中在此，避免 main（手动模式）与 monitor（自动模式）重复书写。
+#[derive(Debug)]
+pub enum ScalingReport {
+    /// 成功把 N 个显示目标的缩放设为全屏。
+    Applied(usize),
+    /// 没有可设置的显示目标（调用方可静默跳过）。
+    NoTargets,
+    /// 设置失败（如非 NVIDIA 显卡 / nvapi64.dll 缺失）。
+    Failed(anyhow::Error),
+}
+
+impl ScalingReport {
+    /// 成功设置时的统一日志文案（Applied 分支使用）。
+    pub fn applied_message(n: usize) -> String {
+        format!("已将 GPU 缩放设为全屏（{n} 个目标），消除两侧黑边。")
+    }
+}
+
+/// 设置 GPU 全屏缩放并归类结果。
+pub fn apply_fullscreen_scaling() -> ScalingReport {
+    match set_fullscreen_scaling() {
+        Ok(n) if n > 0 => ScalingReport::Applied(n),
+        Ok(_) => ScalingReport::NoTargets,
+        Err(e) => ScalingReport::Failed(e),
+    }
+}
