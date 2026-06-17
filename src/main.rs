@@ -173,7 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             set_ini_files(&ui, &files);
             if files.is_empty() {
                 push_log(&ui, "未找到配置文件，无法应用。");
-                ui.set_status_text("未找到配置文件".into());
+                set_status(&ui, "未找到配置文件", ToastKind::Warning);
                 return;
             }
             let mut ok = 0usize;
@@ -203,11 +203,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(()) => {
                     push_log(&ui, &format!("已将桌面分辨率切换为 {w}x{h}。"));
                     ui.set_current_res(spaced_res(w, h));
-                    ui.set_status_text("已应用拉伸并切换分辨率".into());
+                    set_status(&ui, "已应用拉伸并切换分辨率", ToastKind::Success);
                 }
                 Err(e) => {
                     push_log(&ui, &format!("切换桌面分辨率失败: {e}"));
-                    ui.set_status_text("已改 ini，但切换分辨率失败".into());
+                    set_status(&ui, "已改 ini，但切换分辨率失败", ToastKind::Error);
                 }
             }
 
@@ -263,7 +263,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(e) => push_log(&ui, &format!("恢复桌面分辨率失败: {e}")),
                 }
             }
-            ui.set_status_text("已恢复原始配置".into());
+            set_status(&ui, "已恢复原始配置", ToastKind::Success);
         });
     }
 
@@ -308,14 +308,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
                 *monitor_slot.borrow_mut() = Some(mon);
 
-                ui.set_status_text("自动模式已开启，等待游戏启动…".into());
+                set_status(&ui, "自动模式已开启，等待游戏启动…", ToastKind::Info);
                 push_log(&ui, "自动模式已开启。");
                 save_settings(&ui);
             } else {
                 if let Some(mut mon) = monitor_slot.borrow_mut().take() {
                     mon.stop();
                 }
-                ui.set_status_text("自动模式已关闭".into());
+                set_status(&ui, "自动模式已关闭", ToastKind::Info);
                 push_log(&ui, "自动模式已关闭。");
             }
         });
@@ -351,8 +351,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ui_weak = ui.as_weak();
         ui.on_resize_panel(move |h| {
             let ui = ui_weak.unwrap();
+            // 主窗口宽度统一为 380px（与 Slint 中 min/max-width 一致）。
+            // 早先误用 350px，会导致点击「设置」/「关于」等任一触发 resize 的按钮时窗口缩窄。
             ui.window()
-                .set_size(slint::LogicalSize::new(350.0, h.max(120.0)));
+                .set_size(slint::LogicalSize::new(380.0, h.max(120.0)));
         });
     }
 
@@ -363,7 +365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let toast_weak = toast.as_weak();
         let ui_weak = ui.as_weak();
         let gen = toast_gen.clone();
-        ui.on_show_toast(move |msg| {
+        ui.on_show_toast(move |msg, kind| {
             let toast = match toast_weak.upgrade() {
                 Some(t) => t,
                 None => return,
@@ -378,6 +380,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let myg = gen.fetch_add(1, Ordering::SeqCst) + 1;
             toast.set_text(msg);
+            toast.set_kind(kind);
             toast.set_shown(true);
             // 实体化窗口（创建 HWND）；该后端下 Slint 的 show()/set_position 对二级窗口不可靠，
             // 实际的“显示 + 定位 + 置顶 + 不抢焦点”改由 Win32 完成。
@@ -594,7 +597,7 @@ fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
                     files, from_res.0, from_res.1, to_res.0, to_res.1
                 ),
             );
-            ui.set_status_text("游戏运行中（已应用拉伸）".into());
+            set_status(ui, "游戏运行中（已应用拉伸）", ToastKind::Success);
             ui.set_current_res(spaced_res(to_res.0, to_res.1));
             ui.set_original_res(spaced_res(from_res.0, from_res.1));
         }
@@ -606,13 +609,16 @@ fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
                     res.0, res.1
                 ),
             );
-            ui.set_status_text("已恢复，等待游戏启动…".into());
+            set_status(ui, "已恢复，等待游戏启动…", ToastKind::Success);
             if res.0 > 0 && res.1 > 0 {
                 ui.set_current_res(spaced_res(res.0, res.1));
             }
         }
         MonitorEvent::Log(s) => push_log(ui, &s),
-        MonitorEvent::Error(s) => push_log(ui, &format!("[错误] {s}")),
+        MonitorEvent::Error(s) => {
+            push_log(ui, &format!("[错误] {s}"));
+            set_status(ui, &s, ToastKind::Error);
+        }
     }
 }
 
@@ -627,6 +633,13 @@ fn save_settings(ui: &AppWindow) {
         notify_duration_secs: ui.get_notify_duration_secs().max(1) as u32,
     };
     s.save();
+}
+
+/// 设置状态文案并触发对应类型的屏幕通知（先写 toast-type 再写 status-text，
+/// 保证 changed status-text 处理取到正确的通知类型）。
+fn set_status(ui: &AppWindow, text: &str, kind: ToastKind) {
+    ui.set_toast_type(kind);
+    ui.set_status_text(text.into());
 }
 
 /// 原生文件夹选择对话框。

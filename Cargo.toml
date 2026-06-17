@@ -3,7 +3,8 @@ name = "valorant-stretched-game"
 version = "0.1.0"
 edition = "2021"
 description = "为 VALORANT 设置真实拉伸分辨率，并在游戏启动/退出时自动切换分辨率与配置"
-license = "MIT"
+# 未开源：本项目不发布、不开源，不声称任何开源协议。
+publish = false
 
 [lib]
 name = "vsg"
@@ -31,6 +32,7 @@ slint = { version = "1", optional = true, default-features = false, features = [
     "compat-1-2",
     # 启用 HasWindowHandle 实现，以便直接从 Slint 窗口取原生 HWND 应用 DWM 圆角。
     "raw-window-handle-06",
+    # 注：SVG 由 slint-build 内置 resvg 在编译时栅格化嵌入，无需 slint crate 额外 feature。
 ] }
 # 仅用于进程检测（System / ProcessRefreshKind / ProcessesToUpdate），
 # 因此关闭默认特性，只启用 system（其余 disk / component / network / user / multithread 与 rayon 均用不到）。

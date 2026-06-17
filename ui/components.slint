@@ -3,40 +3,49 @@
 
 import { Theme } from "theme.slint";
 
-// 带标题的卡片容器。内容通过 @children 注入。
-export component Section inherits Rectangle {
-    in property <string> title;
-    in property <string> icon;                 // 可选：标题前的图标字形
-    background: Theme.surface;
-    border-radius: Theme.radius-lg;
-    border-width: 1px;
-    border-color: Theme.border;
-    drop-shadow-blur: 12px;
-    drop-shadow-color: Theme.shadow;
+// 字段小标题：低对比度小号文本，用于分区标签（如「目标分辨率」「屏幕通知」）。
+// 继承 Text，调用处仍可覆盖 vertical-alignment / horizontal-stretch 等。
+export component FieldLabel inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.fs-tiny;
+    font-family: Theme.font-family;
+}
 
-    VerticalLayout {
-        padding: 14px;
-        spacing: 10px;
+// 模态浮层：全屏半透明遮罩 + 居中卡片；点遮罩触发 dismissed 回调，
+// 卡片内部点击被吸收不穿透到遮罩。卡片内容经 @children 注入。
+//
+// 卡片宽 / 高都由调用方显式传入（card-width / card-height）；不再尝试
+// 用 preferred-height 自适应——ScrollView 在软渲染下 preferred 为 0，
+// 自适应路径会把卡片裁掉。需要可滚的内容区，在调用方自己给一个合适
+// 的固定高度即可。
+export component Dialog inherits Rectangle {
+    callback dismissed();
+    in property <length> card-width: root.width - 28px;
+    in property <length> card-height: root.height - 56px;
 
-        if root.title != "": HorizontalLayout {
-            spacing: 7px;
-            alignment: start;
-            if root.icon != "": Text {
-                text: root.icon;
-                font-family: Theme.icon-font;
-                font-size: 15px;
-                color: Theme.accent;
-                vertical-alignment: center;
-            }
-            Text {
-                text: root.title;
-                color: Theme.text-primary;
-                font-size: Theme.fs-h2;
-                font-weight: 600;
-                font-family: Theme.font-family;
-                vertical-alignment: center;
-            }
-        }
+    width: 100%;
+    height: 100%;
+    background: #00000099;
+
+    // 点击遮罩关闭
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        width: root.card-width;
+        height: root.card-height;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.surface;
+        border-radius: Theme.radius-xl;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: #000000aa;
+
+        // 吸收卡片内部点击，避免穿透到遮罩
+        TouchArea { }
 
         @children
     }
@@ -53,6 +62,7 @@ export component ActionButton inherits Rectangle {
     callback clicked();
 
     property <bool> is-primary: kind == "primary";
+    property <bool> clickable: root.force-touch-enabled || root.enabled;
 
     height: root.btn-height;
     border-radius: Theme.radius-md;
@@ -90,8 +100,8 @@ export component ActionButton inherits Rectangle {
     }
 
     touch := TouchArea {
-        enabled: root.force-touch-enabled || root.enabled;
-        mouse-cursor: (root.force-touch-enabled || root.enabled) ? pointer : default;
+        enabled: root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
         clicked => {
             root.clicked();
         }
@@ -133,34 +143,6 @@ export component PresetChip inherits Rectangle {
         mouse-cursor: pointer;
         clicked => {
             root.clicked();
-        }
-    }
-}
-
-// 状态胶囊：游戏运行时变绿并显示圆点。
-export component StatusPill inherits Rectangle {
-    in property <bool> running: false;
-    in property <string> text;
-
-    height: 30px;
-    border-radius: 15px;
-    border-width: 1px;
-    border-color: running ? Theme.success : Theme.border;
-    background: running ? Theme.success-bg : Theme.surface;
-
-    animate background, border-color { duration: 200ms; easing: ease-out; }
-
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        alignment: center;
-
-        Text {
-            text: root.text;
-            color: root.running ? Theme.success : Theme.text-secondary;
-            font-size: Theme.fs-small;
-            font-family: Theme.font-family;
-            vertical-alignment: center;
         }
     }
 }
@@ -207,7 +189,7 @@ export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <bool> danger: false;     // 关闭按钮：悬停变红
     in property <bool> active: false;     // 选中态：主色软底
-    in property <length> icon-size: 13px;
+    in property <length> icon-size: 14px;
     callback clicked();
 
     width: 28px;
@@ -218,7 +200,11 @@ export component IconButton inherits Rectangle {
         : (root.active ? Theme.accent-soft : transparent);
     animate background { duration: 100ms; }
 
+    // 让 Text 占满整个按钮矩形再做对齐，避免字体度量超出 ascent 时被裁切（Segoe Fluent Icons 的
+    // 齿轮 / 关于 / 关闭等字形偏高，原先靠 vertical-alignment 在小高度按钮里会出现顶部 / 底部缺一像素）。
     Text {
+        width: 100%;
+        height: 100%;
         text: root.icon;
         font-family: Theme.icon-font;
         font-size: root.icon-size;
@@ -238,84 +224,103 @@ export component IconButton inherits Rectangle {
     accessible-role: button;
 }
 
-// 无边框窗口的标题栏按钮（最小化 / 关闭）。
-export component WindowButton inherits Rectangle {
-    in property <string> icon;
-    in property <bool> danger: false; // 关闭按钮悬停变红
-    callback clicked();
-
-    width: 46px;
-    background: touch.has-hover ? (danger ? #e81123 : Theme.hover-bg) : transparent;
-    animate background { duration: 100ms; }
-
-    Text {
-        text: root.icon;
-        font-family: Theme.icon-font;
-        font-size: 10px;
-        color: (root.danger && touch.has-hover) ? #ffffff : Theme.text-secondary;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            root.clicked();
-        }
-    }
+// 通知类型：决定图标字形与强调色（info=品牌色 / success=绿 / warning=橙 / error=红）。
+export enum ToastKind {
+    info,
+    success,
+    warning,
+    error,
 }
 
-// 浮层提示（toast）：由外部控制 shown，淡入淡出；可点关闭手动消除。
+// 浮层提示（toast）：外部控制 shown，淡入 + 从右侧滑入；可点关闭手动消除。
+// 左侧图标色块随 kind 变色，使通知一眼可辨（成功 / 警告 / 错误）。
 export component Toast inherits Rectangle {
     in property <string> text;
+    in property <ToastKind> kind: info;
     in property <bool> shown: false;
     callback dismiss();
 
-    height: 42px;
-    border-radius: Theme.radius-md;
-    border-width: 1px;
-    border-color: Theme.border-strong;
-    background: Theme.surface;
-    drop-shadow-blur: 18px;
-    drop-shadow-color: #00000066;
-    clip: true;
-    opacity: shown ? 1.0 : 0.0;
-    // 隐藏时彻底不可见，避免其关闭按钮在透明状态下仍拦截点击。
+    // 强调色：info 用品牌红，其余用语义色。
+    property <color> accent: root.kind == ToastKind.success ? Theme.success
+        : root.kind == ToastKind.warning ? Theme.warning
+        : root.kind == ToastKind.error ? Theme.danger
+        : Theme.accent;
+    // 图标字形。
+    property <string> icon: root.kind == ToastKind.success ? "\u{E73E}"
+        : root.kind == ToastKind.warning ? "\u{E7BA}"
+        : root.kind == ToastKind.error ? "\u{E783}"
+        : "\u{E946}";
+    // info 用软底 + 彩色字形（弱化），其余用实底 + 白字（醒目）。
+    property <color> chip-bg: root.kind == ToastKind.info ? Theme.accent-soft : root.accent;
+    property <color> chip-fg: root.kind == ToastKind.info ? root.accent : Theme.accent-text;
+
+    opacity: root.shown ? 1.0 : 0.0;
+    // 隐藏时彻底不可见，避免关闭按钮在透明状态下仍拦截点击。
     visible: self.opacity > 0.01;
+    animate opacity { duration: 200ms; easing: ease-out; }
 
-    animate opacity { duration: 220ms; easing: ease-out; }
+    // 卡片：从右侧滑入（透明窗口右侧留白容纳滑动，全程不裁切）。
+    Rectangle {
+        x: root.shown ? 0px : 14px;
+        width: 100%;
+        height: 100%;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: Theme.surface;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000066;
+        clip: true;
+        animate x { duration: 240ms; easing: ease-out; }
 
-    HorizontalLayout {
-        spacing: 10px;
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 6px;
+            spacing: 10px;
 
-        // 左侧主色条
-        Rectangle {
-            width: 3px;
-            background: Theme.accent;
-        }
-        Text {
-            text: root.text;
-            color: Theme.text-primary;
-            font-size: Theme.fs-body;
-            font-family: Theme.font-family;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            overflow: elide;
-        }
-        // 关闭按钮
-        close-ta := TouchArea {
-            width: 34px;
-            mouse-cursor: pointer;
-            clicked => {
-                root.dismiss();
+            // 类型图标色块（垂直居中）
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: Theme.radius-sm;
+                    background: root.chip-bg;
+                    Text {
+                        text: root.icon;
+                        font-family: Theme.icon-font;
+                        font-size: 13px;
+                        color: root.chip-fg;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
             }
+
             Text {
-                text: "\u{E8BB}";
-                font-family: Theme.icon-font;
-                font-size: 10px;
-                color: close-ta.has-hover ? Theme.text-primary : Theme.text-muted;
-                horizontal-alignment: center;
+                text: root.text;
+                color: Theme.text-primary;
+                font-size: Theme.fs-body;
+                font-family: Theme.font-family;
                 vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+
+            // 关闭按钮（铺满高度，文字垂直居中）
+            close-ta := TouchArea {
+                width: 28px;
+                mouse-cursor: pointer;
+                clicked => { root.dismiss(); }
+                Text {
+                    text: "\u{E8BB}";
+                    font-family: Theme.icon-font;
+                    font-size: 10px;
+                    color: close-ta.has-hover ? Theme.text-primary : Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
     }
@@ -381,6 +386,8 @@ export component SquareButton inherits Rectangle {
     in property <length> size: 44px;
     callback clicked();
 
+    property <bool> clickable: root.force-touch-enabled || root.enabled;
+
     width: root.size;
     height: root.size;
     border-radius: Theme.radius-md;
@@ -401,8 +408,8 @@ export component SquareButton inherits Rectangle {
     }
 
     touch := TouchArea {
-        enabled: root.force-touch-enabled || root.enabled;
-        mouse-cursor: (root.force-touch-enabled || root.enabled) ? pointer : default;
+        enabled: root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
         clicked => { root.clicked(); }
     }
 
