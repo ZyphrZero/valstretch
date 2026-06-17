@@ -23,7 +23,7 @@ impl ProcessWatcher {
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::new(),
+            ProcessRefreshKind::nothing(),
         );
 
         let bare = name.strip_suffix(".exe").unwrap_or(name);

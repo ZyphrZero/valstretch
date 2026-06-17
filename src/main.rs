@@ -647,7 +647,7 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 let _ = SetWindowPos(
                     hwnd,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     x,
                     y,
                     w,

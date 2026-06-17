@@ -34,10 +34,10 @@ slint = { version = "1", optional = true, default-features = false, features = [
 ] }
 # 仅用于进程检测（System / ProcessRefreshKind / ProcessesToUpdate），
 # 因此关闭默认特性，只启用 system（其余 disk / component / network / user / multithread 与 rayon 均用不到）。
-sysinfo = { version = "0.32", default-features = false, features = ["system"] }
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-dirs = "5"
+dirs = "6"
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
@@ -51,14 +51,14 @@ icu_provider = { version = "2", features = ["logging"] }
 
 # 仅在 Windows 目标上编译的依赖（系统 API + 原生文件夹选择对话框）
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = [
+windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
 ] }
-rfd = "0.15"
+rfd = "0.17"
 
 [build-dependencies]
 slint-build = "1"
