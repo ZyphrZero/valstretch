@@ -80,10 +80,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
 
     // 载入已保存的设置。
-    let saved = Settings::load();
+    let saved = Settings::load()?;
     ui.set_config_root(saved.config_root.clone().into());
     ui.set_target_width(saved.width as i32);
     ui.set_target_height(saved.height as i32);
+    ui.set_auto_mode(saved.auto_mode);
+    ui.set_mode(saved.mode);
+    ui.set_show_log(saved.show_log);
+    ui.set_dark_mode(saved.dark_mode);
+    toast.set_dark_mode(saved.dark_mode);
     ui.set_notify_enabled(saved.notify_enabled);
     ui.set_notify_position(saved.notify_position);
     ui.set_notify_duration_secs(saved.notify_duration_secs as i32);
@@ -115,6 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 手动模式下，记录“应用前”的桌面分辨率，供「恢复原始配置」切回。
     let saved_res_slot: Rc<RefCell<Option<(u32, u32)>>> = Rc::new(RefCell::new(None));
+    let startup_auto_mode = saved.auto_mode;
 
     push_log(
         &ui,
@@ -128,6 +134,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let ui = ui_weak.unwrap();
             if let Some(path) = browse_folder() {
                 ui.set_config_root(path.into());
+                save_settings(&ui);
             }
         });
     }
@@ -156,6 +163,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 push_log(&ui, &format!("检测到 {} 个配置文件。", files.len()));
             }
+            save_settings(&ui);
         });
     }
 
@@ -165,9 +173,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let saved_res = saved_res_slot.clone();
         ui.on_apply_config(move || {
             let ui = ui_weak.unwrap();
-            let root = valorant_root(&ui);
-            let w = ui.get_target_width().max(1) as u32;
-            let h = ui.get_target_height().max(1) as u32;
+            let settings = match current_settings(&ui) {
+                Ok(settings) => settings,
+                Err(e) => {
+                    push_log(&ui, &format!("配置校验失败: {e:#}"));
+                    set_status(&ui, "配置校验失败", ToastKind::Error);
+                    return;
+                }
+            };
+            let root = PathBuf::from(&settings.config_root);
+            let w = settings.width;
+            let h = settings.height;
             let res = ResolutionConfig::new(w, h);
             let files = config::find_ini_files(&root);
             set_ini_files(&ui, &files);
@@ -273,51 +289,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let monitor_slot = monitor_slot.clone();
         ui.on_auto_mode_toggled(move |checked| {
             let ui = ui_weak.unwrap();
-            if checked {
-                let root = valorant_root(&ui);
-                if root.as_os_str().is_empty() {
-                    block_auto_mode(
-                        &ui,
-                        "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」，然后再开启自动拉伸。",
-                        "尚未设置游戏目录，已提示前往「高级设置」填写。",
-                    );
-                    return;
-                }
-                let files = config::find_ini_files(&root);
-                if files.is_empty() {
-                    block_auto_mode(
-                        &ui,
-                        "在该目录下未找到 GameUserSettings.ini。请到「高级设置」确认 VALORANT 安装目录是否正确，并重新「检测配置」。",
-                        "未检测到配置文件，已提示前往「高级设置」检查目录。",
-                    );
-                    return;
-                }
-                set_ini_files(&ui, &files);
-
-                let cfg = MonitorConfig {
-                    config_root: root,
-                    width: ui.get_target_width().max(1) as u32,
-                    height: ui.get_target_height().max(1) as u32,
-                    poll_interval: Duration::from_secs(2),
-                };
-
-                let ui_weak_cb = ui.as_weak();
-                let mon = Monitor::start(cfg, move |ev| {
-                    let w = ui_weak_cb.clone();
-                    let _ = w.upgrade_in_event_loop(move |ui| handle_event(&ui, ev));
-                });
-                *monitor_slot.borrow_mut() = Some(mon);
-
-                set_status(&ui, "自动模式已开启，等待游戏启动…", ToastKind::Info);
-                push_log(&ui, "自动模式已开启。");
-                save_settings(&ui);
-            } else {
-                if let Some(mut mon) = monitor_slot.borrow_mut().take() {
-                    mon.stop();
-                }
-                set_status(&ui, "自动模式已关闭", ToastKind::Info);
-                push_log(&ui, "自动模式已关闭。");
-            }
+            set_auto_mode(&ui, &monitor_slot, checked);
         });
     }
 
@@ -368,8 +340,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             // 差异过小直接设值，避免无意义动画抖动。
             if (target - start).abs() < 0.5 {
-                ui.window()
-                    .set_size(slint::LogicalSize::new(380.0, target));
+                ui.window().set_size(slint::LogicalSize::new(380.0, target));
                 return;
             }
 
@@ -390,8 +361,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return; // 已被更新的 resize 取消
                     }
                     let _ = ui_weak_anim.upgrade_in_event_loop(move |ui| {
-                        ui.window()
-                            .set_size(slint::LogicalSize::new(380.0, cur_h));
+                        ui.window().set_size(slint::LogicalSize::new(380.0, cur_h));
                     });
                     std::thread::sleep(Duration::from_millis(FRAME_MS));
                 }
@@ -411,14 +381,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(t) => t,
                 None => return,
             };
-            // 位置与停留时长来自 UI 设置。
-            let (pos, dur_secs) = match ui_weak.upgrade() {
-                Some(ui) => (
-                    ui.get_notify_position(),
-                    ui.get_notify_duration_secs().max(1) as u64,
-                ),
-                None => (0, 3),
+            // 位置与停留时长来自已校验的应用设置。
+            let ui = match ui_weak.upgrade() {
+                Some(ui) => ui,
+                None => return,
             };
+            let settings = match current_settings(&ui) {
+                Ok(settings) => settings,
+                Err(e) => {
+                    log::error!("配置校验失败，跳过通知: {e:#}");
+                    return;
+                }
+            };
+            let pos = settings.notify_position;
+            let dur_secs = settings.notify_duration_secs as u64;
             let myg = gen.fetch_add(1, Ordering::SeqCst) + 1;
             toast.set_text(msg);
             toast.set_kind(kind);
@@ -429,15 +405,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             toast
                 .window()
                 .set_size(slint::LogicalSize::new(380.0, 64.0));
-            let scale = {
-                let s = toast.window().scale_factor();
-                if s > 0.1 {
-                    s
-                } else {
-                    1.0
+            let scale = toast.window().scale_factor();
+            if scale <= 0.1 {
+                log::error!("通知窗口 scale_factor 非法: {scale}");
+                return;
+            }
+            let (sw, sh) = match display::get_current_resolution() {
+                Ok(res) => res,
+                Err(e) => {
+                    log::error!("读取当前分辨率失败，跳过通知: {e}");
+                    return;
                 }
             };
-            let (sw, sh) = display::get_current_resolution().unwrap_or((1920, 1080));
             let sw = sw as i32;
             let sh = sh as i32;
             let w = (380.0 * scale) as i32;
@@ -491,9 +470,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ---- 明暗切换：把主题同步到独立的通知窗口 ----
     {
         let toast_weak = toast.as_weak();
+        let ui_weak = ui.as_weak();
         ui.on_theme_toggled(move |dark| {
             if let Some(t) = toast_weak.upgrade() {
                 t.set_dark_mode(dark);
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                save_settings(&ui);
             }
         });
     }
@@ -551,6 +534,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 进入事件循环前应用 Win11 原生圆角。直接从 Slint 窗口句柄取 HWND，
     // 比按标题 FindWindowW 可靠（无边框窗口的标题未必落到 HWND 上，按标题查找会落空）。
     apply_window_corners(ui.window());
+    set_window_icon(ui.window());
     // 兜底：winit 的原生窗口要到事件循环里才实体化，new() 时往往拿不到 HWND，
     // 故另起一个短延时线程，等窗口显示后再在 UI 线程补一次，确保圆角确实生效。
     {
@@ -560,9 +544,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     apply_window_corners(ui.window());
+                    set_window_icon(ui.window());
                 }
             });
         });
+    }
+
+    // 启动时恢复自动模式：回调全部注册后再启动监控，否则只会恢复开关显示状态。
+    if startup_auto_mode {
+        set_auto_mode(&ui, &monitor_slot, true);
     }
 
     ui.run()?;
@@ -596,6 +586,80 @@ fn block_auto_mode(ui: &AppWindow, hint: &str, log: &str) {
     ui.set_hint_text(hint.into());
     ui.set_need_dir_hint(true);
     push_log(ui, log);
+}
+
+/// 开启 / 关闭自动模式，并把最终状态保存到应用自己的 settings.json。
+fn set_auto_mode(ui: &AppWindow, monitor_slot: &Rc<RefCell<Option<Monitor>>>, checked: bool) {
+    if checked {
+        if monitor_slot.borrow().is_some() {
+            save_settings(ui);
+            return;
+        }
+
+        let root = valorant_root(ui);
+        if root.as_os_str().is_empty() {
+            block_auto_mode(
+                ui,
+                "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」，然后再开启自动拉伸。",
+                "尚未设置游戏目录，已提示前往「高级设置」填写。",
+            );
+            save_settings(ui);
+            return;
+        }
+
+        let files = config::find_ini_files(&root);
+        if files.is_empty() {
+            block_auto_mode(
+                ui,
+                "在该目录下未找到 GameUserSettings.ini。请到「高级设置」确认 VALORANT 安装目录是否正确，并重新「检测配置」。",
+                "未检测到配置文件，已提示前往「高级设置」检查目录。",
+            );
+            save_settings(ui);
+            return;
+        }
+        set_ini_files(ui, &files);
+
+        let settings = match current_settings(ui) {
+            Ok(settings) => settings,
+            Err(e) => {
+                push_log(ui, &format!("配置校验失败: {e:#}"));
+                set_status(ui, "配置校验失败", ToastKind::Error);
+                save_settings(ui);
+                return;
+            }
+        };
+
+        let cfg = MonitorConfig {
+            config_root: root,
+            width: settings.width,
+            height: settings.height,
+            poll_interval: Duration::from_secs(2),
+        };
+
+        let ui_weak_cb = ui.as_weak();
+        let mon = Monitor::start(cfg, move |ev| {
+            let w = ui_weak_cb.clone();
+            let _ = w.upgrade_in_event_loop(move |ui| handle_event(&ui, ev));
+        });
+        *monitor_slot.borrow_mut() = Some(mon);
+
+        if !ui.get_auto_mode() {
+            ui.set_auto_mode(true);
+        }
+        set_status(ui, "自动模式已开启，等待游戏启动…", ToastKind::Info);
+        push_log(ui, "自动模式已开启。");
+        save_settings(ui);
+    } else {
+        if let Some(mut mon) = monitor_slot.borrow_mut().take() {
+            mon.stop();
+        }
+        if ui.get_auto_mode() {
+            ui.set_auto_mode(false);
+        }
+        set_status(ui, "自动模式已关闭", ToastKind::Info);
+        push_log(ui, "自动模式已关闭。");
+        save_settings(ui);
+    }
 }
 
 /// 把检测到的 ini 文件列表写入 UI。
@@ -665,15 +729,34 @@ fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
 
 /// 把 UI 当前的设置保存到磁盘。
 fn save_settings(ui: &AppWindow) {
-    let s = Settings {
+    let s = match current_settings(ui) {
+        Ok(settings) => settings,
+        Err(e) => {
+            log::error!("配置校验失败，未保存: {e:#}");
+            return;
+        }
+    };
+    if let Err(e) = s.save() {
+        log::error!("{e:#}");
+    }
+}
+
+/// 从 UI 读取应用设置并校验。失败时返回错误，不修正、不回退。
+fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
+    let settings = Settings {
         config_root: ui.get_config_root().to_string(),
-        width: ui.get_target_width().max(1) as u32,
-        height: ui.get_target_height().max(1) as u32,
+        width: ui.get_target_width() as u32,
+        height: ui.get_target_height() as u32,
+        auto_mode: ui.get_auto_mode(),
+        mode: ui.get_mode(),
+        show_log: ui.get_show_log(),
+        dark_mode: ui.get_dark_mode(),
         notify_enabled: ui.get_notify_enabled(),
         notify_position: ui.get_notify_position(),
-        notify_duration_secs: ui.get_notify_duration_secs().max(1) as u32,
+        notify_duration_secs: ui.get_notify_duration_secs() as u32,
     };
-    s.save();
+    settings.validate()?;
+    Ok(settings)
 }
 
 /// 设置状态文案并触发对应类型的屏幕通知（先写 toast-type 再写 status-text，
@@ -798,3 +881,57 @@ fn apply_window_corners(window: &slint::Window) {
 
 #[cfg(not(windows))]
 fn apply_window_corners(_window: &slint::Window) {}
+
+/// 设置窗口任务栏 / Alt+Tab 图标：从 exe 内嵌资源（资源 ID 1，由 build.rs 经
+/// embed-resource 嵌入 assets/logo/valorant.ico）加载 HICON，经 WM_SETICON 应用到窗口。
+/// 与圆角一样，winit 的原生窗口要到事件循环里才实体化，故除启动时调用外，另由 50ms 延时线程补一次。
+#[cfg(windows)]
+fn set_window_icon(window: &slint::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+        LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, WM_SETICON,
+    };
+
+    let raw = match window.window_handle().window_handle() {
+        Ok(handle) => handle.as_raw(),
+        Err(_) => return,
+    };
+    let hwnd = match raw {
+        RawWindowHandle::Win32(w) => HWND(w.hwnd.get() as *mut core::ffi::c_void),
+        _ => return,
+    };
+
+    unsafe {
+        // 本进程（exe）模块句柄：图标资源就在其中。
+        let Ok(module) = GetModuleHandleW(PCWSTR::null()) else {
+            return;
+        };
+        let hinst = HINSTANCE(module.0);
+        let (cx_big, cy_big) = (GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+        let (cx_small, cy_small) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+
+        // MAKEINTRESOURCEW(1)：把资源序号 1 编码为 PCWSTR（指针值 = 1，非真实字符串）。
+        let res = PCWSTR(1 as *const u16);
+        // ICON_BIG：Alt+Tab / 大图标；ICON_SMALL：任务栏。
+        for (kind, cx, cy) in [
+            (ICON_BIG as usize, cx_big, cy_big),
+            (ICON_SMALL as usize, cx_small, cy_small),
+        ] {
+            if let Ok(h) = LoadImageW(Some(hinst), res, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR) {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(kind)),
+                    Some(LPARAM(h.0 as isize)),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn set_window_icon(_window: &slint::Window) {}

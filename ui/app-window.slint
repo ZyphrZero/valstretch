@@ -79,7 +79,9 @@ export component AppWindow inherits Window {
     // ---- 二级页面：是否处于「高级设置」页（内部） ----
     property <bool> advanced-page: false;
     // ---- 主页视图：0=自动 1=手动（仅切换显示哪组控件，手动操作藏在「手动」标签后） ----
-    property <int> mode: 0;
+    in-out property <int> mode: 0;
+    // ---- 主题设置（同步到 Theme 全局，供 Rust 持久化） ----
+    in-out property <bool> dark-mode: true;
 
     // ---- 分辨率预设（驱动 PresetChip 列表） ----
     property <[Preset]> presets: [
@@ -94,7 +96,7 @@ export component AppWindow inherits Window {
     property <float> settings-opacity: root.advanced-page ? 1.0 : 0.0;
     animate settings-opacity { duration: 200ms; easing: ease-out; }
     // ---- 运行日志显示开关（默认关闭，不显示日志窗口） ----
-    property <bool> show-log: false;
+    in-out property <bool> show-log: false;
 
     // ---- 通知设置（与 Rust 交互；由 Rust 持久化） ----
     in-out property <bool> notify-enabled: true;
@@ -104,8 +106,22 @@ export component AppWindow inherits Window {
     in-out property <int> notify-duration-secs: 3;
     // 通知位置下拉选项
     property <[string]> notify-pos-options: ["右下角", "右上角", "左下角", "左上角", "顶部居中", "底部居中"];
-    // 通知设置变化时请求 Rust 持久化
+    // 应用设置变化时请求 Rust 持久化
     callback persist-settings();
+
+    changed config-root => { root.persist-settings(); }
+    changed target-width => { root.persist-settings(); }
+    changed target-height => { root.persist-settings(); }
+    changed auto-mode => { root.persist-settings(); }
+    changed mode => { root.persist-settings(); }
+    changed show-log => { root.persist-settings(); }
+    changed dark-mode => {
+        Theme.dark-mode = root.dark-mode;
+        root.persist-settings();
+    }
+    changed notify-enabled => { root.persist-settings(); }
+    changed notify-position => { root.persist-settings(); }
+    changed notify-duration-secs => { root.persist-settings(); }
 
     // ---- 关于页面内容 ----
     // 只面向用户介绍特性，不暴露技术栈与实现细节。
@@ -180,7 +196,7 @@ export component AppWindow inherits Window {
                             width: 16px;
                             height: 16px;
                             image-fit: contain;
-                            source: @image-url("../assets/svg/valorant.svg");
+                            source: @image-url("../assets/logo/valorant.svg");
                         }
                         if root.advanced-page: IconButton {
                             icon: "\u{E72B}";
@@ -208,11 +224,11 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             alignment: center;
                             IconButton {
-                                icon: Theme.dark-mode ? "\u{E706}" : "\u{E708}";
+                                icon: root.dark-mode ? "\u{E706}" : "\u{E708}";
                                 icon-size: 14px;
                                 clicked => {
-                                    Theme.dark-mode = !Theme.dark-mode;
-                                    root.theme-toggled(Theme.dark-mode);
+                                    root.dark-mode = !root.dark-mode;
+                                    root.theme-toggled(root.dark-mode);
                                 }
                             }
                         }
@@ -692,7 +708,6 @@ export component AppWindow inherits Window {
                                     }
                                     ToggleSwitch {
                                         checked <=> root.notify-enabled;
-                                        toggled => { root.persist-settings(); }
                                     }
                                 }
                                 HorizontalLayout {
@@ -704,7 +719,6 @@ export component AppWindow inherits Window {
                                         model: root.notify-pos-options;
                                         current-index <=> root.notify-position;
                                         enabled: root.notify-enabled;
-                                        selected(v) => { root.persist-settings(); }
                                     }
                                     Text { text: "停留"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
                                     SpinBox {
@@ -713,7 +727,6 @@ export component AppWindow inherits Window {
                                         maximum: 20;
                                         value <=> root.notify-duration-secs;
                                         enabled: root.notify-enabled;
-                                        edited(v) => { root.persist-settings(); }
                                     }
                                     Text { text: "秒"; color: Theme.text-muted; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
                                 }
@@ -882,7 +895,7 @@ export component AppWindow inherits Window {
                             width: 44px;
                             height: 44px;
                             image-fit: contain;
-                            source: @image-url("../assets/svg/valorant.svg");
+                            source: @image-url("../assets/logo/valorant.svg");
                         }
                     }
 
