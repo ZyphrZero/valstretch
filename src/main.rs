@@ -345,16 +345,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = slint::quit_event_loop();
     });
 
-    // ---- 面板高度缩放（展开/收起高级抽屉、打开弹窗时）----
+    // ---- 面板高度缩放（展开/收起高级抽屉、打开弹窗时，带缓动动画）----
     // 声明式 height/min-height 约束在当前后端不能驱动 OS 窗口缩放，改由此处主动 set_size。
+    // 高度变化用 easeOutCubic 缓动逐帧逼近目标值；连续触发（如快速切换页面）时以代次防抖取消旧动画，
+    // 新动画以「当前实际窗口高度」为起点，保证衔接平滑。
+    let anim_gen = Arc::new(AtomicU64::new(0));
     {
         let ui_weak = ui.as_weak();
+        let anim_gen = anim_gen.clone();
         ui.on_resize_panel(move |h| {
-            let ui = ui_weak.unwrap();
+            let ui = match ui_weak.upgrade() {
+                Some(ui) => ui,
+                None => return,
+            };
             // 主窗口宽度统一为 380px（与 Slint 中 min/max-width 一致）。
             // 早先误用 350px，会导致点击「设置」/「关于」等任一触发 resize 的按钮时窗口缩窄。
-            ui.window()
-                .set_size(slint::LogicalSize::new(380.0, h.max(120.0)));
+            let target = h.max(120.0);
+
+            // 起点：当前窗口逻辑高度（物理像素按 scale 还原为逻辑值）。
+            let scale = ui.window().scale_factor();
+            let start = ui.window().size().height as f32 / scale;
+
+            // 差异过小直接设值，避免无意义动画抖动。
+            if (target - start).abs() < 0.5 {
+                ui.window()
+                    .set_size(slint::LogicalSize::new(380.0, target));
+                return;
+            }
+
+            // 取消可能仍在进行的旧动画，记录本次代次。
+            let my_gen = anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            let ui_weak_anim = ui.as_weak();
+            let anim_gen_thread = anim_gen.clone();
+            std::thread::spawn(move || {
+                // 约 180ms / 16ms ≈ 11 帧（~60fps）的过渡。
+                const STEPS: u32 = 11;
+                const FRAME_MS: u64 = 16;
+                for i in 1..=STEPS {
+                    let t = i as f32 / STEPS as f32;
+                    // easeOutCubic：起步快、收尾缓，符合窗口展开/收起的自然观感。
+                    let e = 1.0 - (1.0 - t).powi(3);
+                    let cur_h = start + (target - start) * e;
+                    if anim_gen_thread.load(Ordering::SeqCst) != my_gen {
+                        return; // 已被更新的 resize 取消
+                    }
+                    let _ = ui_weak_anim.upgrade_in_event_loop(move |ui| {
+                        ui.window()
+                            .set_size(slint::LogicalSize::new(380.0, cur_h));
+                    });
+                    std::thread::sleep(Duration::from_millis(FRAME_MS));
+                }
+            });
         });
     }
 
