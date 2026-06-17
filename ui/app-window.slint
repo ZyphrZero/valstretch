@@ -89,13 +89,9 @@ export component AppWindow inherits Window {
     ];
 
     // ---- 页面过渡动画 ----
-    property <length> main-x: root.advanced-page ? -40px : 0px;
-    property <float> main-opacity: root.advanced-page ? 0.0 : 1.0;
-    property <length> settings-x: root.advanced-page ? 0px : 40px;
+    // 设置页仅做柔和淡入，配合 Rust 侧窗口高度的缓动：窗口在垂直方向长高时，
+    // 内容若再水平侧滑会方向冲突，故移除 main-x/settings-x 横向位移，只保留 opacity 淡入。
     property <float> settings-opacity: root.advanced-page ? 1.0 : 0.0;
-    animate main-x { duration: 250ms; easing: ease-out; }
-    animate main-opacity { duration: 200ms; easing: ease-out; }
-    animate settings-x { duration: 250ms; easing: ease-out; }
     animate settings-opacity { duration: 200ms; easing: ease-out; }
     // ---- 运行日志显示开关（默认关闭，不显示日志窗口） ----
     property <bool> show-log: false;
@@ -252,9 +248,15 @@ export component AppWindow inherits Window {
             }
 
             // ===== 内容区（带页面切换过渡动画） =====
-            VerticalLayout {
-                padding: 14px;
-                spacing: 12px;
+            // 内容区为相对定位容器：主页走流式布局，设置页作为绝对铺满的 overlay 覆盖其上，
+            // 仅以 opacity 交叉淡入/淡出——返回主页时设置页能完整淡出再移除，不与主页同时占位抖动。
+            Rectangle {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding: 14px;
+                    spacing: 12px;
 
                 // —— 自动 / 手动 视图切换（仅主页显示；手动操作藏在「手动」后） ——
                 if !root.advanced-page: SegmentedTabs {
@@ -455,13 +457,19 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // ===== 「高级设置」二级页面（整页占据内容区，内部 ScrollView 承载溢出） =====
-                // 常驻于树中以触发进入过渡：visible 控制显隐/布局占位与输入拦截，
-                // opacity（外层）+ x（内层 ScrollView）做淡入与右滑入动画。
+                    // 主页底部弹性留白，使内容顶部对齐（随主页 if 一起出现/移除）。
+                    if !root.advanced-page: Rectangle { vertical-stretch: 1; }
+                }
+                // ===== 「高级设置」二级页面（overlay：绝对铺满内容区，覆盖主页之上） =====
+                // visible 由 opacity 驱动：淡出动画播完（opacity≤0.01）才移除占位，避免返回时跳过过渡。
                 Rectangle {
-                    visible: root.advanced-page;
+                    // 内缩 14px，与内层主页 VerticalLayout 的 padding 对齐，保持卡片原内边距。
+                    x: 14px;
+                    y: 14px;
+                    width: parent.width - 28px;
+                    height: parent.height - 28px;
+                    visible: root.settings-opacity > 0.01;
                     opacity: root.settings-opacity;
-                    vertical-stretch: 1;
                     border-radius: Theme.radius-md;
                     background: Theme.surface-inset;
                     border-width: 1px;
@@ -469,7 +477,6 @@ export component AppWindow inherits Window {
                     clip: true;
 
                     ScrollView {
-                        x: root.settings-x;
                         width: 100%;
                         height: 100%;
                         VerticalLayout {
@@ -709,8 +716,6 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // 主页底部弹性留白，使内容顶部对齐
-                if !root.advanced-page: Rectangle { vertical-stretch: 1; }
             }
         }
     }
