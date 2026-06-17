@@ -47,9 +47,9 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// 配置文件路径：<config_dir>/valorant-stretched/settings.json
+    /// 配置文件路径：<config_dir>/valstretch/settings.json
     fn path() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("valorant-stretched").join("settings.json"))
+        dirs::config_dir().map(|d| d.join("valstretch").join("settings.json"))
     }
 
     /// 读取设置，失败时返回默认值。

@@ -4,7 +4,7 @@
 
 ```powershell
 cargo run                    # debug run (Windows only, requires Slint + fontconfig)
-cargo build --release        # release build → target/release/valorant-stretched-game.exe
+cargo build --release        # release build → target/release/valstretch.exe
 cargo test --no-default-features --lib   # core logic tests, works on any platform (no GUI deps)
 cargo check --target x86_64-pc-windows-gnu  # type-check on Linux/WSL (needs rustup target add first)
 ```
@@ -16,13 +16,13 @@ cargo check --target x86_64-pc-windows-gnu  # type-check on Linux/WSL (needs rus
 
 ## Architecture
 
-- **Lib crate** name is `vsg` (not `valorant-stretched-game`). Import as `use vsg::config` etc.
+- **Lib crate** name is `vs` (not `valstretch`). Import as `use vs::config` etc.
 - **Bin crate** requires feature `gui` (default-enabled). Without it, only the lib compiles.
 - `build.rs` compiles `ui/app-window.slint` via `slint_build` — the `.slint` files are the UI source of truth.
 - Core logic (`src/lib.rs` modules: config, display, monitor, process, scaling, settings) is UI-decoupled and cross-platform testable.
 - `src/main.rs` is the Slint↔logic bridge: UI callbacks, Win32 toast window, DWM corners, font registration.
 - `src/scaling.rs` uses raw NVAPI FFI (`LoadLibraryA("nvapi64.dll")`) — NVIDIA-only, all errors are non-fatal.
-- Toast notifications use a separate Slint window located by Win32 `FindWindowW` title `"VSG-Toast"`.
+- Toast notifications use a separate Slint window located by Win32 `FindWindowW` title `"VS-Toast"`.
 
 ## Testing
 
@@ -39,7 +39,7 @@ src/display.rs    — desktop resolution get/set (Win32 GDI, stub on other platf
 src/process.rs    — VALORANT process detection via sysinfo
 src/monitor.rs    — background polling thread for auto mode
 src/scaling.rs    — NVAPI GPU scaling (NVIDIA only)
-src/settings.rs   — JSON persistence to %APPDATA%/valorant-stretched/settings.json
+src/settings.rs   — JSON persistence to %APPDATA%/valstretch/settings.json
 ui/app-window.slint — main UI definition
 ui/components.slint — shared UI components
 ui/theme.slint      — theme constants

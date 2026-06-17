@@ -1,4 +1,4 @@
-# VALORANT 真实拉伸分辨率工具
+# ValStretch — VALORANT 真实拉伸分辨率工具
 
 一个用 **Rust + Slint** 编写的 Windows 小工具，用于把 VALORANT 设置为「真实拉伸」分辨率，并在游戏启动 / 退出时自动切换桌面分辨率与游戏配置。
 
@@ -28,7 +28,7 @@
 ## 目录结构
 
 ```
-valorant-stretched-game/
+valstretch/
 ├── Cargo.toml
 ├── build.rs                # 编译 Slint 界面
 ├── ui/
@@ -53,7 +53,7 @@ cargo run
 
 # 发布构建（无控制台窗口，体积更小）
 cargo build --release
-# 产物：target\release\valorant-stretched-game.exe
+# 产物：target\release\valstretch.exe
 ```
 
 ## 界面
@@ -75,7 +75,7 @@ cargo build --release
    - **自动（推荐）**：打开主面板的「**自动拉伸**」开关，之后启动 / 退出游戏会自动应用与还原。
    - **手动**：点「**应用**」改写 ini 并切换分辨率；需要时点「**恢复**」。
 
-设置（目录、目标分辨率）会保存到 `%APPDATA%\valorant-stretched\settings.json`。
+设置（目录、目标分辨率）会保存到 `%APPDATA%\valstretch\settings.json`。
 
 ## 开发 / 测试
 

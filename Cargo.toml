@@ -1,5 +1,5 @@
 [package]
-name = "valorant-stretched-game"
+name = "valstretch"
 version = "0.1.0"
 edition = "2021"
 description = "为 VALORANT 设置真实拉伸分辨率，并在游戏启动/退出时自动切换分辨率与配置"
@@ -7,11 +7,11 @@ description = "为 VALORANT 设置真实拉伸分辨率，并在游戏启动/退
 publish = false
 
 [lib]
-name = "vsg"
+name = "vs"
 path = "src/lib.rs"
 
 [[bin]]
-name = "valorant-stretched-game"
+name = "valstretch"
 path = "src/main.rs"
 required-features = ["gui"]
 

@@ -69,7 +69,8 @@ export component ActionButton inherits Rectangle {
     height: root.btn-height;
     border-radius: root.btn-height / 2;
     border-width: 1px;
-    border-color: root.is-primary ? Theme.accent-pressed : (root.hovered ? Theme.border-highlight : Theme.border-strong);
+    border-color: root.is-primary ? (root.hovered ? Theme.accent-hover : Theme.accent-pressed)
+        : (root.hovered ? Theme.border-highlight : Theme.border-strong);
     opacity: enabled ? 1.0 : 0.55;
     background: !enabled ? (is-primary ? Theme.accent-pressed : Theme.surface-inset)
         : is-primary
@@ -127,8 +128,8 @@ export component PresetChip inherits Rectangle {
     height: 30px;
     border-radius: 15px;
     border-width: 1px;
-    border-color: selected ? Theme.accent : (touch.has-hover ? Theme.border-highlight : Theme.border-strong);
-    background: selected ? Theme.accent-soft
+    border-color: selected ? Theme.accent : (touch.has-hover ? Theme.border-highlight : Theme.border);
+    background: selected ? #ff465524
         : (touch.pressed ? Theme.surface-pressed : (touch.has-hover ? Theme.surface-raised : Theme.surface));
     drop-shadow-blur: 0px;
     drop-shadow-color: Theme.shadow-soft;
@@ -145,6 +146,7 @@ export component PresetChip inherits Rectangle {
             text: root.text;
             color: root.selected ? Theme.accent : Theme.text-secondary;
             font-size: Theme.fs-small;
+            font-weight: root.selected ? 700 : 500;
             font-family: Theme.font-family;
             vertical-alignment: center;
         }
@@ -353,7 +355,7 @@ export component SegmentedTabs inherits Rectangle {
 
     height: 44px;
     border-radius: 22px;
-    background: Theme.surface-inset;
+    background: Theme.control-inset;
     border-width: 1px;
     border-color: Theme.border-strong;
     drop-shadow-blur: 0px;
@@ -367,6 +369,8 @@ export component SegmentedTabs inherits Rectangle {
         width: (root.width - 8px) / max(root.options.length, 1);
         height: parent.height - 8px;
         background: Theme.surface-raised;
+        border-width: 1px;
+        border-color: Theme.border-highlight;
         border-radius: 18px;
         drop-shadow-blur: 0px;
         drop-shadow-color: Theme.shadow-medium;
@@ -405,26 +409,29 @@ export component SquareButton inherits Rectangle {
     in property <bool> force-touch-enabled: false; // 禁用时仍可点击（用于引导对话框）
     in property <length> size: 44px;
     in property <length> icon-size: 15px;
+    in property <length> hit-size: root.size;
     in property <bool> ghost: false;
     in property <bool> accent-on-hover: false;
     in property <int> icon-weight: 400;
     callback clicked();
 
     property <bool> clickable: root.force-touch-enabled || root.enabled;
+    property <bool> hovered: touch.has-hover && root.clickable;
+    property <bool> pressed: touch.pressed && root.clickable;
 
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
     border-width: root.ghost ? 0px : 1px;
-    border-color: root.ghost ? transparent : (touch.has-hover ? Theme.border-highlight : Theme.border-strong);
+    border-color: root.ghost ? transparent : (root.hovered ? Theme.border-highlight : Theme.border-strong);
     opacity: root.enabled ? 1.0 : 0.55;
     background: root.ghost
-        ? (touch.has-hover && root.clickable ? Theme.accent-soft : transparent)
+        ? transparent
         : (!root.enabled ? Theme.surface-inset
-            : (touch.pressed ? Theme.surface-pressed : (touch.has-hover ? Theme.surface-raised : Theme.surface)));
-    drop-shadow-blur: root.ghost ? 0px : (touch.has-hover ? 3px : 0px);
+            : (root.pressed ? Theme.surface-pressed : (root.hovered ? Theme.surface-raised : Theme.surface)));
+    drop-shadow-blur: root.ghost ? 0px : (root.hovered ? 3px : 0px);
     drop-shadow-color: Theme.shadow-soft;
-    y: touch.pressed ? 1px : 0px;
+    y: root.pressed ? 1px : 0px;
     animate background { duration: 120ms; easing: ease-out; }
     animate border-color { duration: 120ms; easing: ease-out; }
     animate y { duration: 120ms; easing: ease-out; }
@@ -436,12 +443,16 @@ export component SquareButton inherits Rectangle {
         font-family: Theme.icon-font;
         font-size: root.icon-size;
         font-weight: root.icon-weight;
-        color: root.enabled ? ((root.accent-on-hover && touch.has-hover) ? Theme.accent : Theme.text-secondary) : Theme.text-muted;
+        color: root.enabled ? ((root.accent-on-hover && root.hovered) ? Theme.accent : Theme.text-secondary) : Theme.text-muted;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 
     touch := TouchArea {
+        width: root.hit-size;
+        height: root.hit-size;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
         enabled: root.clickable;
         mouse-cursor: root.clickable ? pointer : default;
         clicked => { root.clicked(); }

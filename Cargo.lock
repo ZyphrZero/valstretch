@@ -4979,7 +4979,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "valorant-stretched-game"
+name = "valstretch"
 version = "0.1.0"
 dependencies = [
  "anyhow",

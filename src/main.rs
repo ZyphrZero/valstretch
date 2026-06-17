@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use vsg::config::{self, ResolutionConfig};
-use vsg::display;
-use vsg::monitor::{Monitor, MonitorConfig, MonitorEvent};
-use vsg::scaling::{self, ScalingReport};
-use vsg::settings::Settings;
+use vs::config::{self, ResolutionConfig};
+use vs::display;
+use vs::monitor::{Monitor, MonitorConfig, MonitorEvent};
+use vs::scaling::{self, ScalingReport};
+use vs::settings::Settings;
 
 slint::include_modules!();
 
@@ -691,7 +691,7 @@ fn browse_folder() -> Option<String> {
         .map(|p| p.display().to_string())
 }
 
-/// 通过 Win32 显示并定位通知窗口（标题 "VSG-Toast"）：
+/// 通过 Win32 显示并定位通知窗口（标题 "VS-Toast"）：
 /// 置顶、不抢占前台焦点（NOACTIVATE，避免打断游戏）、不进任务栏（TOOLWINDOW）。
 /// 该后端下 Slint 的 show()/set_position() 对二级窗口不可靠，故改由此处用 Win32 控制。
 #[cfg(windows)]
@@ -702,7 +702,7 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) {
         ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
-    let title: Vec<u16> = "VSG-Toast"
+    let title: Vec<u16> = "VS-Toast"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -739,7 +739,7 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) {
 fn hide_toast_win() {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_HIDE};
-    let title: Vec<u16> = "VSG-Toast"
+    let title: Vec<u16> = "VS-Toast"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();

@@ -1,4 +1,4 @@
-//! VALORANT 真实拉伸分辨率工具 —— 核心逻辑库。
+//! ValStretch —— VALORANT 真实拉伸分辨率工具核心逻辑库。
 //!
 //! 这里集中放置与界面无关的逻辑，便于单元测试与跨平台编译：
 //! - [`config`]   GameUserSettings.ini 的查找/备份/还原/拉伸改写

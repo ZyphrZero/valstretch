@@ -15,20 +15,21 @@ export global Theme {
     out property <float> t: dark-mode ? 0.0 : 1.0;
 
     // —— 背景层级 ——
-    out property <color> background: (#f3f4f6).mix(#14161b, t);     // 窗口底色
-    out property <color> surface: (#ffffff).mix(#1e2128, t);        // 卡片
-    out property <color> surface-raised: (#ffffff).mix(#252a33, t); // 轻微抬起的卡片 / 按钮
-    out property <color> surface-pressed: (#edf0f4).mix(#181b22, t);// 按下态
-    out property <color> surface-inset: (#f7f8fa).mix(#0f1115, t);  // 内嵌区域（列表 / 日志）
+    out property <color> background: (#f3f4f6).mix(#11141a, t);     // 窗口底色
+    out property <color> surface: (#ffffff).mix(#1d2129, t);        // 卡片
+    out property <color> surface-raised: (#ffffff).mix(#262c36, t); // 轻微抬起的卡片 / 按钮
+    out property <color> surface-pressed: (#edf0f4).mix(#171b22, t);// 按下态
+    out property <color> surface-inset: (#f7f8fa).mix(#0c0f14, t);  // 内嵌区域（列表 / 日志）
+    out property <color> control-inset: (#eef1f5).mix(#090b10, t);
 
     // —— 交互态背景 ——
-    out property <color> hover-bg: (#eceef2).mix(#2a2e37, t);
-    out property <color> selected-bg: (#e2e5ea).mix(#333845, t);
+    out property <color> hover-bg: (#eceef2).mix(#2d3440, t);
+    out property <color> selected-bg: (#e2e5ea).mix(#323945, t);
 
     // —— 边框 ——
-    out property <color> border: (#e3e6ea).mix(#2a2e37, t);
-    out property <color> border-strong: (#cdd2d9).mix(#3a404b, t);
-    out property <color> border-highlight: (#ffffff).mix(#4a5160, t);
+    out property <color> border: (#e3e6ea).mix(#29303a, t);
+    out property <color> border-strong: (#cdd2d9).mix(#3b4452, t);
+    out property <color> border-highlight: (#ffffff).mix(#566171, t);
 
     // —— 卡片阴影 ——
     out property <color> shadow: (#0000001a).mix(#00000066, t);
@@ -37,8 +38,8 @@ export global Theme {
 
     // —— 文本 ——
     out property <color> text-primary: (#1a1c20).mix(#f3f5f8, t);
-    out property <color> text-secondary: (#5b626c).mix(#aab1bd, t);
-    out property <color> text-muted: (#8a909a).mix(#757d89, t);
+    out property <color> text-secondary: (#5b626c).mix(#b0b8c4, t);
+    out property <color> text-muted: (#8a909a).mix(#808a98, t);
 
     // —— 主色（品牌红，明暗一致） ——
     out property <color> accent: #ff4655;

@@ -9,7 +9,7 @@ struct Preset {
 }
 
 export component AppWindow inherits Window {
-    title: "VALORANT Stretched";
+    title: "ValStretch";
     no-frame: true;
     // 透明背景 + 外层圆角裁剪 = 圆角窗口
     background: transparent;
@@ -189,7 +189,7 @@ export component AppWindow inherits Window {
                     }
                     // 标题（二级页显示该页页名）
                     Text {
-                        text: root.advanced-page ? "高级设置" : "VALORANT 拉伸";
+                        text: root.advanced-page ? "高级设置" : "ValStretch";
                         color: Theme.text-primary;
                         font-size: Theme.fs-body;
                         font-weight: 600;
@@ -262,7 +262,10 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     width: 100%;
                     height: 100%;
-                    padding: 14px;
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 16px;
+                    padding-bottom: 14px;
                     spacing: 12px;
 
                 // —— 自动 / 手动 视图切换（仅主页显示；手动操作藏在「手动」后） ——
@@ -293,7 +296,7 @@ export component AppWindow inherits Window {
                     FieldLabel { text: "显示分辨率"; }
                     Rectangle {
                         height: 46px;
-                        border-radius: Theme.radius-md;
+                        border-radius: Theme.radius-lg;
                         background: Theme.surface-raised;
                         border-width: 1px;
                         border-color: Theme.border-strong;
@@ -309,11 +312,15 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 horizontal-stretch: 0;
                                 Rectangle {
-                                    width: 22px;
-                                    height: 22px;
+                                    width: 26px;
+                                    height: 26px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.surface-inset;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
                                     Image {
-                                        x: 2px;
-                                        y: 2px;
+                                        x: 4px;
+                                        y: 4px;
                                         width: 18px;
                                         height: 18px;
                                         image-fit: contain;
@@ -329,13 +336,14 @@ export component AppWindow inherits Window {
                                     text: "当前 \{root.current-res}";
                                     color: Theme.text-secondary;
                                     font-size: Theme.fs-small;
+                                    font-weight: 500;
                                     font-family: Theme.font-family;
                                 }
                             }
-                            Rectangle { horizontal-stretch: 1; }
                             VerticalLayout {
                                 alignment: center;
                                 horizontal-stretch: 0;
+                                width: 28px;
                                 Text {
                                     text: "\u{E72A}";
                                     font-family: Theme.icon-font;
@@ -348,14 +356,14 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 horizontal-stretch: 0;
                                 Rectangle {
-                                    height: 24px;
-                                    border-radius: 12px;
-                                    background: Theme.accent-soft;
+                                    height: 26px;
+                                    border-radius: 13px;
+                                    background: #ff465524;
                                     border-width: 1px;
                                     border-color: Theme.accent;
                                     HorizontalLayout {
-                                        padding-left: 9px;
-                                        padding-right: 9px;
+                                        padding-left: 10px;
+                                        padding-right: 10px;
                                         Text {
                                             text: "\{root.target-width}×\{root.target-height}";
                                             color: Theme.accent;
@@ -378,7 +386,7 @@ export component AppWindow inherits Window {
                 if !root.advanced-page && root.mode == 0: Rectangle {
                     height: 64px;
                     border-radius: Theme.radius-lg;
-                    background: Theme.surface-raised;
+                    background: root.auto-mode ? #2a1f27 : Theme.surface-raised;
                     border-width: 1px;
                     border-color: root.auto-mode ? Theme.accent : Theme.border-strong;
                     drop-shadow-blur: 0px;
@@ -386,7 +394,7 @@ export component AppWindow inherits Window {
                     animate border-color { duration: 180ms; easing: ease-out; }
 
                     HorizontalLayout {
-                        padding-left: 14px;
+                        padding-left: 16px;
                         padding-right: 14px;
                         spacing: 12px;
 
@@ -471,13 +479,14 @@ export component AppWindow inherits Window {
                         }
                         SquareButton {
                             icon: "\u{E72C}";
-                            icon-size: 21px;
-                            size: 52px;
+                            icon-size: 24px;
+                            size: 50px;
+                            hit-size: 34px;
                             enabled: root.ini-files.length > 0;
                             force-touch-enabled: root.ini-files.length == 0;
                             ghost: true;
                             accent-on-hover: true;
-                            icon-weight: 700;
+                            icon-weight: 800;
                             clicked => {
                                 if (root.ini-files.length > 0) {
                                     root.restore-config();
@@ -881,14 +890,14 @@ export component AppWindow inherits Window {
                         alignment: center;
                         spacing: 3px;
                         Text {
-                            text: "VALORANT 拉伸";
+                            text: "ValStretch";
                             color: Theme.text-primary;
                             font-size: Theme.fs-h2;
                             font-weight: 700;
                             font-family: Theme.font-family;
                         }
                         Text {
-                            text: "真实拉伸分辨率工具 · v" + root.app-version;
+                            text: "ValStretch · v" + root.app-version;
                             color: Theme.text-secondary;
                             font-size: Theme.fs-tiny;
                             font-family: Theme.font-family;
@@ -1023,7 +1032,7 @@ export component ToastWindow inherits Window {
     no-frame: true;
     background: transparent;
     always-on-top: true;
-    title: "VSG-Toast";
+    title: "VS-Toast";
 
     in property <string> text;
     in property <ToastKind> kind: info;
