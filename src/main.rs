@@ -657,8 +657,9 @@ fn browse_folder() -> Option<String> {
 fn show_toast_win(x: i32, y: i32, w: i32, h: i32) {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-        HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        FindWindowW, GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, SetWindowPos,
+        ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
     let title: Vec<u16> = "VSG-Toast"
         .encode_utf16()
@@ -670,8 +671,14 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) {
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 let want = (WS_EX_NOACTIVATE.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | want);
-                // 先隐藏再以 TOOLWINDOW 样式显示，确保不在任务栏出现。
-                let _ = ShowWindow(hwnd, SW_HIDE);
+                // 仅当窗口当前不可见（首次显示）时才先 SW_HIDE：配合 TOOLWINDOW 样式
+                // 让任务栏条目移除。若上一个通知仍在显示（窗口已可见），SW_HIDE →
+                // SWP_SHOWWINDOW 会强制分层透明窗口重建合成表面，而此刻 Slint 的 opacity
+                // 动画已稳定无重绘 tick，重显后即卡在空白/无样式的一帧——这正是连续触发
+                // 通知时样式丢失的根因。已可见时直接重定位 + 置顶即可。
+                if !IsWindowVisible(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
                 let _ = SetWindowPos(
                     hwnd,
                     Some(HWND_TOPMOST),
