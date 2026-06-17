@@ -72,6 +72,16 @@ export component AppWindow inherits Window {
     property <bool> advanced-page: false;
     // ---- 主页视图：0=自动 1=手动（仅切换显示哪组控件，手动操作藏在「手动」标签后） ----
     property <int> mode: 0;
+
+    // ---- 页面过渡动画 ----
+    property <length> main-x: root.advanced-page ? -40px : 0px;
+    property <float> main-opacity: root.advanced-page ? 0.0 : 1.0;
+    property <length> settings-x: root.advanced-page ? 0px : 40px;
+    property <float> settings-opacity: root.advanced-page ? 1.0 : 0.0;
+    animate main-x { duration: 250ms; easing: ease-out; }
+    animate main-opacity { duration: 200ms; easing: ease-out; }
+    animate settings-x { duration: 250ms; easing: ease-out; }
+    animate settings-opacity { duration: 200ms; easing: ease-out; }
     // ---- 运行日志显示开关（默认关闭，不显示日志窗口） ----
     property <bool> show-log: false;
 
@@ -225,7 +235,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ===== 内容区 =====
+            // ===== 内容区（带页面切换过渡动画） =====
             VerticalLayout {
                 padding: 14px;
                 spacing: 12px;
@@ -451,7 +461,11 @@ export component AppWindow inherits Window {
                 }
 
                 // ===== 「高级设置」二级页面（整页占据内容区，内部 ScrollView 承载溢出） =====
-                if root.advanced-page: Rectangle {
+                // 常驻于树中以触发进入过渡：visible 控制显隐/布局占位与输入拦截，
+                // opacity（外层）+ x（内层 ScrollView）做淡入与右滑入动画。
+                Rectangle {
+                    visible: root.advanced-page;
+                    opacity: root.settings-opacity;
                     vertical-stretch: 1;
                     border-radius: Theme.radius-md;
                     background: Theme.surface-inset;
@@ -460,6 +474,9 @@ export component AppWindow inherits Window {
                     clip: true;
 
                     ScrollView {
+                        x: root.settings-x;
+                        width: 100%;
+                        height: 100%;
                         VerticalLayout {
                             padding: 12px;
                             spacing: 14px;

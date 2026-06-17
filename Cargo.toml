@@ -25,7 +25,12 @@ slint = { version = "1", optional = true, default-features = false, features = [
     "std",
     "backend-winit",
     "renderer-software",
+    # 运行时注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）+ 配置 CJK 回落链。
+    # Slint 1.16 起旧版 register_font_from_memory 已移除，fontique 是唯一公开途径。
+    "unstable-fontique-08",
     "compat-1-2",
+    # 启用 HasWindowHandle 实现，以便直接从 Slint 窗口取原生 HWND 应用 DWM 圆角。
+    "raw-window-handle-06",
 ] }
 # 仅用于进程检测（System / ProcessRefreshKind / ProcessesToUpdate），
 # 因此关闭默认特性，只启用 system（其余 disk / component / network / user / multithread 与 rayon 均用不到）。
@@ -36,6 +41,8 @@ dirs = "5"
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
+# 用于从 Slint 窗口句柄直接取原生 HWND（应用 DWM 圆角），不依赖按标题查找窗口。
+raw-window-handle = "0.6"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # 让底层 icu_provider（经 slint -> parley -> icu_segmenter）的
 # “ICU4X data error: No segmentation model for language: ja” 警告改走 log 门面，

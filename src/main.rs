@@ -34,6 +34,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .init();
 
+    // 注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）并配置 CJK 回落链。
+    // Slint 1.16 移除了旧版 register_font_from_memory，fontique 是运行时注册字体的唯一公开途径。
+    // shared_collection() 返回 Slint 进程级共享字体集合，必须在 AppWindow::new() 之前调用。
+    {
+        use slint::fontique_08::fontique;
+
+        let mut collection = slint::fontique_08::shared_collection();
+
+        // 可变字体：单文件覆盖全部字重（Plus Jakarta Sans 200–800、JetBrains Mono 全字重）。
+        let plus_jakarta = fontique::Blob::new(Arc::new(
+            include_bytes!("../assets/fonts/PlusJakartaSans-VF.ttf").to_vec(),
+        ));
+        let jetbrains_mono = fontique::Blob::new(Arc::new(
+            include_bytes!("../assets/fonts/JetBrainsMono-VF.ttf").to_vec(),
+        ));
+        collection.register_fonts(plus_jakarta, None);
+        collection.register_fonts(jetbrains_mono, None);
+
+        // CJK 回落链：PingFang SC → Hiragino Sans GB → 微软雅黑。
+        // Windows 上前两个 family_id 返回 None 自动跳过，仅微软雅黑命中；
+        // macOS 上 PingFang SC 优先命中。用 append（而非 set）保留 fontique 默认回落，绝不丢 CJK。
+        collection.load_system_fonts();
+        let hani = fontique::FallbackKey::new(fontique::Script::from_str_unchecked("Hani"), None);
+        // 先 collect 成 Vec 释放对 collection 的可变借用，否则 append_fallbacks 无法再次借用。
+        let chain: Vec<_> = [
+            "PingFang SC",
+            "Hiragino Sans GB",
+            "Microsoft YaHei",
+            "Microsoft YaHei UI",
+        ]
+        .into_iter()
+        .filter_map(|name| collection.family_id(name))
+        .collect();
+        collection.append_fallbacks(hani, chain.into_iter());
+    }
+
     let ui = AppWindow::new()?;
 
     // 独立的屏幕通知窗口（懒显示；首次显示后设为 NOACTIVATE，避免抢占游戏焦点）。
@@ -320,7 +356,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_resize_panel(move |h| {
             let ui = ui_weak.unwrap();
             ui.window()
-                .set_size(slint::LogicalSize::new(380.0, h.max(120.0)));
+                .set_size(slint::LogicalSize::new(350.0, h.max(120.0)));
         });
     }
 
@@ -472,8 +508,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 启动时强制为收起态（主页）尺寸（声明式约束在该后端不可靠，需主动 set_size）。
     ui.window().set_size(slint::LogicalSize::new(380.0, 350.0));
 
-    // 窗口已创建（带标题 HWND），进入事件循环前应用 Win11 原生圆角。
-    apply_window_corners();
+    // 进入事件循环前应用 Win11 原生圆角。直接从 Slint 窗口句柄取 HWND，
+    // 比按标题 FindWindowW 可靠（无边框窗口的标题未必落到 HWND 上，按标题查找会落空）。
+    apply_window_corners(&ui.window());
+    // 兜底：winit 的原生窗口要到事件循环里才实体化，new() 时往往拿不到 HWND，
+    // 故另起一个短延时线程，等窗口显示后再在 UI 线程补一次，确保圆角确实生效。
+    {
+        let ui_weak = ui.as_weak();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    apply_window_corners(&ui.window());
+                }
+            });
+        });
+    }
 
     ui.run()?;
 
@@ -636,35 +686,40 @@ fn hide_toast_win() {}
 /// 为无边框主窗口应用 Windows 11 原生圆角（DWM Window Corner Preference）。
 ///
 /// 本项目固定使用软件渲染（winit-software），逐像素透明在软件后端下不可靠（角落易出现黑边）。
-/// 改由 DWM 在系统层把窗口裁成圆角，绕开渲染器差异；Win10 无此 API 时静默失败、不影响运行。
+/// 改由 DWM 在系统层把窗口裁成圆角（连不透明的标题栏一起裁），绕开渲染器差异。
+/// 直接从 Slint 的窗口句柄取 HWND —— 比按标题 FindWindowW 可靠：无边框窗口的标题
+/// 未必落到 HWND 上，按标题查找会落空、圆角静默不生效。Win10 无此 API 时静默失败、不影响运行。
 #[cfg(windows)]
-fn apply_window_corners() {
-    use windows::core::PCWSTR;
+fn apply_window_corners(window: &slint::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
 
-    // 主窗口标题见 app-window.slint 的 `title`。与通知窗口同样按标题定位 HWND。
-    let title: Vec<u16> = "VALORANT Stretched"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    // Slint 的 Window 经 window_handle() 返回 WindowHandle（需启用 slint 的
+    // raw-window-handle-06 特性），它实现了 HasWindowHandle，可直接拿到原生 HWND，
+    // 不依赖按标题查找窗口。
+    let raw = match window.window_handle().window_handle() {
+        Ok(handle) => handle.as_raw(),
+        Err(_) => return,
+    };
+    let hwnd = match raw {
+        RawWindowHandle::Win32(w) => HWND(w.hwnd.get() as *mut core::ffi::c_void),
+        _ => return,
+    };
     unsafe {
-        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
-            if hwnd.0.is_null() {
-                return;
-            }
-            // DWMWCP_ROUND 在 windows 0.58 是 newtype 结构体（内含 i32），直接传其引用即可。
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &DWMWCP_ROUND as *const _ as *const std::ffi::c_void,
-                std::mem::size_of_val(&DWMWCP_ROUND) as u32,
-            );
+        // DWMWCP_ROUND 在 windows 0.58 是 newtype（内含 i32），传其引用即可。
+        if let Err(e) = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &DWMWCP_ROUND as *const _ as *const std::ffi::c_void,
+            std::mem::size_of_val(&DWMWCP_ROUND) as u32,
+        ) {
+            log::warn!("应用 DWM 圆角失败: {e}");
         }
     }
 }
 
 #[cfg(not(windows))]
-fn apply_window_corners() {}
+fn apply_window_corners(_window: &slint::Window) {}

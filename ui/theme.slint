@@ -57,8 +57,10 @@ export global Theme {
     out property <length> radius-window: 8px;
 
     // —— 字体 ——
-    out property <string> font-family: "Microsoft YaHei UI";
-    out property <string> mono-family: "Consolas";
+    // 主字体 / 等宽字体为嵌入的 Google Fonts 可变字体（运行时经 fontique 注册，见 main.rs）；
+    // 中文走 fontique 回落链：PingFang SC → Hiragino Sans GB → 微软雅黑。
+    out property <string> font-family: "Plus Jakarta Sans";
+    out property <string> mono-family: "JetBrains Mono";
     // 图标字体：Windows 10/11 自带（Win11 为 Segoe Fluent Icons）。
     out property <string> icon-font: "Segoe Fluent Icons";
     out property <length> fs-title: 20px;
