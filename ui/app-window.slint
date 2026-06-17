@@ -138,6 +138,8 @@ export component AppWindow inherits Window {
         border-width: 1px;
         border-color: Theme.border-strong;
         border-radius: Theme.radius-window;
+        drop-shadow-blur: 0px;
+        drop-shadow-color: Theme.shadow-medium;
         clip: true;
 
         VerticalLayout {
@@ -292,9 +294,11 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 46px;
                         border-radius: Theme.radius-md;
-                        background: Theme.surface;
+                        background: Theme.surface-raised;
                         border-width: 1px;
-                        border-color: Theme.border;
+                        border-color: Theme.border-strong;
+                        drop-shadow-blur: 0px;
+                        drop-shadow-color: Theme.shadow-soft;
 
                         HorizontalLayout {
                             padding-left: 12px;
@@ -345,7 +349,7 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 0;
                                 Rectangle {
                                     height: 24px;
-                                    border-radius: Theme.radius-sm;
+                                    border-radius: 12px;
                                     background: Theme.accent-soft;
                                     border-width: 1px;
                                     border-color: Theme.accent;
@@ -367,13 +371,18 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // 给底部操作卡留一点上方间距，只下移按钮区，不改窗口总高度。
+                if !root.advanced-page: Rectangle { height: 0px; }
+
                 // —— 自动视图：自动拉伸开关卡（开启后品牌红描边 + 状态点，仅主页显示） ——
                 if !root.advanced-page && root.mode == 0: Rectangle {
                     height: 64px;
                     border-radius: Theme.radius-lg;
-                    background: Theme.surface;
+                    background: Theme.surface-raised;
                     border-width: 1px;
-                    border-color: root.auto-mode ? Theme.accent : Theme.border;
+                    border-color: root.auto-mode ? Theme.accent : Theme.border-strong;
+                    drop-shadow-blur: 0px;
+                    drop-shadow-color: root.auto-mode ? Theme.shadow-medium : Theme.shadow-soft;
                     animate border-color { duration: 180ms; easing: ease-out; }
 
                     HorizontalLayout {
@@ -462,10 +471,13 @@ export component AppWindow inherits Window {
                         }
                         SquareButton {
                             icon: "\u{E72C}";
-                            icon-size: 14px;
-                            size: 44px;
+                            icon-size: 21px;
+                            size: 52px;
                             enabled: root.ini-files.length > 0;
                             force-touch-enabled: root.ini-files.length == 0;
+                            ghost: true;
+                            accent-on-hover: true;
+                            icon-weight: 700;
                             clicked => {
                                 if (root.ini-files.length > 0) {
                                     root.restore-config();
@@ -492,10 +504,12 @@ export component AppWindow inherits Window {
                     height: parent.height - 28px;
                     visible: root.advanced-page || root.settings-opacity > 0.01;
                     opacity: root.settings-opacity;
-                    border-radius: Theme.radius-md;
+                    border-radius: Theme.radius-lg;
                     background: Theme.surface-inset;
                     border-width: 1px;
-                    border-color: Theme.border;
+                    border-color: Theme.border-strong;
+                    drop-shadow-blur: 0px;
+                    drop-shadow-color: Theme.shadow-soft;
                     clip: true;
 
                     ScrollView {
@@ -539,10 +553,10 @@ export component AppWindow inherits Window {
 
                                 if root.ini-files.length == 0: Rectangle {
                                     height: 38px;
-                                    border-radius: Theme.radius-sm;
-                                    background: Theme.surface;
+                                    border-radius: Theme.radius-md;
+                                    background: Theme.surface-raised;
                                     border-width: 1px;
-                                    border-color: Theme.border;
+                                    border-color: Theme.border-strong;
                                     Text {
                                         text: "填写目录后点「检测配置」";
                                         color: Theme.text-muted;
@@ -554,7 +568,7 @@ export component AppWindow inherits Window {
                                 }
 
                                 for f in root.ini-files: Rectangle {
-                                    border-radius: Theme.radius-sm;
+                                    border-radius: Theme.radius-md;
                                     background: row-touch.has-hover ? Theme.hover-bg : Theme.surface;
                                     border-width: 1px;
                                     border-color: row-touch.has-hover ? Theme.border-strong : Theme.border;
@@ -715,7 +729,7 @@ export component AppWindow inherits Window {
                                 }
                                 if root.show-log: Rectangle {
                                     height: 130px;
-                                    border-radius: Theme.radius-sm;
+                                    border-radius: Theme.radius-md;
                                     background: Theme.surface;
                                     border-width: 1px;
                                     border-color: Theme.border;
@@ -790,7 +804,9 @@ export component AppWindow inherits Window {
                 border-radius: Theme.radius-md;
                 background: Theme.surface-inset;
                 border-width: 1px;
-                border-color: Theme.border;
+                border-color: Theme.border-strong;
+                drop-shadow-blur: 0px;
+                drop-shadow-color: Theme.shadow-soft;
                 clip: true;
                 ScrollView {
                     VerticalLayout {

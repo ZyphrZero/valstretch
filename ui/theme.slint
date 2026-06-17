@@ -17,6 +17,8 @@ export global Theme {
     // —— 背景层级 ——
     out property <color> background: (#f3f4f6).mix(#14161b, t);     // 窗口底色
     out property <color> surface: (#ffffff).mix(#1e2128, t);        // 卡片
+    out property <color> surface-raised: (#ffffff).mix(#252a33, t); // 轻微抬起的卡片 / 按钮
+    out property <color> surface-pressed: (#edf0f4).mix(#181b22, t);// 按下态
     out property <color> surface-inset: (#f7f8fa).mix(#0f1115, t);  // 内嵌区域（列表 / 日志）
 
     // —— 交互态背景 ——
@@ -26,9 +28,12 @@ export global Theme {
     // —— 边框 ——
     out property <color> border: (#e3e6ea).mix(#2a2e37, t);
     out property <color> border-strong: (#cdd2d9).mix(#3a404b, t);
+    out property <color> border-highlight: (#ffffff).mix(#4a5160, t);
 
     // —— 卡片阴影 ——
     out property <color> shadow: (#0000001a).mix(#00000066, t);
+    out property <color> shadow-soft: (#00000014).mix(#0000004d, t);
+    out property <color> shadow-medium: (#00000024).mix(#00000080, t);
 
     // —— 文本 ——
     out property <color> text-primary: (#1a1c20).mix(#f3f5f8, t);
@@ -49,10 +54,10 @@ export global Theme {
     out property <color> warning: (#ea580c).mix(#fb923c, t);
 
     // —— 圆角 ——
-    out property <length> radius-sm: 6px;
-    out property <length> radius-md: 8px;
-    out property <length> radius-lg: 12px;
-    out property <length> radius-xl: 20px;
+    out property <length> radius-sm: 8px;
+    out property <length> radius-md: 10px;
+    out property <length> radius-lg: 14px;
+    out property <length> radius-xl: 24px;
     // 窗口外框圆角：与 Windows 11 原生圆角(DWM, ~8px)对齐
     // 避免软件渲染下内容圆角(14px)与系统裁切(8px)在角落出现细缝
     out property <length> radius-window: 8px;
