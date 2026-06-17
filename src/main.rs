@@ -25,6 +25,9 @@ slint::include_modules!();
 
 const MAX_LOG_CHARS: usize = 8 * 1024;
 const AUTOSTART_VALUE_NAME: &str = "ValStretch";
+const TOAST_WIDTH: f32 = 380.0;
+const TOAST_HEIGHT: f32 = 64.0;
+const TOAST_MARGIN: f32 = 24.0;
 
 #[cfg(windows)]
 struct TrayState {
@@ -423,22 +426,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let myg = gen.fetch_add(1, Ordering::SeqCst) + 1;
             toast.set_text(msg);
             toast.set_kind(kind);
-            toast.set_shown(true);
-            // 实体化窗口（创建 HWND）；该后端下 Slint 的 show()/set_position 对二级窗口不可靠，
-            // 实际的“显示 + 定位 + 置顶 + 不抢焦点”改由 Win32 完成。
-            let _ = toast.show();
+            toast.set_shown(false);
             toast
                 .window()
-                .set_size(slint::LogicalSize::new(380.0, 64.0));
+                .set_size(slint::LogicalSize::new(TOAST_WIDTH, TOAST_HEIGHT));
             let scale = toast.window().scale_factor();
             if scale <= 0.1 {
                 log::error!("通知窗口 scale_factor 非法: {scale}");
                 return;
             }
-            let w = (380.0 * scale) as i32;
-            let h = (64.0 * scale) as i32;
-            let m = (24.0 * scale) as i32;
-            show_toast_win(toast.window(), pos, w, h, m);
+            let w = (TOAST_WIDTH * scale).round() as i32;
+            let h = (TOAST_HEIGHT * scale).round() as i32;
+            let m = (TOAST_MARGIN * scale).round() as i32;
+            let Ok((screen_w, screen_h)) = display::get_current_resolution() else {
+                return;
+            };
+            let (x, y) = toast_position(pos, screen_w as i32, screen_h as i32, w, h, m);
+            // 实体化窗口（触发 winit 在事件循环里创建原生窗口）。内容暂隐，等定位后再显。
+            let _ = toast.show();
+
+            // winit 异步创建窗口，show() 返回时原生窗口未必已就绪，且该后端按 Slint 句柄取
+            // 二级窗口的 HWND 不可靠。改由独立线程轮询「VS-Toast」标题拿 HWND（与 hide_toast_win
+            // 一致、对该窗口可靠），就绪后一次性完成「定位 + 置顶 + NOACTIVATE/TOOLWINDOW 样式」，
+            // 再回到 UI 线程显示内容。内容显隐与定位解耦，杜绝空窗口；代次变化则跳过本次显隐。
+            let toast_weak = toast.as_weak();
+            let gen_reveal = gen.clone();
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    if show_toast_win(x, y, w, h) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if gen_reveal.load(Ordering::SeqCst) != myg {
+                    return;
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(t) = toast_weak.upgrade() {
+                        t.set_shown(true);
+                    }
+                });
+            });
 
             // 停留 dur_secs 秒后隐藏；若期间有更新的通知（代次变化）则跳过本次隐藏。
             let toast_weak2 = toast.as_weak();
@@ -544,6 +572,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 启动时强制为收起态（主页）尺寸（声明式约束在该后端不可靠，需主动 set_size）。
     ui.window().set_size(slint::LogicalSize::new(380.0, 350.0));
+    center_window_on_current_display(ui.window());
 
     // 进入事件循环前应用 Win11 原生圆角。直接从 Slint 窗口句柄取 HWND，
     // 比按标题 FindWindowW 可靠（无边框窗口的标题未必落到 HWND 上，按标题查找会落空）。
@@ -557,6 +586,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::thread::sleep(Duration::from_millis(50));
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
+                    center_window_on_current_display(ui.window());
                     apply_window_corners(ui.window());
                     set_window_icon(ui.window());
                 }
@@ -573,14 +603,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         hide_to_tray(&ui);
     }
 
-    // 启动时恢复自动模式：回调全部注册后再启动监控，否则只会恢复开关显示状态。
-    if startup_auto_mode {
-        set_auto_mode(&ui, &monitor_slot, true);
-    }
-
     if !start_hidden_to_tray {
         ui.show()?;
     }
+
+    if startup_auto_mode {
+        let ui_weak = ui.as_weak();
+        let monitor_slot = monitor_slot.clone();
+        slint::Timer::single_shot(Duration::from_millis(0), move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                set_auto_mode(&ui, &monitor_slot, true);
+            }
+        });
+    }
+
     slint::run_event_loop()?;
 
     // 兜底：事件循环结束后确保监控线程被停止（触发还原）。
@@ -706,6 +742,9 @@ fn show_from_tray(ui: &AppWindow) {
     ui.set_panel_visible(true);
     let _ = ui.show();
     ui.window().set_minimized(false);
+    let size = ui.window().size();
+    ui.window().set_size(size);
+    ui.window().request_redraw();
 }
 
 #[cfg(windows)]
@@ -777,6 +816,25 @@ fn initialize_tray(
 ) -> anyhow::Result<()> {
     anyhow::bail!("托盘功能仅支持 Windows");
 }
+
+#[cfg(windows)]
+fn center_window_on_current_display(window: &slint::Window) {
+    let Ok((screen_w, screen_h)) = display::get_current_resolution() else {
+        return;
+    };
+
+    let size = window.size();
+    if size.width <= 0 || size.height <= 0 {
+        return;
+    }
+
+    let x = (screen_w as i32 - size.width as i32) / 2;
+    let y = (screen_h as i32 - size.height as i32) / 2;
+    window.set_position(slint::PhysicalPosition::new(x, y));
+}
+
+#[cfg(not(windows))]
+fn center_window_on_current_display(_window: &slint::Window) {}
 
 /// 把检测到的 ini 文件列表写入 UI。
 fn set_ini_files(ui: &AppWindow, files: &[PathBuf]) {
@@ -1003,64 +1061,54 @@ fn browse_folder() -> Option<String> {
 /// 置顶、不抢占前台焦点（NOACTIVATE，避免打断游戏）、不进任务栏（TOOLWINDOW）。
 /// 该后端下 Slint 的 show()/set_position() 对二级窗口不可靠，故改由此处用 Win32 控制。
 #[cfg(windows)]
-fn show_toast_win(window: &slint::Window, pos: i32, w: i32, h: i32, m: i32) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+fn toast_position(pos: i32, screen_w: i32, screen_h: i32, w: i32, h: i32, m: i32) -> (i32, i32) {
+    let area = windows::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: screen_w,
+        bottom: screen_h,
     };
+    let aw = area.right - area.left;
+    match pos {
+        1 => (area.right - w - m, area.top + m),
+        2 => (area.left + m, area.bottom - h - m),
+        3 => (area.left + m, area.top + m),
+        4 => (area.left + (aw - w) / 2, area.top + m),
+        5 => (area.left + (aw - w) / 2, area.bottom - h - m),
+        _ => (area.right - w - m, area.bottom - h - m),
+    }
+}
+
+#[cfg(windows)]
+fn show_toast_win(x: i32, y: i32, w: i32, h: i32) -> bool {
+    use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE,
+        FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+        HWND_TOPMOST, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW,
     };
 
-    let hwnd = match window.window_handle().window_handle() {
-        Ok(handle) => match handle.as_raw() {
-            RawWindowHandle::Win32(w) => HWND(w.hwnd.get() as *mut core::ffi::c_void),
-            _ => return,
-        },
-        Err(_) => return,
+    // 按标题取 HWND（与 hide_toast_win 一致；该窗口虽 no-frame，标题 "VS-Toast" 仍可命中），
+    // 避开该后端按 Slint 句柄取二级窗口 HWND 的不稳定。返回 false 让调用方继续轮询。
+    let title: Vec<u16> = "VS-Toast"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let hwnd = match unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) } {
+        Ok(hwnd) if !hwnd.0.is_null() => hwnd,
+        _ => return false,
     };
 
     unsafe {
-        if hwnd.0.is_null() {
-            return;
-        }
-
-        let mut monitor_info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-        if !GetMonitorInfoW(monitor, &mut monitor_info).as_bool() {
-            monitor_info.rcWork = RECT {
-                left: 0,
-                top: 0,
-                right: w + m * 2,
-                bottom: h + m * 2,
-            };
-        }
-        let area = monitor_info.rcWork;
-        let aw = area.right - area.left;
-        // 位置：0=右下 1=右上 2=左下 3=左上 4=顶部居中 5=底部居中
-        let (x, y) = match pos {
-            1 => (area.right - w - m, area.top + m),
-            2 => (area.left + m, area.bottom - h - m),
-            3 => (area.left + m, area.top + m),
-            4 => (area.left + (aw - w) / 2, area.top + m),
-            5 => (area.left + (aw - w) / 2, area.bottom - h - m),
-            _ => (area.right - w - m, area.bottom - h - m),
-        };
-
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let want = (WS_EX_NOACTIVATE.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | want);
-        // 仅当窗口当前不可见（首次显示）时才先 SW_HIDE：配合 TOOLWINDOW 样式
-        // 让任务栏条目移除。已可见时直接重定位 + 置顶，避免连续通知时重建合成表面。
-        if !IsWindowVisible(hwnd).as_bool() {
+        // 首次加 WS_EX_TOOLWINDOW 时窗口已由 winit 显示并进入任务栏；仅改扩展样式不会立即
+        // 移除任务栏条目，需先隐藏再重显（配合 SWP_FRAMECHANGED）刷新外壳状态。
+        // 已设置过则跳过隐藏，仅重定位 + 置顶，避免连续通知时闪烁。
+        if (ex & want) != want {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | want);
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
@@ -1068,9 +1116,10 @@ fn show_toast_win(window: &slint::Window, pos: i32, w: i32, h: i32, m: i32) {
             y,
             w,
             h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
         );
     }
+    true
 }
 
 /// 通过 Win32 隐藏通知窗口。
@@ -1092,7 +1141,9 @@ fn hide_toast_win() {
 }
 
 #[cfg(not(windows))]
-fn show_toast_win(_window: &slint::Window, _pos: i32, _w: i32, _h: i32, _m: i32) {}
+fn show_toast_win(_x: i32, _y: i32, _w: i32, _h: i32) -> bool {
+    true
+}
 
 #[cfg(not(windows))]
 fn hide_toast_win() {}
