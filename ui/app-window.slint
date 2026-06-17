@@ -304,11 +304,18 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 horizontal-stretch: 0;
-                                Text {
-                                    text: "\u{E7F4}";
-                                    font-family: Theme.icon-font;
-                                    font-size: 16px;
-                                    color: Theme.text-secondary;
+                                Rectangle {
+                                    width: 22px;
+                                    height: 22px;
+                                    Image {
+                                        x: 2px;
+                                        y: 2px;
+                                        width: 18px;
+                                        height: 18px;
+                                        image-fit: contain;
+                                        source: @image-url("../assets/svg/computer.svg");
+                                        colorize: Theme.text-secondary;
+                                    }
                                 }
                             }
                             VerticalLayout {
@@ -428,35 +435,44 @@ export component AppWindow inherits Window {
                 }
 
                 // —— 手动视图：大号「手动应用」+ 方形「恢复」（仅主页显示） ——
-                if !root.advanced-page && root.mode == 1: HorizontalLayout {
-                    spacing: 10px;
-                    ActionButton {
-                        text: "手动应用";
-                        icon: "\u{E73E}";
-                        kind: "primary";
-                        btn-height: 44px;
-                        enabled: root.ini-files.length > 0;
-                        force-touch-enabled: root.ini-files.length == 0;
-                        clicked => {
-                            if (root.ini-files.length > 0) {
-                                root.apply-config();
-                            } else {
-                                root.hint-text = "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」。";
-                                root.need-dir-hint = true;
+                // 与自动模式的 64px 操作卡保持同高；按钮自身仍为 44px，居中放置，底部留白一致。
+                if !root.advanced-page && root.mode == 1: Rectangle {
+                    height: 64px;
+
+                    HorizontalLayout {
+                        y: 10px;
+                        width: 100%;
+                        height: 44px;
+                        spacing: 10px;
+                        ActionButton {
+                            text: "手动应用";
+                            icon: "\u{E73E}";
+                            kind: "primary";
+                            btn-height: 44px;
+                            enabled: root.ini-files.length > 0;
+                            force-touch-enabled: root.ini-files.length == 0;
+                            clicked => {
+                                if (root.ini-files.length > 0) {
+                                    root.apply-config();
+                                } else {
+                                    root.hint-text = "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」。";
+                                    root.need-dir-hint = true;
+                                }
                             }
                         }
-                    }
-                    SquareButton {
-                        icon: "\u{E7A7}";
-                        size: 44px;
-                        enabled: root.ini-files.length > 0;
-                        force-touch-enabled: root.ini-files.length == 0;
-                        clicked => {
-                            if (root.ini-files.length > 0) {
-                                root.restore-config();
-                            } else {
-                                root.hint-text = "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」。";
-                                root.need-dir-hint = true;
+                        SquareButton {
+                            icon: "\u{E72C}";
+                            icon-size: 14px;
+                            size: 44px;
+                            enabled: root.ini-files.length > 0;
+                            force-touch-enabled: root.ini-files.length == 0;
+                            clicked => {
+                                if (root.ini-files.length > 0) {
+                                    root.restore-config();
+                                } else {
+                                    root.hint-text = "请先在「高级设置」里填写 VALORANT 安装目录，并点击「检测配置」。";
+                                    root.need-dir-hint = true;
+                                }
                             }
                         }
                     }

@@ -384,6 +384,7 @@ export component SquareButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> force-touch-enabled: false; // 禁用时仍可点击（用于引导对话框）
     in property <length> size: 44px;
+    in property <length> icon-size: 15px;
     callback clicked();
 
     property <bool> clickable: root.force-touch-enabled || root.enabled;
@@ -399,9 +400,11 @@ export component SquareButton inherits Rectangle {
     animate background { duration: 120ms; easing: ease-out; }
 
     Text {
+        width: 100%;
+        height: 100%;
         text: root.icon;
         font-family: Theme.icon-font;
-        font-size: 16px;
+        font-size: root.icon-size;
         color: root.enabled ? Theme.text-secondary : Theme.text-muted;
         horizontal-alignment: center;
         vertical-alignment: center;
