@@ -251,7 +251,12 @@ export component AppWindow inherits Window {
             // 内容区为相对定位容器：主页走流式布局，设置页作为绝对铺满的 overlay 覆盖其上，
             // 仅以 opacity 交叉淡入/淡出——返回主页时设置页能完整淡出再移除，不与主页同时占位抖动。
             Rectangle {
+                horizontal-stretch: 1;
                 vertical-stretch: 1;
+                preferred-width: 380px;
+                min-width: 380px;
+                preferred-height: root.expanded ? 466px : 316px;
+                min-height: root.expanded ? 466px : 316px;
                 VerticalLayout {
                     width: 100%;
                     height: 100%;
@@ -461,14 +466,15 @@ export component AppWindow inherits Window {
                     if !root.advanced-page: Rectangle { vertical-stretch: 1; }
                 }
                 // ===== 「高级设置」二级页面（overlay：绝对铺满内容区，覆盖主页之上） =====
-                // visible 由 opacity 驱动：淡出动画播完（opacity≤0.01）才移除占位，避免返回时跳过过渡。
+                // 进入时先立即可见，让 opacity 有机会从 0 淡入；退出时等淡出接近完成再移除，
+                // 这样不会在切回主页时提前断掉动画，也不会在隐藏状态下抢占鼠标事件。
                 Rectangle {
                     // 内缩 14px，与内层主页 VerticalLayout 的 padding 对齐，保持卡片原内边距。
                     x: 14px;
                     y: 14px;
                     width: parent.width - 28px;
                     height: parent.height - 28px;
-                    visible: root.settings-opacity > 0.01;
+                    visible: root.advanced-page || root.settings-opacity > 0.01;
                     opacity: root.settings-opacity;
                     border-radius: Theme.radius-md;
                     background: Theme.surface-inset;
