@@ -164,6 +164,7 @@ export component PresetChip inherits Rectangle {
 // 尺寸可参数化（track-width/track-height），默认 44×24，hero 可传更大尺寸。
 export component ToggleSwitch inherits Rectangle {
     in-out property <bool> checked: false;
+    in property <bool> enabled: true;
     in property <length> track-width: 44px;
     in property <length> track-height: 24px;
     in property <length> knob-inset: 3px;
@@ -172,9 +173,10 @@ export component ToggleSwitch inherits Rectangle {
     width: root.track-width;
     height: root.track-height;
     border-radius: root.track-height / 2;
-    background: checked ? Theme.accent : Theme.border-strong;
+    opacity: root.enabled ? 1.0 : 0.55;
+    background: root.enabled && checked ? Theme.accent : Theme.border-strong;
     border-width: 1px;
-    border-color: checked ? Theme.accent-pressed : Theme.border-highlight;
+    border-color: root.enabled && checked ? Theme.accent-pressed : Theme.border-highlight;
     drop-shadow-blur: 4px;
     drop-shadow-color: Theme.shadow-soft;
     animate background { duration: 150ms; easing: ease-out; }
@@ -194,7 +196,8 @@ export component ToggleSwitch inherits Rectangle {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => {
             root.checked = !root.checked;
             root.toggled();

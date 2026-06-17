@@ -1,7 +1,7 @@
 //! 应用设置的持久化（保存到用户配置目录下的 JSON 文件）。
 
 use anyhow::{bail, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +21,12 @@ pub struct Settings {
     pub show_log: bool,
     /// 是否使用暗色主题。
     pub dark_mode: bool,
+    /// 是否写入 Windows 开机自启动项。
+    pub launch_at_startup: bool,
+    /// 由自启动拉起时是否最小化到托盘。
+    pub startup_minimized_to_tray: bool,
+    /// 点击关闭按钮时是否最小化到托盘而不是退出。
+    pub close_to_tray: bool,
     /// 是否启用屏幕通知。
     pub notify_enabled: bool,
     /// 通知显示位置：0=右下 1=右上 2=左下 3=左上 4=顶部居中 5=底部居中。
@@ -40,6 +46,9 @@ impl Default for Settings {
             mode: 0,
             show_log: false,
             dark_mode: true,
+            launch_at_startup: false,
+            startup_minimized_to_tray: false,
+            close_to_tray: false,
             notify_enabled: true,
             notify_position: 0,
             notify_duration_secs: 3,
@@ -52,7 +61,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_fields_are_rejected() {
+    fn missing_fields_are_repaired_by_load() {
+        let dir = temp_settings_dir("repair");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{
+            "config_root": "F:\\Riot Games\\VALORANT",
+            "width": 1280,
+            "height": 960,
+            "auto_mode": false,
+            "mode": 0,
+            "show_log": false,
+            "dark_mode": false,
+            "notify_enabled": true,
+            "notify_position": 0,
+            "notify_duration_secs": 3
+        }"#,
+        )
+        .unwrap();
+
+        let settings = Settings::load_from_path(&path).unwrap();
+        assert_eq!(settings.launch_at_startup, false);
+        assert_eq!(settings.startup_minimized_to_tray, false);
+        assert_eq!(settings.close_to_tray, false);
+
+        let repaired = std::fs::read_to_string(&path).unwrap();
+        let saved: Settings = serde_json::from_str(&repaired).unwrap();
+        assert_eq!(saved, settings);
+    }
+
+    #[test]
+    fn missing_fields_are_still_rejected_by_raw_deserialize() {
         let json = r#"{
             "config_root": "F:\\Riot Games\\VALORANT",
             "width": 1280,
@@ -72,6 +113,9 @@ mod tests {
             "mode": 0,
             "show_log": false,
             "dark_mode": true,
+            "launch_at_startup": false,
+            "startup_minimized_to_tray": false,
+            "close_to_tray": false,
             "notify_enabled": true,
             "notify_position": 0,
             "notify_duration_secs": 3,
@@ -79,6 +123,34 @@ mod tests {
         }"#;
 
         assert!(serde_json::from_str::<Settings>(json).is_err());
+    }
+
+    #[test]
+    fn null_fields_are_rejected_by_load() {
+        let dir = temp_settings_dir("null");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{
+            "config_root": "",
+            "width": 1440,
+            "height": 1080,
+            "auto_mode": false,
+            "mode": 0,
+            "show_log": false,
+            "dark_mode": true,
+            "launch_at_startup": null,
+            "startup_minimized_to_tray": false,
+            "close_to_tray": false,
+            "notify_enabled": true,
+            "notify_position": 0,
+            "notify_duration_secs": 3
+        }"#,
+        )
+        .unwrap();
+
+        assert!(Settings::load_from_path(&path).is_err());
     }
 
     #[test]
@@ -119,6 +191,12 @@ mod tests {
         }
         .validate()
         .is_err());
+        assert!(Settings {
+            startup_minimized_to_tray: true,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
     }
 }
 
@@ -130,22 +208,62 @@ impl Settings {
             .context("无法获取用户配置目录")
     }
 
-    /// 读取并校验设置。首次启动无配置文件时使用内置初始值；配置文件一旦存在则必须完整且合法。
+    /// 读取并校验设置。
+    ///
+    /// 首次启动无配置文件时使用内置初始值。
+    /// 若配置文件存在但缺少新字段，会用默认值补齐并回写到磁盘。
     pub fn load() -> Result<Self> {
         let p = Self::path()?;
+        Self::load_from_path(&p)
+    }
+
+    fn load_from_path(p: &Path) -> Result<Self> {
         if !p.exists() {
             let settings = Self::default();
             settings.validate()?;
             return Ok(settings);
         }
 
-        let s = std::fs::read_to_string(&p)
+        let s = std::fs::read_to_string(p)
             .with_context(|| format!("读取设置失败: {}", p.display()))?;
-        let settings: Settings = serde_json::from_str(&s)
-            .with_context(|| format!("解析设置失败: {}", p.display()))?;
+        let value: serde_json::Value =
+            serde_json::from_str(&s).with_context(|| format!("解析设置失败: {}", p.display()))?;
+        let obj = value
+            .as_object()
+            .with_context(|| format!("设置文件必须是 JSON 对象: {}", p.display()))?;
+        reject_unknown_fields(obj)?;
+
+        let mut repaired = false;
+        let settings = Settings {
+            config_root: load_field(obj, "config_root", String::new(), &mut repaired)?,
+            width: load_field(obj, "width", 1440, &mut repaired)?,
+            height: load_field(obj, "height", 1080, &mut repaired)?,
+            auto_mode: load_field(obj, "auto_mode", false, &mut repaired)?,
+            mode: load_field(obj, "mode", 0, &mut repaired)?,
+            show_log: load_field(obj, "show_log", false, &mut repaired)?,
+            dark_mode: load_field(obj, "dark_mode", true, &mut repaired)?,
+            launch_at_startup: load_field(obj, "launch_at_startup", false, &mut repaired)?,
+            startup_minimized_to_tray: load_field(
+                obj,
+                "startup_minimized_to_tray",
+                false,
+                &mut repaired,
+            )?,
+            close_to_tray: load_field(obj, "close_to_tray", false, &mut repaired)?,
+            notify_enabled: load_field(obj, "notify_enabled", true, &mut repaired)?,
+            notify_position: load_field(obj, "notify_position", 0, &mut repaired)?,
+            notify_duration_secs: load_field(obj, "notify_duration_secs", 3, &mut repaired)?,
+        };
         settings
             .validate()
             .with_context(|| format!("设置文件校验失败: {}", p.display()))?;
+
+        if repaired {
+            if let Err(e) = settings.save_to_path(p) {
+                log::warn!("自动修复设置文件失败: {e:#}");
+            }
+        }
+
         Ok(settings)
     }
 
@@ -173,11 +291,18 @@ impl Settings {
         }
 
         if !self.config_root.is_empty() && !Path::new(&self.config_root).is_absolute() {
-            bail!("config_root 必须为空或绝对路径，当前值: {}", self.config_root);
+            bail!(
+                "config_root 必须为空或绝对路径，当前值: {}",
+                self.config_root
+            );
         }
 
         if self.auto_mode && self.config_root.is_empty() {
             bail!("auto_mode 为 true 时 config_root 不能为空");
+        }
+
+        if self.startup_minimized_to_tray && !self.launch_at_startup {
+            bail!("startup_minimized_to_tray 为 true 时 launch_at_startup 必须为 true");
         }
 
         Ok(())
@@ -185,9 +310,12 @@ impl Settings {
 
     /// 保存设置。保存前先校验，失败时不写入。
     pub fn save(&self) -> Result<()> {
-        self.validate()?;
-
         let p = Self::path()?;
+        self.save_to_path(&p)
+    }
+
+    fn save_to_path(&self, p: &Path) -> Result<()> {
+        self.validate()?;
         if let Some(parent) = p.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("创建设置目录失败: {}", parent.display()))?;
@@ -196,6 +324,64 @@ impl Settings {
         std::fs::write(&p, s).with_context(|| format!("保存设置失败: {}", p.display()))?;
         Ok(())
     }
+}
+
+fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
+    const ALLOWED_FIELDS: &[&str] = &[
+        "config_root",
+        "width",
+        "height",
+        "auto_mode",
+        "mode",
+        "show_log",
+        "dark_mode",
+        "launch_at_startup",
+        "startup_minimized_to_tray",
+        "close_to_tray",
+        "notify_enabled",
+        "notify_position",
+        "notify_duration_secs",
+    ];
+
+    for key in obj.keys() {
+        if !ALLOWED_FIELDS.contains(&key.as_str()) {
+            bail!("设置文件包含未知字段: {key}");
+        }
+    }
+
+    Ok(())
+}
+
+fn load_field<T>(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: T,
+    repaired: &mut bool,
+) -> Result<T>
+where
+    T: DeserializeOwned,
+{
+    match obj.get(key) {
+        Some(serde_json::Value::Null) => bail!("{key} 不能为 null"),
+        Some(value) => {
+            let parsed: T = serde_json::from_value(value.clone())
+                .with_context(|| format!("{key} 类型不正确"))?;
+            Ok(parsed)
+        }
+        None => {
+            *repaired = true;
+            Ok(default)
+        }
+    }
+}
+
+#[cfg(test)]
+fn temp_settings_dir(tag: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!("valstretch-settings-{tag}-{stamp}"))
 }
 
 fn validate_resolution(name: &str, value: u32) -> Result<()> {

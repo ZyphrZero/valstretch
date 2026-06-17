@@ -97,6 +97,11 @@ export component AppWindow inherits Window {
     animate settings-opacity { duration: 200ms; easing: ease-out; }
     // ---- 运行日志显示开关（默认关闭，不显示日志窗口） ----
     in-out property <bool> show-log: false;
+    // ---- 启动 / 托盘设置 ----
+    in-out property <bool> launch-at-startup: false;
+    in-out property <bool> startup-minimized-to-tray: false;
+    in-out property <bool> close-to-tray: false;
+    in-out property <bool> panel-visible: true;
 
     // ---- 通知设置（与 Rust 交互；由 Rust 持久化） ----
     in-out property <bool> notify-enabled: true;
@@ -115,6 +120,9 @@ export component AppWindow inherits Window {
     changed auto-mode => { root.persist-settings(); }
     changed mode => { root.persist-settings(); }
     changed show-log => { root.persist-settings(); }
+    changed launch-at-startup => { root.persist-settings(); }
+    changed startup-minimized-to-tray => { root.persist-settings(); }
+    changed close-to-tray => { root.persist-settings(); }
     changed dark-mode => {
         Theme.dark-mode = root.dark-mode;
         root.persist-settings();
@@ -402,7 +410,9 @@ export component AppWindow inherits Window {
                 if !root.advanced-page && root.mode == 0: Rectangle {
                     height: 64px;
                     border-radius: Theme.radius-lg;
-                    background: root.auto-mode ? #2a1f27 : Theme.surface-raised;
+                    background: root.auto-mode
+                        ? (Theme.dark-mode ? #2a1f27 : Theme.accent-soft)
+                        : Theme.surface-raised;
                     border-width: 1px;
                     border-color: root.auto-mode ? Theme.accent : Theme.border-strong;
                     drop-shadow-blur: 0px;
@@ -729,6 +739,66 @@ export component AppWindow inherits Window {
                                         enabled: root.notify-enabled;
                                     }
                                     Text { text: "秒"; color: Theme.text-muted; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
+                                }
+                            }
+
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
+
+                            // 启动 / 托盘
+                            VerticalLayout {
+                                spacing: 8px;
+                                FieldLabel { text: "启动 / 托盘"; }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "开机自启动";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    ToggleSwitch {
+                                        checked <=> root.launch-at-startup;
+                                        toggled => {
+                                            if (!root.launch-at-startup) {
+                                                root.startup-minimized-to-tray = false;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "自启动后最小化到托盘";
+                                        color: root.launch-at-startup ? Theme.text-secondary : Theme.text-muted;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    ToggleSwitch {
+                                        checked <=> root.startup-minimized-to-tray;
+                                        enabled: root.launch-at-startup;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "关闭面板时最小化到托盘";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    ToggleSwitch {
+                                        checked <=> root.close-to-tray;
+                                    }
                                 }
                             }
 

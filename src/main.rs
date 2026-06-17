@@ -9,6 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+#[cfg(windows)]
+use tray_icon::{
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
 
 use vs::config::{self, ResolutionConfig};
 use vs::display;
@@ -19,6 +24,16 @@ use vs::settings::Settings;
 slint::include_modules!();
 
 const MAX_LOG_CHARS: usize = 8 * 1024;
+const AUTOSTART_VALUE_NAME: &str = "ValStretch";
+
+#[cfg(windows)]
+struct TrayState {
+    _icon: TrayIcon,
+    _timer: slint::Timer,
+}
+
+#[cfg(not(windows))]
+struct TrayState;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 当前 UI 不依赖 GPU 渲染能力；固定使用软件渲染可显著降低空载内存占用。
@@ -34,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         env_logger::Env::default().default_filter_or("info,icu_provider=off"),
     )
     .init();
+    let silent_start = std::env::args().skip(1).any(|arg| arg == "/silent");
 
     // 注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）并配置 CJK 回落链。
     // Slint 1.16 移除了旧版 register_font_from_memory，fontique 是运行时注册字体的唯一公开途径。
@@ -87,6 +103,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_auto_mode(saved.auto_mode);
     ui.set_mode(saved.mode);
     ui.set_show_log(saved.show_log);
+    ui.set_launch_at_startup(saved.launch_at_startup);
+    ui.set_startup_minimized_to_tray(saved.startup_minimized_to_tray);
+    ui.set_close_to_tray(saved.close_to_tray);
     ui.set_dark_mode(saved.dark_mode);
     toast.set_dark_mode(saved.dark_mode);
     ui.set_notify_enabled(saved.notify_enabled);
@@ -121,6 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 手动模式下，记录“应用前”的桌面分辨率，供「恢复原始配置」切回。
     let saved_res_slot: Rc<RefCell<Option<(u32, u32)>>> = Rc::new(RefCell::new(None));
     let startup_auto_mode = saved.auto_mode;
+    let tray_state: Rc<RefCell<Option<TrayState>>> = Rc::new(RefCell::new(None));
 
     push_log(
         &ui,
@@ -313,9 +333,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui_weak.unwrap().window().set_minimized(true);
         });
     }
-    ui.on_close_window(|| {
-        let _ = slint::quit_event_loop();
-    });
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_window(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                request_close(&ui);
+            }
+        });
+    }
 
     // ---- 面板高度缩放（展开/收起高级抽屉、打开弹窗时，带缓动动画）----
     // 声明式 height/min-height 约束在当前后端不能驱动 OS 窗口缩放，改由此处主动 set_size。
@@ -410,28 +435,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 log::error!("通知窗口 scale_factor 非法: {scale}");
                 return;
             }
-            let (sw, sh) = match display::get_current_resolution() {
-                Ok(res) => res,
-                Err(e) => {
-                    log::error!("读取当前分辨率失败，跳过通知: {e}");
-                    return;
-                }
-            };
-            let sw = sw as i32;
-            let sh = sh as i32;
             let w = (380.0 * scale) as i32;
             let h = (64.0 * scale) as i32;
             let m = (24.0 * scale) as i32;
-            // 位置：0=右下 1=右上 2=左下 3=左上 4=顶部居中 5=底部居中
-            let (x, y) = match pos {
-                1 => (sw - w - m, m),
-                2 => (m, sh - h - m),
-                3 => (m, m),
-                4 => ((sw - w) / 2, m),
-                5 => ((sw - w) / 2, sh - h - m),
-                _ => (sw - w - m, sh - h - m),
-            };
-            show_toast_win(x.max(0), y.max(0), w, h);
+            show_toast_win(toast.window(), pos, w, h, m);
 
             // 停留 dur_secs 秒后隐藏；若期间有更新的通知（代次变化）则跳过本次隐藏。
             let toast_weak2 = toast.as_weak();
@@ -457,12 +464,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ---- 持久化通知设置（开关 / 位置 / 停留时长变化时）----
+    // ---- 持久化应用设置 ----
     {
         let ui_weak = ui.as_weak();
         ui.on_persist_settings(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                save_settings(&ui);
+                persist_settings(&ui);
             }
         });
     }
@@ -519,7 +526,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ---- 关闭窗口时停止监控并还原 ----
     {
         let monitor_slot = monitor_slot.clone();
+        let ui_weak = ui.as_weak();
         ui.window().on_close_requested(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_close_to_tray() {
+                    hide_to_tray(&ui);
+                    return slint::CloseRequestResponse::KeepWindowShown;
+                }
+            }
             if let Some(mut mon) = monitor_slot.borrow_mut().take() {
                 mon.stop();
             }
@@ -550,12 +564,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    initialize_tray(&ui, tray_state.clone())?;
+    if saved.launch_at_startup {
+        set_launch_at_startup(true, saved.startup_minimized_to_tray)?;
+    }
+    let start_hidden_to_tray = silent_start && saved.startup_minimized_to_tray;
+    if start_hidden_to_tray {
+        hide_to_tray(&ui);
+    }
+
     // 启动时恢复自动模式：回调全部注册后再启动监控，否则只会恢复开关显示状态。
     if startup_auto_mode {
         set_auto_mode(&ui, &monitor_slot, true);
     }
 
-    ui.run()?;
+    if !start_hidden_to_tray {
+        ui.show()?;
+    }
+    slint::run_event_loop()?;
 
     // 兜底：事件循环结束后确保监控线程被停止（触发还原）。
     if let Some(mut mon) = monitor_slot.borrow_mut().take() {
@@ -662,6 +688,96 @@ fn set_auto_mode(ui: &AppWindow, monitor_slot: &Rc<RefCell<Option<Monitor>>>, ch
     }
 }
 
+fn request_close(ui: &AppWindow) {
+    if ui.get_close_to_tray() {
+        hide_to_tray(ui);
+        return;
+    }
+
+    let _ = slint::quit_event_loop();
+}
+
+fn hide_to_tray(ui: &AppWindow) {
+    ui.set_panel_visible(false);
+    let _ = ui.window().hide();
+}
+
+fn show_from_tray(ui: &AppWindow) {
+    ui.set_panel_visible(true);
+    let _ = ui.show();
+    ui.window().set_minimized(false);
+}
+
+#[cfg(windows)]
+fn initialize_tray(
+    ui: &AppWindow,
+    tray_state: Rc<RefCell<Option<TrayState>>>,
+) -> anyhow::Result<()> {
+    let icon = Icon::from_resource(1, None)?;
+    let tray_menu = Menu::new();
+    let show_item = MenuItem::with_id("show", "显示面板", true, None);
+    let exit_item = MenuItem::with_id("exit", "退出", true, None);
+
+    tray_menu.append(&show_item)?;
+    tray_menu.append(&PredefinedMenuItem::separator())?;
+    tray_menu.append(&exit_item)?;
+
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(tray_menu))
+        .with_menu_on_left_click(false)
+        .with_tooltip(format!("ValStretch v{}", env!("CARGO_PKG_VERSION")))
+        .with_icon(icon)
+        .build()?;
+
+    let ui_weak = ui.as_weak();
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(100),
+        move || {
+            while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+                if matches!(event, TrayIconEvent::DoubleClick { .. }) {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        if ui.get_panel_visible() && !ui.window().is_minimized() {
+                            hide_to_tray(&ui);
+                        } else {
+                            show_from_tray(&ui);
+                        }
+                    }
+                }
+            }
+
+            while let Ok(event) = MenuEvent::receiver().try_recv() {
+                match event.id.as_ref() {
+                    "show" => {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            show_from_tray(&ui);
+                        }
+                    }
+                    "exit" => {
+                        let _ = slint::quit_event_loop();
+                    }
+                    _ => {}
+                }
+            }
+        },
+    );
+
+    *tray_state.borrow_mut() = Some(TrayState {
+        _icon: tray,
+        _timer: timer,
+    });
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn initialize_tray(
+    _ui: &AppWindow,
+    _tray_state: Rc<RefCell<Option<TrayState>>>,
+) -> anyhow::Result<()> {
+    anyhow::bail!("托盘功能仅支持 Windows");
+}
+
 /// 把检测到的 ini 文件列表写入 UI。
 fn set_ini_files(ui: &AppWindow, files: &[PathBuf]) {
     let model: Vec<SharedString> = files
@@ -741,6 +857,28 @@ fn save_settings(ui: &AppWindow) {
     }
 }
 
+/// 保存设置并同步外部系统状态（当前仅 Windows HKCU Run 自启动项）。
+fn persist_settings(ui: &AppWindow) {
+    let s = match current_settings(ui) {
+        Ok(settings) => settings,
+        Err(e) => {
+            log::error!("配置校验失败，未保存: {e:#}");
+            return;
+        }
+    };
+
+    let launch_at_startup = s.launch_at_startup;
+    let startup_minimized_to_tray = s.startup_minimized_to_tray;
+    if let Err(e) = s.save() {
+        log::error!("{e:#}");
+        return;
+    }
+
+    if let Err(e) = set_launch_at_startup(launch_at_startup, startup_minimized_to_tray) {
+        log::error!("同步开机自启动失败: {e:#}");
+    }
+}
+
 /// 从 UI 读取应用设置并校验。失败时返回错误，不修正、不回退。
 fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
     let settings = Settings {
@@ -751,12 +889,99 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         mode: ui.get_mode(),
         show_log: ui.get_show_log(),
         dark_mode: ui.get_dark_mode(),
+        launch_at_startup: ui.get_launch_at_startup(),
+        startup_minimized_to_tray: ui.get_startup_minimized_to_tray(),
+        close_to_tray: ui.get_close_to_tray(),
         notify_enabled: ui.get_notify_enabled(),
         notify_position: ui.get_notify_position(),
         notify_duration_secs: ui.get_notify_duration_secs() as u32,
     };
     settings.validate()?;
     Ok(settings)
+}
+
+#[cfg(windows)]
+fn set_launch_at_startup(enable: bool, start_minimized: bool) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WRITE, REG_OPEN_CREATE_OPTIONS, REG_SZ,
+    };
+
+    const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+    let subkey = wide_null(RUN_SUBKEY);
+    let value_name = wide_null(AUTOSTART_VALUE_NAME);
+
+    unsafe {
+        if enable {
+            let exe_path = std::env::current_exe().context("获取当前可执行文件路径失败")?;
+            let exe_path = exe_path
+                .to_str()
+                .context("当前可执行文件路径不是合法 UTF-8")?;
+            let command = if start_minimized {
+                format!("\"{exe_path}\" /silent")
+            } else {
+                format!("\"{exe_path}\"")
+            };
+            let command = wide_null(&command);
+            let data = std::slice::from_raw_parts(command.as_ptr().cast::<u8>(), command.len() * 2);
+
+            let mut key = HKEY::default();
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                None,
+                PCWSTR::null(),
+                REG_OPEN_CREATE_OPTIONS(0),
+                KEY_WRITE,
+                None,
+                &mut key,
+                None,
+            )
+            .ok()
+            .context("打开或创建 HKCU Run 注册表项失败")?;
+            let set_result =
+                RegSetValueExW(key, PCWSTR(value_name.as_ptr()), None, REG_SZ, Some(data)).ok();
+            let close_result = RegCloseKey(key).ok();
+            set_result.context("写入开机自启动注册表值失败")?;
+            close_result.context("关闭开机自启动注册表项失败")?;
+        } else {
+            let mut key = HKEY::default();
+            let open_result = RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                None,
+                KEY_SET_VALUE,
+                &mut key,
+            );
+            if open_result == ERROR_FILE_NOT_FOUND {
+                return Ok(());
+            }
+            open_result.ok().context("打开 HKCU Run 注册表项失败")?;
+
+            let delete_result = RegDeleteValueW(key, PCWSTR(value_name.as_ptr()));
+            let close_result = RegCloseKey(key).ok();
+            if delete_result != ERROR_FILE_NOT_FOUND && delete_result != ERROR_SUCCESS {
+                delete_result.ok().context("删除开机自启动注册表值失败")?;
+            }
+            close_result.context("关闭开机自启动注册表项失败")?;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn set_launch_at_startup(_enable: bool, _start_minimized: bool) -> anyhow::Result<()> {
+    anyhow::bail!("开机自启动功能仅支持 Windows");
+}
+
+#[cfg(windows)]
+fn wide_null(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// 设置状态文案并触发对应类型的屏幕通知（先写 toast-type 再写 status-text，
@@ -778,42 +1003,73 @@ fn browse_folder() -> Option<String> {
 /// 置顶、不抢占前台焦点（NOACTIVATE，避免打断游戏）、不进任务栏（TOOLWINDOW）。
 /// 该后端下 Slint 的 show()/set_position() 对二级窗口不可靠，故改由此处用 Win32 控制。
 #[cfg(windows)]
-fn show_toast_win(x: i32, y: i32, w: i32, h: i32) {
-    use windows::core::PCWSTR;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+fn show_toast_win(window: &slint::Window, pos: i32, w: i32, h: i32, m: i32) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
-    let title: Vec<u16> = "VS-Toast"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW,
+    };
+
+    let hwnd = match window.window_handle().window_handle() {
+        Ok(handle) => match handle.as_raw() {
+            RawWindowHandle::Win32(w) => HWND(w.hwnd.get() as *mut core::ffi::c_void),
+            _ => return,
+        },
+        Err(_) => return,
+    };
+
     unsafe {
-        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
-            if !hwnd.0.is_null() {
-                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                let want = (WS_EX_NOACTIVATE.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | want);
-                // 仅当窗口当前不可见（首次显示）时才先 SW_HIDE：配合 TOOLWINDOW 样式
-                // 让任务栏条目移除。若上一个通知仍在显示（窗口已可见），SW_HIDE →
-                // SWP_SHOWWINDOW 会强制分层透明窗口重建合成表面，而此刻 Slint 的 opacity
-                // 动画已稳定无重绘 tick，重显后即卡在空白/无样式的一帧——这正是连续触发
-                // 通知时样式丢失的根因。已可见时直接重定位 + 置顶即可。
-                if !IsWindowVisible(hwnd).as_bool() {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                }
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    x,
-                    y,
-                    w,
-                    h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
+        if hwnd.0.is_null() {
+            return;
         }
+
+        let mut monitor_info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        if !GetMonitorInfoW(monitor, &mut monitor_info).as_bool() {
+            monitor_info.rcWork = RECT {
+                left: 0,
+                top: 0,
+                right: w + m * 2,
+                bottom: h + m * 2,
+            };
+        }
+        let area = monitor_info.rcWork;
+        let aw = area.right - area.left;
+        // 位置：0=右下 1=右上 2=左下 3=左上 4=顶部居中 5=底部居中
+        let (x, y) = match pos {
+            1 => (area.right - w - m, area.top + m),
+            2 => (area.left + m, area.bottom - h - m),
+            3 => (area.left + m, area.top + m),
+            4 => (area.left + (aw - w) / 2, area.top + m),
+            5 => (area.left + (aw - w) / 2, area.bottom - h - m),
+            _ => (area.right - w - m, area.bottom - h - m),
+        };
+
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let want = (WS_EX_NOACTIVATE.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | want);
+        // 仅当窗口当前不可见（首次显示）时才先 SW_HIDE：配合 TOOLWINDOW 样式
+        // 让任务栏条目移除。已可见时直接重定位 + 置顶，避免连续通知时重建合成表面。
+        if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
     }
 }
 
@@ -836,7 +1092,7 @@ fn hide_toast_win() {
 }
 
 #[cfg(not(windows))]
-fn show_toast_win(_x: i32, _y: i32, _w: i32, _h: i32) {}
+fn show_toast_win(_window: &slint::Window, _pos: i32, _w: i32, _h: i32, _m: i32) {}
 
 #[cfg(not(windows))]
 fn hide_toast_win() {}

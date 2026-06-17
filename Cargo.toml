@@ -57,10 +57,13 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",
 ] }
 rfd = "0.17"
+tray-icon = "0.19"
 
 [build-dependencies]
 slint-build = "1"
