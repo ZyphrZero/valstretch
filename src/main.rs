@@ -617,7 +617,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    slint::run_event_loop()?;
+    // 托盘常驻场景不能依赖“最后一个窗口关闭就退出”的默认模式；
+    // close-to-tray 把主窗口隐藏后，事件循环仍必须继续运行，才能接收托盘点击与菜单事件。
+    slint::run_event_loop_until_quit()?;
 
     // 兜底：事件循环结束后确保监控线程被停止（触发还原）。
     if let Some(mut mon) = monitor_slot.borrow_mut().take() {
@@ -740,12 +742,80 @@ fn hide_to_tray(ui: &AppWindow) {
 
 fn show_from_tray(ui: &AppWindow) {
     ui.set_panel_visible(true);
+    ui.window().set_minimized(false);
     let _ = ui.show();
     ui.window().set_minimized(false);
-    let size = ui.window().size();
-    ui.window().set_size(size);
-    ui.window().request_redraw();
+    restore_main_window(ui.window());
+    apply_window_corners(ui.window());
+    set_window_icon(ui.window());
+    force_full_repaint(ui.window());
+    let ui_weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(0), move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+
+        let window = ui.window();
+        force_full_repaint(window);
+        let base = window.size();
+        if base.width == 0 || base.height == 0 {
+            window.request_redraw();
+            return;
+        }
+
+        let bumped = slint::PhysicalSize::new(base.width, base.height.saturating_add(1));
+        window.set_size(bumped);
+        window.request_redraw();
+
+        let ui_weak_restore = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(16), move || {
+            let Some(ui) = ui_weak_restore.upgrade() else {
+                return;
+            };
+
+            let window = ui.window();
+            window.set_size(base);
+            force_full_repaint(window);
+            window.request_redraw();
+        });
+    });
 }
+
+fn force_full_repaint(window: &slint::Window) {
+    // The software renderer uses partial rendering. After the native window was hidden,
+    // Windows may discard the backing buffer while the buffer age still looks reusable.
+    // take_snapshot() forces Slint's software renderer through RepaintBufferType::NewBuffer
+    // and clears the partial-rendering cache before we request the visible redraw.
+    let _ = window.take_snapshot();
+    window.request_redraw();
+}
+
+#[cfg(windows)]
+fn restore_main_window(window: &slint::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+
+    let raw = match window.window_handle().window_handle() {
+        Ok(handle) => handle.as_raw(),
+        Err(_) => return,
+    };
+    let hwnd = match raw {
+        RawWindowHandle::Win32(w) => HWND(w.hwnd.get() as *mut core::ffi::c_void),
+        _ => return,
+    };
+
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+#[cfg(not(windows))]
+fn restore_main_window(_window: &slint::Window) {}
 
 #[cfg(windows)]
 fn initialize_tray(
@@ -1084,7 +1154,7 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-        HWND_TOPMOST, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE,
+        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW,
     };
 
