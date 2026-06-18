@@ -1,4 +1,4 @@
-//! 自动监控：后台线程轮询 VALORANT 进程。
+//! 自动监控：后台线程检测 VALORANT 进程，并在应用后等待该进程退出。
 //!
 //! - 检测到游戏启动（未运行 -> 运行）：根据游戏进程路径判断区服，备份并改写对应 ini 为拉伸配置，
 //!   保存当前桌面分辨率并切换到目标分辨率。
@@ -19,6 +19,8 @@ use crate::scaling::{self, ScalingReport};
 
 /// 屏幕分辨率：(宽, 高)。
 pub type Res = (u32, u32);
+
+const PROCESS_EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// 监控所需的配置快照（在开启自动模式时确定）。
 #[derive(Debug, Clone)]
@@ -97,28 +99,55 @@ where
 {
     let mut watcher = ProcessWatcher::new();
     let mut applied: Option<AppliedState> = None;
+    let mut game_running = false;
 
     cb(MonitorEvent::Log(format_monitor_started(
         monitor_language(&cfg),
         cfg.width,
         cfg.height,
-        cfg.poll_interval.as_secs().max(1),
+        cfg.poll_interval,
         process::VALORANT_PROCESS,
     )));
 
     while !stop.load(Ordering::SeqCst) {
-        let running_process = watcher.valorant_process();
+        if let Some(applied_state) = applied.as_ref() {
+            match applied_state
+                .exit_watch
+                .has_exited(PROCESS_EXIT_CHECK_INTERVAL)
+            {
+                Ok(true) => {
+                    if let Some(applied_state) = applied.take() {
+                        set_game_running(&cb, &mut game_running, false);
+                        restore_applied(&cfg, &cb, applied_state, RestoreContext::GameExited);
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    cb(MonitorEvent::Error(format_exit_watch_failed(
+                        monitor_language(&cfg),
+                        &e,
+                    )));
+                    if let Some(applied_state) = applied.take() {
+                        set_game_running(&cb, &mut game_running, false);
+                        restore_applied(&cfg, &cb, applied_state, RestoreContext::GameExited);
+                    }
+                }
+            }
+            continue;
+        }
 
-        if let Some(process) = running_process.as_ref().filter(|_| applied.is_none()) {
-            cb(MonitorEvent::GameRunning(true));
-            match select_config_root(&cfg, process).and_then(|selected| {
+        if let Some(process) = watcher.valorant_process() {
+            set_game_running(&cb, &mut game_running, true);
+            match select_config_root(&cfg, &process).and_then(|selected| {
+                let exit_watch = ProcessExitWatch::open(process.pid)?;
                 apply_all(&selected.root, cfg.width, cfg.height)
-                    .map(|(files, from, to)| (selected, files, from, to))
+                    .map(|(files, from, to)| (selected, files, from, to, exit_watch))
             }) {
-                Ok((selected, files, from, to)) => {
+                Ok((selected, files, from, to, exit_watch)) => {
                     applied = Some(AppliedState {
                         config_root: selected.root.clone(),
                         saved_res: from,
+                        exit_watch,
                     });
                     cb(MonitorEvent::Applied {
                         files,
@@ -145,17 +174,8 @@ where
                     &e,
                 ))),
             }
-        } else if running_process.is_none() {
-            if let Some(applied_state) = applied.take() {
-                cb(MonitorEvent::GameRunning(false));
-                match restore_all(&applied_state.config_root, Some(applied_state.saved_res)) {
-                    Ok(res) => cb(MonitorEvent::Restored { res }),
-                    Err(e) => cb(MonitorEvent::Error(format_restore_failed(
-                        monitor_language(&cfg),
-                        &e,
-                    ))),
-                }
-            }
+        } else {
+            set_game_running(&cb, &mut game_running, false);
         }
 
         sleep_responsive(cfg.poll_interval, &stop);
@@ -163,13 +183,8 @@ where
 
     // 退出循环时（用户关闭自动模式或关闭程序）若仍处于已应用状态，做一次清理还原。
     if let Some(applied_state) = applied {
-        match restore_all(&applied_state.config_root, Some(applied_state.saved_res)) {
-            Ok(res) => cb(MonitorEvent::Restored { res }),
-            Err(e) => cb(MonitorEvent::Error(format_cleanup_failed(
-                monitor_language(&cfg),
-                &e,
-            ))),
-        }
+        set_game_running(&cb, &mut game_running, false);
+        restore_applied(&cfg, &cb, applied_state, RestoreContext::Cleanup);
     }
 
     cb(MonitorEvent::Log(i18n::t(
@@ -178,10 +193,47 @@ where
     )));
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct AppliedState {
     config_root: PathBuf,
     saved_res: Res,
+    exit_watch: ProcessExitWatch,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RestoreContext {
+    GameExited,
+    Cleanup,
+}
+
+fn restore_applied<F>(
+    cfg: &MonitorConfig,
+    cb: &F,
+    applied_state: AppliedState,
+    context: RestoreContext,
+) where
+    F: Fn(MonitorEvent),
+{
+    match restore_all(&applied_state.config_root, Some(applied_state.saved_res)) {
+        Ok(res) => cb(MonitorEvent::Restored { res }),
+        Err(e) => {
+            let msg = match context {
+                RestoreContext::GameExited => format_restore_failed(monitor_language(cfg), &e),
+                RestoreContext::Cleanup => format_cleanup_failed(monitor_language(cfg), &e),
+            };
+            cb(MonitorEvent::Error(msg));
+        }
+    }
+}
+
+fn set_game_running<F>(cb: &F, current: &mut bool, running: bool)
+where
+    F: Fn(MonitorEvent),
+{
+    if *current != running {
+        *current = running;
+        cb(MonitorEvent::GameRunning(running));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -229,7 +281,7 @@ fn format_monitor_started(
     lang: Language,
     width: u32,
     height: u32,
-    interval: u64,
+    interval: Duration,
     process: &str,
 ) -> String {
     i18n::tr(
@@ -238,7 +290,7 @@ fn format_monitor_started(
         &[
             width.to_string(),
             height.to_string(),
-            interval.to_string(),
+            interval.as_millis().to_string(),
             process.to_string(),
         ],
     )
@@ -274,6 +326,10 @@ fn format_apply_failed(lang: Language, err: &anyhow::Error) -> String {
 
 fn format_restore_failed(lang: Language, err: &anyhow::Error) -> String {
     i18n::tr(lang, "monitor.restore_failed", &[err.to_string()])
+}
+
+fn format_exit_watch_failed(lang: Language, err: &anyhow::Error) -> String {
+    i18n::tr(lang, "monitor.exit_watch_failed", &[err.to_string()])
 }
 
 fn format_cleanup_failed(lang: Language, err: &anyhow::Error) -> String {
@@ -341,7 +397,7 @@ mod tests {
             config_root_intl: intl,
             width: 1440,
             height: 1080,
-            poll_interval: Duration::from_secs(2),
+            poll_interval: Duration::from_millis(250),
             language: Arc::new(AtomicI32::new(0)),
         }
     }
@@ -355,6 +411,7 @@ mod tests {
         let intl = base.join("intl");
         let cfg = monitor_cfg(stale_cn, intl);
         let process = ValorantProcess {
+            pid: 1,
             exe: live_root
                 .join("ShooterGame")
                 .join("Binaries")
@@ -379,6 +436,7 @@ mod tests {
         write_ini(&local_data.join("Saved").join("Config"));
         let cfg = monitor_cfg(base.join("cn"), local_data.clone());
         let process = ValorantProcess {
+            pid: 1,
             exe: riot_live
                 .join("ShooterGame")
                 .join("Binaries")
@@ -396,12 +454,74 @@ mod tests {
     }
 }
 
+#[cfg(windows)]
+#[derive(Debug)]
+struct ProcessExitWatch {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl ProcessExitWatch {
+    fn open(pid: u32) -> anyhow::Result<Self> {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }?;
+
+        Ok(Self { handle })
+    }
+
+    fn has_exited(&self, timeout: Duration) -> anyhow::Result<bool> {
+        use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+
+        let millis = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let result = unsafe { WaitForSingleObject(self.handle, millis) };
+
+        if result == WAIT_OBJECT_0 {
+            Ok(true)
+        } else if result == WAIT_TIMEOUT {
+            Ok(false)
+        } else if result == WAIT_FAILED {
+            Err(windows::core::Error::from_thread().into())
+        } else {
+            anyhow::bail!("unexpected WaitForSingleObject result: {:?}", result);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessExitWatch {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+
+        unsafe {
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+#[derive(Debug)]
+struct ProcessExitWatch;
+
+#[cfg(not(windows))]
+impl ProcessExitWatch {
+    fn open(pid: u32) -> anyhow::Result<Self> {
+        anyhow::bail!("process exit watch requires Windows process handles (pid {pid})")
+    }
+
+    fn has_exited(&self, _timeout: Duration) -> anyhow::Result<bool> {
+        unreachable!("non-Windows process exit watch cannot be opened")
+    }
+}
+
 /// 分段睡眠，便于及时响应停止信号。
 fn sleep_responsive(total: Duration, stop: &AtomicBool) {
     let step = Duration::from_millis(100);
     let mut waited = Duration::ZERO;
     while waited < total && !stop.load(Ordering::SeqCst) {
-        thread::sleep(step);
-        waited += step;
+        let sleep_for = step.min(total - waited);
+        thread::sleep(sleep_for);
+        waited += sleep_for;
     }
 }

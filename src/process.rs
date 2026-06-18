@@ -24,6 +24,7 @@ impl GameRegion {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValorantProcess {
+    pub pid: u32,
     pub exe: PathBuf,
     pub live_root: Option<PathBuf>,
     pub region: Option<GameRegion>,
@@ -61,7 +62,7 @@ impl ProcessWatcher {
         self.is_running(VALORANT_PROCESS)
     }
 
-    /// 返回正在运行的 VALORANT 进程路径，并根据固定安装后缀判断区服。
+    /// 返回正在运行的 VALORANT 进程 PID / 路径，并根据固定安装后缀判断区服。
     pub fn valorant_process(&mut self) -> Option<ValorantProcess> {
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -93,6 +94,7 @@ impl ProcessWatcher {
             let live_root = live_root_from_process_path(&exe);
             let region = live_root.as_deref().and_then(game_region_from_live_root);
             Some(ValorantProcess {
+                pid: pid.as_u32(),
                 exe,
                 live_root,
                 region,

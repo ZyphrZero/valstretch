@@ -480,9 +480,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let ui_weak = ui.as_weak();
+        let monitor_slot = monitor_slot.clone();
+        let tray_state = tray_state.clone();
         ui.on_close_window(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                request_close(&ui);
+                request_close(&ui, &monitor_slot, &tray_state);
             }
         });
     }
@@ -773,6 +775,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ---- 关闭窗口时停止监控并还原 ----
     {
         let monitor_slot = monitor_slot.clone();
+        let tray_state = tray_state.clone();
         let ui_weak = ui.as_weak();
         ui.window().on_close_requested(move || {
             if let Some(ui) = ui_weak.upgrade() {
@@ -781,10 +784,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return slint::CloseRequestResponse::KeepWindowShown;
                 }
             }
-            if let Some(mut mon) = monitor_slot.borrow_mut().take() {
-                mon.stop();
-            }
-            let _ = slint::quit_event_loop();
+            quit_application(&monitor_slot, &tray_state);
             slint::CloseRequestResponse::HideWindow
         });
     }
@@ -813,7 +813,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    initialize_tray(&ui, tray_state.clone())?;
+    initialize_tray(&ui, tray_state.clone(), monitor_slot.clone())?;
     if saved.launch_at_startup {
         set_launch_at_startup(true, saved.startup_minimized_to_tray)?;
     }
@@ -1004,7 +1004,7 @@ fn set_auto_mode(
             config_root_intl: PathBuf::from(&settings.config_root_intl),
             width: settings.width,
             height: settings.height,
-            poll_interval: Duration::from_secs(2),
+            poll_interval: Duration::from_millis(250),
             language: language_state.clone(),
         };
 
@@ -1058,12 +1058,27 @@ fn set_auto_mode(
     }
 }
 
-fn request_close(ui: &AppWindow) {
+fn request_close(
+    ui: &AppWindow,
+    monitor_slot: &Rc<RefCell<Option<Monitor>>>,
+    tray_state: &Rc<RefCell<Option<TrayState>>>,
+) {
     if ui.get_close_to_tray() {
         hide_to_tray(ui);
         return;
     }
 
+    quit_application(monitor_slot, tray_state);
+}
+
+fn quit_application(
+    monitor_slot: &Rc<RefCell<Option<Monitor>>>,
+    tray_state: &Rc<RefCell<Option<TrayState>>>,
+) {
+    if let Some(mut mon) = monitor_slot.borrow_mut().take() {
+        mon.stop();
+    }
+    let _ = tray_state.borrow_mut().take();
     let _ = slint::quit_event_loop();
 }
 
@@ -1289,6 +1304,7 @@ fn restore_main_window(_window: &slint::Window) {}
 fn initialize_tray(
     ui: &AppWindow,
     tray_state: Rc<RefCell<Option<TrayState>>>,
+    monitor_slot: Rc<RefCell<Option<Monitor>>>,
 ) -> anyhow::Result<()> {
     let icon = Icon::from_resource(1, None)?;
     let tray_menu = Menu::new();
@@ -1307,6 +1323,8 @@ fn initialize_tray(
         .build()?;
 
     let ui_weak = ui.as_weak();
+    let monitor_slot_for_events = monitor_slot.clone();
+    let tray_state_for_events = tray_state.clone();
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
@@ -1332,7 +1350,11 @@ fn initialize_tray(
                         }
                     }
                     "exit" => {
-                        let _ = slint::quit_event_loop();
+                        let monitor_slot = monitor_slot_for_events.clone();
+                        let tray_state = tray_state_for_events.clone();
+                        slint::Timer::single_shot(Duration::from_millis(0), move || {
+                            quit_application(&monitor_slot, &tray_state);
+                        });
                     }
                     _ => {}
                 }
@@ -1353,6 +1375,7 @@ fn initialize_tray(
 fn initialize_tray(
     _ui: &AppWindow,
     _tray_state: Rc<RefCell<Option<TrayState>>>,
+    _monitor_slot: Rc<RefCell<Option<Monitor>>>,
 ) -> anyhow::Result<()> {
     anyhow::bail!("托盘功能仅支持 Windows");
 }
