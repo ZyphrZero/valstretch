@@ -9,6 +9,7 @@
 
 pub mod config;
 pub mod display;
+pub mod i18n;
 pub mod monitor;
 pub mod process;
 pub mod scaling;

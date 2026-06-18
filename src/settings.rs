@@ -2,6 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +30,8 @@ pub struct Settings {
     pub show_log: bool,
     /// 是否使用暗色主题。
     pub dark_mode: bool,
+    /// 界面语言：0=中文 1=英文。
+    pub language: i32,
     /// 是否写入 Windows 开机自启动项。
     pub launch_at_startup: bool,
     /// 由自启动拉起时是否最小化到托盘。
@@ -42,6 +45,66 @@ pub struct Settings {
     /// 通知停留时长（秒）。
     pub notify_duration_secs: u32,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsValidationError {
+    ResolutionRange { name: &'static str, value: u32 },
+    Mode { value: i32 },
+    Language { value: i32 },
+    ConfigRegion { value: i32 },
+    ManualConfigRegion { value: i32 },
+    NotifyPosition { value: i32 },
+    NotifyDuration { value: u32 },
+    AbsolutePath { name: &'static str, value: String },
+    AutoModeRequiresRegionPath,
+    StartupMinimizedRequiresStartup,
+}
+
+impl SettingsValidationError {
+    pub fn i18n_key(&self) -> &'static str {
+        match self {
+            Self::ResolutionRange { .. } => "validation.resolution_range",
+            Self::Mode { .. } => "validation.mode",
+            Self::Language { .. } => "validation.language",
+            Self::ConfigRegion { .. } => "validation.config_region",
+            Self::ManualConfigRegion { .. } => "validation.manual_config_region",
+            Self::NotifyPosition { .. } => "validation.notify_position",
+            Self::NotifyDuration { .. } => "validation.notify_duration",
+            Self::AbsolutePath { .. } => "validation.absolute_path",
+            Self::AutoModeRequiresRegionPath => "validation.auto_mode_requires_region_path",
+            Self::StartupMinimizedRequiresStartup => {
+                "validation.startup_minimized_requires_startup"
+            }
+        }
+    }
+
+    pub fn i18n_args(&self) -> Vec<String> {
+        match self {
+            Self::ResolutionRange { name, value } => vec![name.to_string(), value.to_string()],
+            Self::Mode { value }
+            | Self::Language { value }
+            | Self::ConfigRegion { value }
+            | Self::ManualConfigRegion { value }
+            | Self::NotifyPosition { value } => vec![value.to_string()],
+            Self::NotifyDuration { value } => vec![value.to_string()],
+            Self::AbsolutePath { name, value } => vec![name.to_string(), value.clone()],
+            Self::AutoModeRequiresRegionPath | Self::StartupMinimizedRequiresStartup => Vec::new(),
+        }
+    }
+}
+
+impl fmt::Display for SettingsValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let args = self.i18n_args();
+        if args.is_empty() {
+            write!(f, "{}", self.i18n_key())
+        } else {
+            write!(f, "{}({})", self.i18n_key(), args.join(", "))
+        }
+    }
+}
+
+impl std::error::Error for SettingsValidationError {}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -58,6 +121,7 @@ impl Default for Settings {
             mode: 0,
             show_log: false,
             dark_mode: true,
+            language: 0,
             launch_at_startup: false,
             startup_minimized_to_tray: false,
             close_to_tray: false,
@@ -102,6 +166,7 @@ mod tests {
         assert_eq!(settings.launch_at_startup, false);
         assert_eq!(settings.startup_minimized_to_tray, false);
         assert_eq!(settings.close_to_tray, false);
+        assert_eq!(settings.language, 0);
 
         let repaired = std::fs::read_to_string(&path).unwrap();
         let saved: Settings = serde_json::from_str(&repaired).unwrap();
@@ -133,6 +198,7 @@ mod tests {
             "mode": 0,
             "show_log": false,
             "dark_mode": true,
+            "language": 0,
             "launch_at_startup": false,
             "startup_minimized_to_tray": false,
             "close_to_tray": false,
@@ -189,6 +255,12 @@ mod tests {
         .is_err());
         assert!(Settings {
             mode: 2,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            language: 2,
             ..Settings::default()
         }
         .validate()
@@ -295,6 +367,7 @@ impl Settings {
             mode: load_field(obj, "mode", 0, &mut repaired)?,
             show_log: load_field(obj, "show_log", false, &mut repaired)?,
             dark_mode: load_field(obj, "dark_mode", true, &mut repaired)?,
+            language: load_field(obj, "language", 0, &mut repaired)?,
             launch_at_startup: load_field(obj, "launch_at_startup", false, &mut repaired)?,
             startup_minimized_to_tray: load_field(
                 obj,
@@ -326,35 +399,42 @@ impl Settings {
         validate_resolution("height", self.height)?;
 
         if self.mode != 0 && self.mode != 1 {
-            bail!("mode 必须是 0（自动）或 1（手动），当前值: {}", self.mode);
+            return Err(SettingsValidationError::Mode { value: self.mode }.into());
+        }
+
+        if self.language != 0 && self.language != 1 {
+            return Err(SettingsValidationError::Language {
+                value: self.language,
+            }
+            .into());
         }
 
         if self.config_region != 0 && self.config_region != 1 {
-            bail!(
-                "config_region 必须是 0（国服）或 1（国际服），当前值: {}",
-                self.config_region
-            );
+            return Err(SettingsValidationError::ConfigRegion {
+                value: self.config_region,
+            }
+            .into());
         }
 
         if self.manual_config_region != 0 && self.manual_config_region != 1 {
-            bail!(
-                "manual_config_region 必须是 0（国服）或 1（国际服），当前值: {}",
-                self.manual_config_region
-            );
+            return Err(SettingsValidationError::ManualConfigRegion {
+                value: self.manual_config_region,
+            }
+            .into());
         }
 
         if !(0..=5).contains(&self.notify_position) {
-            bail!(
-                "notify_position 必须在 0..=5 范围内，当前值: {}",
-                self.notify_position
-            );
+            return Err(SettingsValidationError::NotifyPosition {
+                value: self.notify_position,
+            }
+            .into());
         }
 
         if !(1..=20).contains(&self.notify_duration_secs) {
-            bail!(
-                "notify_duration_secs 必须在 1..=20 范围内，当前值: {}",
-                self.notify_duration_secs
-            );
+            return Err(SettingsValidationError::NotifyDuration {
+                value: self.notify_duration_secs,
+            }
+            .into());
         }
 
         validate_optional_absolute_path("config_root", &self.config_root)?;
@@ -366,11 +446,11 @@ impl Settings {
             && self.config_root_cn.is_empty()
             && self.config_root_intl.is_empty()
         {
-            bail!("auto_mode 为 true 时至少需要一个区服路径不为空");
+            return Err(SettingsValidationError::AutoModeRequiresRegionPath.into());
         }
 
         if self.startup_minimized_to_tray && !self.launch_at_startup {
-            bail!("startup_minimized_to_tray 为 true 时 launch_at_startup 必须为 true");
+            return Err(SettingsValidationError::StartupMinimizedRequiresStartup.into());
         }
 
         Ok(())
@@ -407,6 +487,7 @@ fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Re
         "mode",
         "show_log",
         "dark_mode",
+        "language",
         "launch_at_startup",
         "startup_minimized_to_tray",
         "close_to_tray",
@@ -456,16 +537,20 @@ fn temp_settings_dir(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("valstretch-settings-{tag}-{stamp}"))
 }
 
-fn validate_optional_absolute_path(name: &str, value: &str) -> Result<()> {
+fn validate_optional_absolute_path(name: &'static str, value: &str) -> Result<()> {
     if !value.is_empty() && !Path::new(value).is_absolute() {
-        bail!("{name} 必须为空或绝对路径，当前值: {value}");
+        return Err(SettingsValidationError::AbsolutePath {
+            name,
+            value: value.to_string(),
+        }
+        .into());
     }
     Ok(())
 }
 
-fn validate_resolution(name: &str, value: u32) -> Result<()> {
+fn validate_resolution(name: &'static str, value: u32) -> Result<()> {
     if !(1..=16000).contains(&value) {
-        bail!("{name} 必须在 1..=16000 范围内，当前值: {value}");
+        return Err(SettingsValidationError::ResolutionRange { name, value }.into());
     }
     Ok(())
 }

@@ -39,6 +39,7 @@ slint = { version = "1", optional = true, default-features = false, features = [
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.9"
 dirs = "6"
 anyhow = "1"
 log = "0.4"
@@ -72,6 +73,7 @@ tray-icon = "0.19"
 [build-dependencies]
 slint-build = "1"
 embed-resource = "2"
+toml = "0.9"
 
 [profile.release]
 lto = true

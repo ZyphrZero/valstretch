@@ -34,13 +34,22 @@ export component AppWindow inherits Window {
     in-out property <int> target-width: 1440;
     in-out property <int> target-height: 1080;
     in-out property <bool> auto-mode: false;
+    in-out property <int> language: 0;
 
-    in property <string> status-text: "空闲";
+    pure callback translate(int, string, [string]) -> string;
+    function t(key: string) -> string {
+        return root.translate(root.language, key, []);
+    }
+    function ta(key: string, args: [string]) -> string {
+        return root.translate(root.language, key, args);
+    }
+
+    in property <string> status-text: root.t("status.idle");
     // 状态文案与通知类型：由 Rust 设置。屏幕通知改由 Rust 在 set_status 中显式触发，
     // 不再经 changed status-text 联动（后者经 ChangeTracker 异步执行，无法按需抑制）。
     in-out property <ToastKind> toast-type: info;
-    in property <string> current-res: "未知";
-    in property <string> original-res: "未知";
+    in property <string> current-res: root.t("status.unknown");
+    in property <string> original-res: root.t("status.unknown");
     in-out property <string> log-text;
     in property <[string]> ini-files;
     in property <bool> config-ready-cn: false;
@@ -57,6 +66,7 @@ export component AppWindow inherits Window {
     callback apply-config();
     callback restore-config();
     callback auto-mode-toggled(bool);
+    callback language-changed();
 
     // ---- 无边框窗口控制回调 ----
     callback move-window(length, length);
@@ -140,14 +150,26 @@ export component AppWindow inherits Window {
     // 停留时长（秒）
     in-out property <int> notify-duration-secs: 3;
     // 通知位置下拉选项
-    property <[string]> notify-pos-options: ["右下角", "右上角", "左下角", "左上角", "顶部居中", "底部居中"];
+    property <[string]> language-options: [root.t("settings.languages.zh_cn"), root.t("settings.languages.en")];
+    property <[string]> mode-options: [root.t("mode.auto"), root.t("mode.manual")];
+    property <[string]> notify-pos-options: [
+        root.t("notify.position.bottom_right"),
+        root.t("notify.position.top_right"),
+        root.t("notify.position.bottom_left"),
+        root.t("notify.position.top_left"),
+        root.t("notify.position.top_center"),
+        root.t("notify.position.bottom_center"),
+    ];
     // VALORANT 发行区服路径槽：0=国服 1=国际服
-    property <[string]> config-region-options: ["国服", "国际服"];
+    property <[string]> config-region-options: [root.t("region.cn"), root.t("region.intl")];
+    property <string> detected-label: root.t("region.detected");
+    property <string> not-detected-label: root.t("region.not_detected");
     property <bool> current-config-ready: root.manual-config-region == 0 ? root.config-ready-cn : root.config-ready-intl;
     property <int> current-config-count: root.manual-config-region == 0 ? root.config-count-cn : root.config-count-intl;
     property <string> config-root-placeholder: root.config-region == 0
-        ? "例如: F:\\Tencent Games\\VALORANT\\live"
-        : "例如: C:\\Users\\用户名\\AppData\\Local\\VALORANT";
+        ? root.t("advanced.path_placeholder_cn")
+        : root.t("advanced.path_placeholder_intl");
+    property <string> missing-config-hint: root.t("advanced.missing_config_hint");
     // 应用设置变化时请求 Rust 持久化
     callback persist-settings();
 
@@ -171,6 +193,10 @@ export component AppWindow inherits Window {
     changed target-height => { root.persist-settings(); }
     changed auto-mode => { root.persist-settings(); }
     changed mode => { root.persist-settings(); }
+    changed language => {
+        root.language-changed();
+        root.persist-settings();
+    }
     changed manual-config-region => { root.persist-settings(); }
     changed show-log => { root.persist-settings(); }
     changed launch-at-startup => { root.persist-settings(); }
@@ -187,11 +213,11 @@ export component AppWindow inherits Window {
     // ---- 关于页面内容 ----
     // 只面向用户介绍特性，不暴露技术栈与实现细节。
     property <[string]> about-features: [
-        "一键应用 / 恢复真实拉伸分辨率",
-        "自动模式：游戏启动自动应用、退出自动还原",
-        "自动切换桌面分辨率，消除黑边",
-        "16:9 → 4:3 鼠标灵敏度换算",
-        "轻量原生，内存占用低、启动快",
+        root.t("about.feature_apply_restore"),
+        root.t("about.feature_auto_mode"),
+        root.t("about.feature_resolution"),
+        root.t("about.feature_sensitivity"),
+        root.t("about.feature_native"),
     ];
 
     // 状态文案仅用于面板显示；屏幕通知由 Rust 在 set_status 中按需显式触发
@@ -261,7 +287,7 @@ export component AppWindow inherits Window {
                     }
                     // 标题（二级页显示该页页名）
                     Text {
-                        text: root.advanced-page ? "高级设置" : "ValStretch";
+                        text: root.advanced-page ? root.t("title.advanced_settings") : "ValStretch";
                         color: Theme.text-primary;
                         font-size: Theme.fs-body;
                         font-weight: 600;
@@ -346,7 +372,7 @@ export component AppWindow inherits Window {
 
                 // —— 自动 / 手动 视图切换（仅主页显示；手动操作藏在「手动」后） ——
                 if !root.advanced-page: SegmentedTabs {
-                    options: ["自动", "手动"];
+                    options: root.mode-options;
                     current: root.mode;
                     changed(i) => { root.mode = i; }
                 }
@@ -355,6 +381,9 @@ export component AppWindow inherits Window {
                 if !root.advanced-page: RegionStatusSwitch {
                     current: root.manual-config-region;
                     selectable: root.mode == 1;
+                    options: root.config-region-options;
+                    detected-label: root.detected-label;
+                    not-detected-label: root.not-detected-label;
                     cn-ready: root.config-ready-cn;
                     intl-ready: root.config-ready-intl;
                     cn-count: root.config-count-cn;
@@ -365,7 +394,7 @@ export component AppWindow inherits Window {
                 // —— 目标分辨率（标签 + 预设，仅主页显示） ——
                 if !root.advanced-page: VerticalLayout {
                     spacing: 8px;
-                    FieldLabel { text: "目标分辨率"; }
+                    FieldLabel { text: root.t("home.target_resolution"); }
                     HorizontalLayout {
                         spacing: 6px;
                         for p in root.presets: PresetChip {
@@ -380,7 +409,7 @@ export component AppWindow inherits Window {
                 // —— 显示分辨率（标签 + 状态卡：当前 → 目标，仅主页显示） ——
                 if !root.advanced-page: VerticalLayout {
                     spacing: 8px;
-                    FieldLabel { text: "显示分辨率"; }
+                    FieldLabel { text: root.t("home.display_resolution"); }
                     Rectangle {
                         height: 46px;
                         border-radius: Theme.radius-lg;
@@ -420,7 +449,7 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 horizontal-stretch: 0;
                                 Text {
-                                    text: "当前 \{root.current-res}";
+                                    text: root.t("home.current_prefix") + root.current-res;
                                     color: Theme.text-secondary;
                                     font-size: Theme.fs-small;
                                     font-weight: 500;
@@ -502,7 +531,7 @@ export component AppWindow inherits Window {
                             alignment: center;
                             spacing: 1px;
                             Text {
-                                text: "自动拉伸";
+                                text: root.t("home.auto_stretch");
                                 color: Theme.text-primary;
                                 font-size: Theme.fs-h2;
                                 font-weight: 700;
@@ -510,8 +539,10 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: root.auto-mode
-                                    ? (root.game-running ? "游戏中 · 已应用拉伸" : "待命中 · 等待游戏启动")
-                                    : "开启后启动游戏自动拉伸";
+                                    ? (root.game-running
+                                        ? root.t("home.in_game_applied")
+                                        : root.t("home.standby_waiting_game"))
+                                    : root.t("home.auto_stretch_hint");
                                 color: root.auto-mode
                                     ? (root.game-running ? Theme.success : Theme.text-secondary)
                                     : Theme.text-muted;
@@ -546,7 +577,7 @@ export component AppWindow inherits Window {
                         height: 40px;
                         spacing: 10px;
                         ActionButton {
-                            text: "手动应用";
+                            text: root.t("home.apply_manually");
                             icon: "\u{E73E}";
                             kind: "primary";
                             btn-height: 40px;
@@ -556,7 +587,7 @@ export component AppWindow inherits Window {
                                 if (root.current-config-ready) {
                                     root.apply-config();
                                 } else {
-                                    root.hint-text = "当前区服未检测到配置文件。请在「高级设置」中填写路径或使用「自动检测」，或切换到已配置区服。";
+                                    root.hint-text = root.missing-config-hint;
                                     root.need-dir-hint = true;
                                 }
                             }
@@ -575,7 +606,7 @@ export component AppWindow inherits Window {
                                 if (root.current-config-ready) {
                                     root.restore-config();
                                 } else {
-                                    root.hint-text = "当前区服未检测到配置文件。请在「高级设置」中填写路径或使用「自动检测」，或切换到已配置区服。";
+                                    root.hint-text = root.missing-config-hint;
                                     root.need-dir-hint = true;
                                 }
                             }
@@ -628,7 +659,7 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 spacing: 9px;
                                 FieldLabel {
-                                    text: "VALORANT 安装/配置目录";
+                                    text: root.t("advanced.config_path_label");
                                     vertical-alignment: center;
                                 }
                                 RegionSwitch {
@@ -644,13 +675,15 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     ActionButton {
-                                        text: "浏览…";
+                                        text: root.t("advanced.browse");
                                         icon: "\u{ED25}";
                                         horizontal-stretch: 1;
                                         clicked => { root.browse-folder(); }
                                     }
                                     ActionButton {
-                                        text: root.auto-configuring ? "检测中" : "自动检测";
+                                        text: root.auto-configuring
+                                            ? root.t("advanced.detecting")
+                                            : root.t("advanced.auto_detect");
                                         icon: "\u{E721}";
                                         kind: "primary";
                                         horizontal-stretch: 1;
@@ -659,7 +692,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 Text {
-                                    text: "已检测到 \{root.ini-files.length} 个 GameUserSettings.ini";
+                                    text: root.ta("advanced.detected_ini_count", ["\{root.ini-files.length}"]);
                                     color: Theme.text-secondary;
                                     font-size: Theme.fs-tiny;
                                     font-family: Theme.font-family;
@@ -672,7 +705,7 @@ export component AppWindow inherits Window {
                                     border-width: 1px;
                                     border-color: Theme.border-strong;
                                     Text {
-                                        text: "填写安装/配置目录后自动检测";
+                                        text: root.t("advanced.detect_after_path");
                                         color: Theme.text-muted;
                                         font-size: Theme.fs-tiny;
                                         font-family: Theme.font-family;
@@ -727,7 +760,7 @@ export component AppWindow inherits Window {
                             // ② 自定义目标分辨率
                             VerticalLayout {
                                 spacing: 8px;
-                                FieldLabel { text: "自定义目标分辨率"; }
+                                FieldLabel { text: root.t("advanced.custom_resolution"); }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: start;
@@ -754,12 +787,12 @@ export component AppWindow inherits Window {
                             // ③ 鼠标灵敏度换算
                             VerticalLayout {
                                 spacing: 8px;
-                                FieldLabel { text: "鼠标灵敏度换算 (16:9 → 4:3)"; }
+                                FieldLabel { text: root.t("advanced.sensitivity"); }
                                 HorizontalLayout {
                                     spacing: 6px;
                                     alignment: start;
                                     ThemedTextInput {
-                                        placeholder-text: "如 0.4";
+                                        placeholder-text: root.t("advanced.sensitivity_placeholder");
                                         input-type: InputType.decimal;
                                         text <=> root.sens-input;
                                         width: 110px;
@@ -795,7 +828,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     FieldLabel {
-                                        text: "屏幕通知";
+                                        text: root.t("advanced.notifications");
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
                                     }
@@ -806,14 +839,14 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: start;
-                                    Text { height: 30px; text: "位置"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
+                                    Text { height: 30px; text: root.t("advanced.position"); color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
                                     ThemedSelect {
                                         width: 124px;
                                         options: root.notify-pos-options;
                                         current <=> root.notify-position;
                                         enabled: root.notify-enabled;
                                     }
-                                    Text { height: 30px; text: "停留"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
+                                    Text { height: 30px; text: root.t("advanced.duration"); color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
                                     CompactSpinBox {
                                         width: 64px;
                                         minimum: 1;
@@ -821,7 +854,7 @@ export component AppWindow inherits Window {
                                         value <=> root.notify-duration-secs;
                                         enabled: root.notify-enabled;
                                     }
-                                    Text { height: 30px; text: "秒"; color: Theme.text-muted; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
+                                    Text { height: 30px; text: root.t("advanced.seconds"); color: Theme.text-muted; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
                                 }
                             }
 
@@ -831,12 +864,12 @@ export component AppWindow inherits Window {
                             // 启动 / 托盘
                             VerticalLayout {
                                 spacing: 8px;
-                                FieldLabel { text: "启动 / 托盘"; }
+                                FieldLabel { text: root.t("advanced.startup_tray"); }
 
                                 HorizontalLayout {
                                     spacing: 8px;
                                     Text {
-                                        text: "开机自启动";
+                                        text: root.t("advanced.launch_at_startup");
                                         color: Theme.text-secondary;
                                         font-size: Theme.fs-small;
                                         font-family: Theme.font-family;
@@ -856,7 +889,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     Text {
-                                        text: "自启动后最小化到托盘";
+                                        text: root.t("advanced.startup_minimized_to_tray");
                                         color: root.launch-at-startup ? Theme.text-secondary : Theme.text-muted;
                                         font-size: Theme.fs-small;
                                         font-family: Theme.font-family;
@@ -872,7 +905,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     Text {
-                                        text: "关闭面板时最小化到托盘";
+                                        text: root.t("advanced.close_to_tray");
                                         color: Theme.text-secondary;
                                         font-size: Theme.fs-small;
                                         font-family: Theme.font-family;
@@ -888,13 +921,34 @@ export component AppWindow inherits Window {
                             // 分隔线
                             Rectangle { height: 1px; background: Theme.border; }
 
+                            // 语言
+                            VerticalLayout {
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    FieldLabel {
+                                        text: root.t("advanced.language");
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    ThemedSelect {
+                                        width: 138px;
+                                        options: root.language-options;
+                                        current <=> root.language;
+                                    }
+                                }
+                            }
+
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
+
                             // ④ 运行日志（默认关闭，不显示日志窗口）
                             VerticalLayout {
                                 spacing: 8px;
                                 HorizontalLayout {
                                     spacing: 8px;
                                     FieldLabel {
-                                        text: "运行日志";
+                                        text: root.t("advanced.run_log");
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
                                     }
@@ -967,7 +1021,7 @@ export component AppWindow inherits Window {
                     vertical-alignment: center;
                 }
                 Text {
-                    text: "配置文件预览";
+                    text: root.t("preview.title");
                     color: Theme.text-primary;
                     font-size: Theme.fs-h2;
                     font-weight: 600;
@@ -1016,13 +1070,13 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 ActionButton {
-                    text: "记事本打开";
+                    text: root.t("preview.open_notepad");
                     icon: "\u{E70F}";
                     horizontal-stretch: 1;
                     clicked => { root.open-file-external(root.preview-title); }
                 }
                 ActionButton {
-                    text: "关闭";
+                    text: root.t("preview.close");
                     kind: "primary";
                     horizontal-stretch: 1;
                     clicked => { root.preview-visible = false; }
@@ -1080,7 +1134,7 @@ export component AppWindow inherits Window {
                             font-family: Theme.font-family;
                         }
                         Text {
-                            text: "版本 v" + root.app-version;
+                            text: root.t("about.version_prefix") + root.app-version;
                             color: Theme.text-secondary;
                             font-size: Theme.fs-tiny;
                             font-family: Theme.font-family;
@@ -1110,7 +1164,7 @@ export component AppWindow inherits Window {
                     alignment: start;
 
                     Text {
-                        text: "为 VALORANT 设置真实拉伸分辨率的小工具。自动改写游戏配置，并在游戏启动 / 退出时自动切换桌面分辨率与配置，带来更专注的游戏视野。";
+                        text: root.t("about.description");
                         color: Theme.text-secondary;
                         font-size: Theme.fs-small;
                         font-family: Theme.font-family;
@@ -1119,7 +1173,7 @@ export component AppWindow inherits Window {
 
                     VerticalLayout {
                         spacing: 4px;
-                        FieldLabel { text: "主要功能"; }
+                        FieldLabel { text: root.t("about.features_title"); }
                         for feat in root.about-features: HorizontalLayout {
                             height: 22px;
                             spacing: 8px;
@@ -1181,14 +1235,14 @@ export component AppWindow inherits Window {
                             alignment: center;
                             spacing: 2px;
                             Text {
-                                text: "长秋";
+                                text: root.t("about.author_name");
                                 color: Theme.text-primary;
                                 font-size: Theme.fs-small;
                                 font-weight: 600;
                                 font-family: Theme.font-family;
                             }
                             Text {
-                                text: "作者";
+                                text: root.t("about.author_label");
                                 color: Theme.text-muted;
                                 font-size: Theme.fs-tiny;
                                 font-family: Theme.font-family;
@@ -1237,7 +1291,7 @@ export component AppWindow inherits Window {
                                 spacing: 1px;
 
                                 Text {
-                                    text: "GitHub 主页";
+                                    text: root.t("about.github_profile");
                                     color: gh-ta.has-hover ? Theme.accent : Theme.text-primary;
                                     font-size: Theme.fs-tiny;
                                     font-weight: 700;
@@ -1301,7 +1355,7 @@ export component AppWindow inherits Window {
                     vertical-alignment: center;
                 }
                 Text {
-                    text: "尚未设置游戏目录";
+                    text: root.t("hint.game_dir_not_set");
                     color: Theme.text-primary;
                     font-size: Theme.fs-h2;
                     font-weight: 700;
@@ -1324,12 +1378,12 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 ActionButton {
-                    text: "知道了";
+                    text: root.t("hint.got_it");
                     horizontal-stretch: 1;
                     clicked => { root.need-dir-hint = false; }
                 }
                 ActionButton {
-                    text: "去高级设置";
+                    text: root.t("hint.advanced_settings");
                     icon: "\u{E713}";
                     kind: "primary";
                     horizontal-stretch: 1;

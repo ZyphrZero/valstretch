@@ -6,13 +6,14 @@
 //! - 监控停止时若仍处于“已应用”状态，会自动做一次还原，避免残留。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::config::{self, ResolutionConfig};
 use crate::display;
+use crate::i18n::{self, Language};
 use crate::process::{self, GameRegion, ProcessWatcher, ValorantProcess};
 use crate::scaling::{self, ScalingReport};
 
@@ -29,6 +30,8 @@ pub struct MonitorConfig {
     pub width: u32,
     pub height: u32,
     pub poll_interval: Duration,
+    /// UI language state: 0=Chinese, 1=English.
+    pub language: Arc<AtomicI32>,
 }
 
 /// 监控过程中向 UI 发送的事件。
@@ -95,12 +98,12 @@ where
     let mut watcher = ProcessWatcher::new();
     let mut applied: Option<AppliedState> = None;
 
-    cb(MonitorEvent::Log(format!(
-        "自动监控已启动，目标分辨率 {}x{}，每 {} 秒检测一次进程 {}",
+    cb(MonitorEvent::Log(format_monitor_started(
+        monitor_language(&cfg),
         cfg.width,
         cfg.height,
         cfg.poll_interval.as_secs().max(1),
-        process::VALORANT_PROCESS
+        process::VALORANT_PROCESS,
     )));
 
     while !stop.load(Ordering::SeqCst) {
@@ -126,23 +129,31 @@ where
                     });
                     // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
                     match scaling::apply_fullscreen_scaling() {
-                        ScalingReport::Applied(n) => {
-                            cb(MonitorEvent::Log(ScalingReport::applied_message(n)))
-                        }
+                        ScalingReport::Applied(n) => cb(MonitorEvent::Log(format_scaling_applied(
+                            monitor_language(&cfg),
+                            n,
+                        ))),
                         ScalingReport::NoTargets => {}
-                        ScalingReport::Failed(e) => cb(MonitorEvent::Error(format!(
-                            "自动设置 GPU 全屏缩放未成功: {e}"
+                        ScalingReport::Failed(e) => cb(MonitorEvent::Error(format_scaling_failed(
+                            monitor_language(&cfg),
+                            &e,
                         ))),
                     }
                 }
-                Err(e) => cb(MonitorEvent::Error(format!("应用拉伸配置失败: {e}"))),
+                Err(e) => cb(MonitorEvent::Error(format_apply_failed(
+                    monitor_language(&cfg),
+                    &e,
+                ))),
             }
         } else if running_process.is_none() {
             if let Some(applied_state) = applied.take() {
                 cb(MonitorEvent::GameRunning(false));
                 match restore_all(&applied_state.config_root, Some(applied_state.saved_res)) {
                     Ok(res) => cb(MonitorEvent::Restored { res }),
-                    Err(e) => cb(MonitorEvent::Error(format!("恢复原始配置失败: {e}"))),
+                    Err(e) => cb(MonitorEvent::Error(format_restore_failed(
+                        monitor_language(&cfg),
+                        &e,
+                    ))),
                 }
             }
         }
@@ -154,11 +165,17 @@ where
     if let Some(applied_state) = applied {
         match restore_all(&applied_state.config_root, Some(applied_state.saved_res)) {
             Ok(res) => cb(MonitorEvent::Restored { res }),
-            Err(e) => cb(MonitorEvent::Error(format!("清理还原失败: {e}"))),
+            Err(e) => cb(MonitorEvent::Error(format_cleanup_failed(
+                monitor_language(&cfg),
+                &e,
+            ))),
         }
     }
 
-    cb(MonitorEvent::Log("自动监控已停止".to_string()));
+    cb(MonitorEvent::Log(i18n::t(
+        monitor_language(&cfg),
+        "monitor.stopped",
+    )));
 }
 
 #[derive(Debug, Clone)]
@@ -177,12 +194,10 @@ fn select_config_root(
     cfg: &MonitorConfig,
     process: &ValorantProcess,
 ) -> anyhow::Result<SelectedConfigRoot> {
-    let region = process.region.ok_or_else(|| {
-        anyhow::anyhow!(
-            "无法从 VALORANT 进程路径判断区服: {}",
-            process.exe.display()
-        )
-    })?;
+    let lang = monitor_language(cfg);
+    let region = process
+        .region
+        .ok_or_else(|| anyhow::anyhow!("{}", format_unknown_region(lang, process.exe.display())))?;
 
     let root = match region {
         GameRegion::Cn => process
@@ -195,9 +210,8 @@ fn select_config_root(
     root.map(|root| SelectedConfigRoot { region, root })
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "{}路径未配置或未找到 GameUserSettings.ini（游戏进程: {}）",
-                region.name(),
-                process.exe.display()
+                "{}",
+                format_missing_config_root(lang, region, process.exe.display())
             )
         })
 }
@@ -205,6 +219,72 @@ fn select_config_root(
 fn valid_config_root(root: &Path) -> Option<PathBuf> {
     (!root.as_os_str().is_empty() && !config::find_ini_files(root).is_empty())
         .then(|| root.to_path_buf())
+}
+
+fn monitor_language(cfg: &MonitorConfig) -> Language {
+    Language::from_index(cfg.language.load(Ordering::SeqCst))
+}
+
+fn format_monitor_started(
+    lang: Language,
+    width: u32,
+    height: u32,
+    interval: u64,
+    process: &str,
+) -> String {
+    i18n::tr(
+        lang,
+        "monitor.started",
+        &[
+            width.to_string(),
+            height.to_string(),
+            interval.to_string(),
+            process.to_string(),
+        ],
+    )
+}
+
+fn format_scaling_applied(lang: Language, targets: usize) -> String {
+    i18n::tr(lang, "monitor.scaling_applied", &[targets.to_string()])
+}
+
+fn format_scaling_failed(lang: Language, err: &anyhow::Error) -> String {
+    i18n::tr(lang, "monitor.scaling_failed", &[err.to_string()])
+}
+
+fn format_unknown_region(lang: Language, exe: impl std::fmt::Display) -> String {
+    i18n::tr(lang, "monitor.unknown_region", &[exe.to_string()])
+}
+
+fn format_missing_config_root(
+    lang: Language,
+    region: GameRegion,
+    exe: impl std::fmt::Display,
+) -> String {
+    i18n::tr(
+        lang,
+        "monitor.missing_config_root",
+        &[region_name(lang, region), exe.to_string()],
+    )
+}
+
+fn format_apply_failed(lang: Language, err: &anyhow::Error) -> String {
+    i18n::tr(lang, "monitor.apply_failed", &[err.to_string()])
+}
+
+fn format_restore_failed(lang: Language, err: &anyhow::Error) -> String {
+    i18n::tr(lang, "monitor.restore_failed", &[err.to_string()])
+}
+
+fn format_cleanup_failed(lang: Language, err: &anyhow::Error) -> String {
+    i18n::tr(lang, "monitor.cleanup_failed", &[err.to_string()])
+}
+
+fn region_name(lang: Language, region: GameRegion) -> String {
+    match region {
+        GameRegion::Cn => i18n::t(lang, "region.cn"),
+        GameRegion::Intl => i18n::t(lang, "region.intl"),
+    }
 }
 
 /// 备份并应用拉伸配置 + 切换分辨率。返回（处理的文件数，原分辨率，目标分辨率）。
@@ -262,6 +342,7 @@ mod tests {
             width: 1440,
             height: 1080,
             poll_interval: Duration::from_secs(2),
+            language: Arc::new(AtomicI32::new(0)),
         }
     }
 

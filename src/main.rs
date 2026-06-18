@@ -2,13 +2,16 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 use std::cell::RefCell;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{
+    ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
 #[cfg(windows)]
 use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
@@ -17,9 +20,10 @@ use tray_icon::{
 
 use vs::config::{self, ResolutionConfig};
 use vs::display;
+use vs::i18n::{self, Language};
 use vs::monitor::{Monitor, MonitorConfig, MonitorEvent};
 use vs::scaling::{self, ScalingReport};
-use vs::settings::Settings;
+use vs::settings::{Settings, SettingsValidationError};
 
 slint::include_modules!();
 
@@ -31,17 +35,50 @@ const TOAST_MARGIN: f32 = 24.0;
 const THEME_RIPPLE_DURATION: Duration = Duration::from_millis(420);
 const THEME_RIPPLE_FRAME: Duration = Duration::from_millis(33);
 const THEME_RIPPLE_INITIAL_RADIUS: f32 = 24.0;
+const PICK_FOLDER_HELPER_ARG: &str = "--valstretch-internal-pick-folder";
+
+fn ui_language(ui: &AppWindow) -> Language {
+    Language::from_index(ui.get_language())
+}
+
+fn t(ui: &AppWindow, key: &str) -> String {
+    i18n::t(ui_language(ui), key)
+}
+
+fn tr<I, S>(ui: &AppWindow, key: &str, args: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: ToString,
+{
+    let args = args
+        .into_iter()
+        .map(|arg| arg.to_string())
+        .collect::<Vec<_>>();
+    i18n::tr(ui_language(ui), key, &args)
+}
 
 #[cfg(windows)]
 struct TrayState {
     _icon: TrayIcon,
     _timer: slint::Timer,
+    show_item: MenuItem,
+    exit_item: MenuItem,
 }
 
 #[cfg(not(windows))]
 struct TrayState;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args_os();
+        let _exe = args.next();
+        if args.next().as_deref() == Some(OsStr::new(PICK_FOLDER_HELPER_ARG)) {
+            run_folder_picker_helper(args.next())?;
+            return Ok(());
+        }
+    }
+
     // 当前 UI 不依赖 GPU 渲染能力；固定使用软件渲染可显著降低空载内存占用。
     slint::BackendSelector::new()
         .backend_name("winit-software".into())
@@ -94,6 +131,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let ui = AppWindow::new()?;
+    ui.on_translate(|language, key, args| {
+        let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        i18n::tr(Language::from_index(language), key.as_str(), &args).into()
+    });
 
     // 独立的屏幕通知窗口（懒显示；首次显示后设为 NOACTIVATE，避免抢占游戏焦点）。
     let toast = ToastWindow::new()?;
@@ -134,6 +175,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_close_to_tray(saved.close_to_tray);
     ui.set_dark_mode(saved.dark_mode);
     toast.set_dark_mode(saved.dark_mode);
+    ui.set_language(saved.language);
     ui.set_notify_enabled(saved.notify_enabled);
     ui.set_notify_position(saved.notify_position);
     ui.set_notify_duration_secs(saved.notify_duration_secs as i32);
@@ -154,11 +196,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !files.is_empty() {
             push_log(
                 &ui,
-                &format!(
-                    "已自动检测到{} {} 个配置文件。",
-                    config_region_name(region),
-                    files.len()
-                ),
+                &format_auto_detected_existing(&ui, region, files.len()),
             );
         }
     }
@@ -170,18 +208,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let saved_res_slot: Rc<RefCell<Option<(u32, u32)>>> = Rc::new(RefCell::new(None));
     let startup_auto_mode = saved.auto_mode;
     let tray_state: Rc<RefCell<Option<TrayState>>> = Rc::new(RefCell::new(None));
+    let language_state = Arc::new(AtomicI32::new(saved.language));
 
-    push_log(
-        &ui,
-        "程序已启动。请填写 VALORANT 安装或配置目录，或使用“自动检测”。",
-    );
+    push_log(&ui, &t(&ui, "runtime.app_started"));
 
     // ---- 浏览文件夹 ----
     {
         let ui_weak = ui.as_weak();
         ui.on_browse_folder(move || {
             let ui = ui_weak.unwrap();
-            if let Some(path) = browse_folder() {
+            if let Some(path) = browse_folder(&ui) {
                 ui.set_config_root(path.into());
                 save_settings(&ui);
             }
@@ -198,12 +234,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             let region = ui.get_config_region();
-            let region_name = config_region_name(region);
+            let region_name = config_region_name(&ui, region);
             ui.set_auto_configuring(true);
-            push_log(
-                &ui,
-                &format!("正在自动检测{region_name} VALORANT 安装或配置目录..."),
-            );
+            push_log(&ui, &format_auto_configuring(&ui, &region_name));
 
             let ui_weak_thread = ui.as_weak();
             std::thread::spawn(move || {
@@ -219,7 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return;
                     };
 
-                    let region_name = config_region_name(region);
+                    let region_name = config_region_name(&ui, region);
                     if let Some(root) = discovered_root {
                         match region {
                             0 => ui.set_config_root_cn(root.clone().into()),
@@ -231,25 +264,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         let files = refresh_ini_files_for_region(&ui, region);
                         if files.is_empty() {
-                            push_log(
-                                &ui,
-                                &format!("自动检测{region_name}路径完成，但未找到 GameUserSettings.ini。"),
-                            );
+                            push_log(&ui, &format_auto_configure_no_files(&ui, &region_name));
                         } else {
                             push_log(
                                 &ui,
-                                &format!(
-                                    "自动检测{region_name}完成，检测到 {} 个配置文件。",
-                                    files.len()
-                                ),
+                                &format_auto_configure_done(&ui, &region_name, files.len()),
                             );
                         }
                     } else {
                         clear_region_ini_files(&ui, region);
-                        push_log(
-                            &ui,
-                            &format!("自动检测：未发现{region_name} VALORANT 安装或配置目录。"),
-                        );
+                        push_log(&ui, &format_auto_configure_not_found(&ui, &region_name));
                     }
 
                     ui.set_auto_configuring(false);
@@ -263,6 +287,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
+        let language_state = language_state.clone();
         ui.on_config_root_changed(move || {
             let ui = ui_weak.unwrap();
             if ui.get_syncing_config_root_from_region() {
@@ -270,7 +295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             refresh_ini_files_for_region(&ui, ui.get_config_region());
             if ui.get_auto_mode() {
-                refresh_auto_mode_after_config_root_changed(&ui, &monitor_slot);
+                refresh_auto_mode_after_config_root_changed(&ui, &monitor_slot, &language_state);
             } else {
                 save_settings(&ui);
             }
@@ -286,14 +311,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let root = region_root(&ui, region);
             let files = refresh_ini_files_for_region(&ui, region);
             if root.as_os_str().is_empty() {
-                push_log(&ui, "已切换区服，当前区服尚未填写安装或配置目录。");
+                push_log(&ui, &t(&ui, "runtime.region_switched_no_path"));
             } else if files.is_empty() {
-                push_log(&ui, "已切换区服，当前目录未找到 GameUserSettings.ini。");
+                push_log(&ui, &t(&ui, "runtime.region_switched_no_ini"));
             } else {
-                push_log(
-                    &ui,
-                    &format!("已切换区服，当前目录检测到 {} 个配置文件。", files.len()),
-                );
+                push_log(&ui, &format_region_switched_found(&ui, files.len()));
             }
             save_settings(&ui);
         });
@@ -308,8 +330,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let settings = match current_settings(&ui) {
                 Ok(settings) => settings,
                 Err(e) => {
-                    push_log(&ui, &format!("配置校验失败: {e:#}"));
-                    set_status(&ui, "配置校验失败", ToastKind::Error);
+                    push_log(&ui, &format_validation_failed(&ui, &e));
+                    set_status(
+                        &ui,
+                        &t(&ui, "runtime.validation_failed_title"),
+                        ToastKind::Error,
+                    );
                     return;
                 }
             };
@@ -321,28 +347,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let files = refresh_ini_files_for_region(&ui, region);
             if files.is_empty() {
                 if root.as_os_str().is_empty() {
-                    push_log(&ui, "当前区服尚未填写安装或配置目录，无法应用。");
+                    push_log(&ui, &t(&ui, "runtime.apply_no_path"));
                 } else {
-                    push_log(&ui, "当前区服未找到配置文件，无法应用。");
+                    push_log(&ui, &t(&ui, "runtime.apply_no_file"));
                 }
-                set_status(&ui, "未找到配置文件", ToastKind::Warning);
+                set_status(
+                    &ui,
+                    &t(&ui, "runtime.config_not_found_status"),
+                    ToastKind::Warning,
+                );
                 return;
             }
             let mut ok = 0usize;
             for f in &files {
                 match config::apply_with_backup(f, &res) {
                     Ok(()) => ok += 1,
-                    Err(e) => push_log(&ui, &format!("写入失败 {}: {e}", f.display())),
+                    Err(e) => push_log(&ui, &format_write_failed(&ui, f.display(), &e)),
                 }
             }
-            push_log(
-                &ui,
-                &format!(
-                    "已应用拉伸配置 ({w}x{h}) 到 {}/{} 个文件（原配置已备份为 .valbak）。",
-                    ok,
-                    files.len()
-                ),
-            );
+            push_log(&ui, &format_apply_config_done(&ui, w, h, ok, files.len()));
 
             // 切换桌面分辨率：首次应用前记录当前分辨率，供恢复时切回。
             if saved_res.borrow().is_none() {
@@ -353,26 +376,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             match display::set_resolution(w, h) {
                 Ok(()) => {
-                    push_log(&ui, &format!("已将桌面分辨率切换为 {w}x{h}。"));
+                    push_log(&ui, &format_resolution_switched(&ui, w, h));
                     ui.set_current_res(spaced_res(w, h));
-                    set_status(&ui, "已应用拉伸并切换分辨率", ToastKind::Success);
+                    set_status(
+                        &ui,
+                        &t(&ui, "runtime.apply_status_success"),
+                        ToastKind::Success,
+                    );
                 }
                 Err(e) => {
-                    push_log(&ui, &format!("切换桌面分辨率失败: {e}"));
-                    set_status(&ui, "已改 ini，但切换分辨率失败", ToastKind::Error);
+                    push_log(&ui, &format_resolution_switch_failed(&ui, &e));
+                    set_status(
+                        &ui,
+                        &t(&ui, "runtime.apply_status_resolution_failed"),
+                        ToastKind::Error,
+                    );
                 }
             }
 
             // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
             match scaling::apply_fullscreen_scaling() {
-                ScalingReport::Applied(n) => push_log(&ui, &ScalingReport::applied_message(n)),
-                ScalingReport::NoTargets => {
-                    push_log(&ui, "未找到可设置的显示目标，GPU 缩放未改动。")
-                }
-                ScalingReport::Failed(e) => push_log(
-                    &ui,
-                    &format!("自动设置 GPU 全屏缩放未成功（{e}）。若仍有黑边，请在显卡/显示器里把缩放设为「全屏」。"),
-                ),
+                ScalingReport::Applied(n) => push_log(&ui, &format_scaling_applied(&ui, n)),
+                ScalingReport::NoTargets => push_log(&ui, &t(&ui, "runtime.scaling_no_targets")),
+                ScalingReport::Failed(e) => push_log(&ui, &format_scaling_failed(&ui, &e)),
             }
 
             save_settings(&ui);
@@ -388,7 +414,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let region = ui.get_manual_config_region();
             let files = refresh_ini_files_for_region(&ui, region);
             if files.is_empty() {
-                push_log(&ui, "当前区服未找到配置文件，无法恢复。");
+                push_log(&ui, &t(&ui, "runtime.restore_no_file"));
                 return;
             }
             let mut ok = 0usize;
@@ -397,25 +423,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match config::restore_backup(f) {
                     Ok(true) => ok += 1,
                     Ok(false) => missing += 1,
-                    Err(e) => push_log(&ui, &format!("恢复失败 {}: {e}", f.display())),
+                    Err(e) => push_log(&ui, &format_restore_failed(&ui, f.display(), &e)),
                 }
             }
-            push_log(
-                &ui,
-                &format!("已从备份恢复 {ok} 个文件（{missing} 个无备份）。"),
-            );
+            push_log(&ui, &format_restore_done(&ui, ok, missing));
 
             // 切回应用前的桌面分辨率。
             if let Some((w, h)) = saved_res.borrow_mut().take() {
                 match display::set_resolution(w, h) {
                     Ok(()) => {
-                        push_log(&ui, &format!("已恢复桌面分辨率为 {w}x{h}。"));
+                        push_log(&ui, &format_resolution_restored(&ui, w, h));
                         ui.set_current_res(spaced_res(w, h));
                     }
-                    Err(e) => push_log(&ui, &format!("恢复桌面分辨率失败: {e}")),
+                    Err(e) => push_log(&ui, &format_resolution_restore_failed(&ui, &e)),
                 }
             }
-            set_status(&ui, "已恢复原始配置", ToastKind::Success);
+            set_status(
+                &ui,
+                &t(&ui, "runtime.restore_status_success"),
+                ToastKind::Success,
+            );
         });
     }
 
@@ -423,10 +450,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
+        let language_state = language_state.clone();
         ui.on_auto_mode_toggled(move |checked| {
             let ui = ui_weak.unwrap();
             // 手动切换：需要弹通知反馈给用户。
-            set_auto_mode(&ui, &monitor_slot, checked, true);
+            set_auto_mode(&ui, &monitor_slot, &language_state, checked, true);
         });
     }
 
@@ -616,6 +644,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    {
+        let ui_weak = ui.as_weak();
+        let tray_state = tray_state.clone();
+        let language_state = language_state.clone();
+        ui.on_language_changed(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                language_state.store(ui.get_language(), Ordering::SeqCst);
+                sync_runtime_text(&ui, &tray_state);
+            }
+        });
+    }
+
     let theme_anim_gen = Arc::new(AtomicU64::new(0));
     let theme_anim_timer: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
 
@@ -677,7 +717,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let p = path.to_string();
             let content = match std::fs::read_to_string(&p) {
                 Ok(c) => c,
-                Err(e) => format!("无法读取文件：{e}"),
+                Err(e) => tr(&ui, "runtime.file_read_failed", [e.to_string()]),
             };
             ui.set_preview_title(p.into());
             ui.set_preview_content(content.into());
@@ -789,11 +829,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if startup_auto_mode {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
+        let language_state = language_state.clone();
         slint::Timer::single_shot(Duration::from_millis(0), move || {
             if let Some(ui) = ui_weak.upgrade() {
                 // 静默恢复：自动模式是上次会话遗留的开启状态，无需再次弹通知打扰用户。
                 // 状态文案仍会更新（面板显示当前状态），仅不触发屏幕通知。
-                set_auto_mode(&ui, &monitor_slot, true, false);
+                set_auto_mode(&ui, &monitor_slot, &language_state, true, false);
             }
         });
     }
@@ -905,14 +946,15 @@ fn refresh_all_region_config_status(ui: &AppWindow) -> bool {
 fn refresh_auto_mode_after_config_root_changed(
     ui: &AppWindow,
     monitor_slot: &Rc<RefCell<Option<Monitor>>>,
+    language_state: &Arc<AtomicI32>,
 ) {
     if refresh_all_region_config_status(ui) {
-        set_auto_mode(ui, monitor_slot, false, false);
-        set_auto_mode(ui, monitor_slot, true, false);
-        push_log(ui, "路径已更新，自动模式配置已刷新。");
+        set_auto_mode(ui, monitor_slot, language_state, false, false);
+        set_auto_mode(ui, monitor_slot, language_state, true, false);
+        push_log(ui, &t(ui, "runtime.path_refreshed"));
     } else {
-        set_auto_mode(ui, monitor_slot, false, true);
-        push_log(ui, "所有区服路径均不可用，已关闭自动模式。");
+        set_auto_mode(ui, monitor_slot, language_state, false, true);
+        push_log(ui, &t(ui, "runtime.all_paths_unavailable"));
     }
 }
 
@@ -923,6 +965,7 @@ fn refresh_auto_mode_after_config_root_changed(
 fn set_auto_mode(
     ui: &AppWindow,
     monitor_slot: &Rc<RefCell<Option<Monitor>>>,
+    language_state: &Arc<AtomicI32>,
     checked: bool,
     notify: bool,
 ) {
@@ -935,8 +978,8 @@ fn set_auto_mode(
         if !refresh_all_region_config_status(ui) {
             block_auto_mode(
                 ui,
-                "请先在「高级设置」里填写至少一个区服的 VALORANT 安装或配置目录，或使用「自动检测」，然后再开启自动拉伸。",
-                "未检测到可用区服配置文件，已提示前往「高级设置」检查目录。",
+                &t(ui, "runtime.auto_mode_block_hint"),
+                &t(ui, "runtime.auto_mode_block_log"),
             );
             save_settings(ui);
             return;
@@ -945,8 +988,12 @@ fn set_auto_mode(
         let settings = match current_settings(ui) {
             Ok(settings) => settings,
             Err(e) => {
-                push_log(ui, &format!("配置校验失败: {e:#}"));
-                set_status(ui, "配置校验失败", ToastKind::Error);
+                push_log(ui, &format_validation_failed(ui, &e));
+                set_status(
+                    ui,
+                    &t(ui, "runtime.validation_failed_title"),
+                    ToastKind::Error,
+                );
                 save_settings(ui);
                 return;
             }
@@ -958,6 +1005,7 @@ fn set_auto_mode(
             width: settings.width,
             height: settings.height,
             poll_interval: Duration::from_secs(2),
+            language: language_state.clone(),
         };
 
         let ui_weak_cb = ui.as_weak();
@@ -971,11 +1019,19 @@ fn set_auto_mode(
             ui.set_auto_mode(true);
         }
         if notify {
-            set_status(ui, "自动模式已开启，等待游戏启动…", ToastKind::Info);
+            set_status(
+                ui,
+                &t(ui, "runtime.auto_mode_enabled_status"),
+                ToastKind::Info,
+            );
         } else {
-            set_status_silent(ui, "自动模式已开启，等待游戏启动…", ToastKind::Info);
+            set_status_silent(
+                ui,
+                &t(ui, "runtime.auto_mode_enabled_status"),
+                ToastKind::Info,
+            );
         }
-        push_log(ui, "自动模式已开启。");
+        push_log(ui, &t(ui, "runtime.auto_mode_enabled_log"));
         save_settings(ui);
     } else {
         if let Some(mut mon) = monitor_slot.borrow_mut().take() {
@@ -985,11 +1041,19 @@ fn set_auto_mode(
             ui.set_auto_mode(false);
         }
         if notify {
-            set_status(ui, "自动模式已关闭", ToastKind::Info);
+            set_status(
+                ui,
+                &t(ui, "runtime.auto_mode_disabled_status"),
+                ToastKind::Info,
+            );
         } else {
-            set_status_silent(ui, "自动模式已关闭", ToastKind::Info);
+            set_status_silent(
+                ui,
+                &t(ui, "runtime.auto_mode_disabled_status"),
+                ToastKind::Info,
+            );
         }
-        push_log(ui, "自动模式已关闭。");
+        push_log(ui, &t(ui, "runtime.auto_mode_disabled_log"));
         save_settings(ui);
     }
 }
@@ -1228,8 +1292,8 @@ fn initialize_tray(
 ) -> anyhow::Result<()> {
     let icon = Icon::from_resource(1, None)?;
     let tray_menu = Menu::new();
-    let show_item = MenuItem::with_id("show", "显示面板", true, None);
-    let exit_item = MenuItem::with_id("exit", "退出", true, None);
+    let show_item = MenuItem::with_id("show", t(ui, "tray.show"), true, None);
+    let exit_item = MenuItem::with_id("exit", t(ui, "tray.exit"), true, None);
 
     tray_menu.append(&show_item)?;
     tray_menu.append(&PredefinedMenuItem::separator())?;
@@ -1279,6 +1343,8 @@ fn initialize_tray(
     *tray_state.borrow_mut() = Some(TrayState {
         _icon: tray,
         _timer: timer,
+        show_item,
+        exit_item,
     });
     Ok(())
 }
@@ -1319,11 +1385,11 @@ fn set_ini_files(ui: &AppWindow, files: &[PathBuf]) {
     ui.set_ini_files(ModelRc::new(VecModel::from(model)));
 }
 
-fn config_region_name(region: i32) -> &'static str {
+fn config_region_name(ui: &AppWindow, region: i32) -> String {
     match region {
-        0 => "国服",
-        1 => "国际服",
-        _ => "当前区服",
+        0 => t(ui, "region.cn"),
+        1 => t(ui, "region.intl"),
+        _ => t(ui, "region.current"),
     }
 }
 
@@ -1350,6 +1416,201 @@ fn push_log(ui: &AppWindow, msg: &str) {
     ui.set_log_text(next.into());
 }
 
+fn sync_runtime_text(ui: &AppWindow, tray_state: &Rc<RefCell<Option<TrayState>>>) {
+    let status = if ui.get_auto_mode() {
+        if ui.get_game_running() {
+            t(ui, "runtime.game_running_applied")
+        } else {
+            t(ui, "runtime.auto_mode_enabled_status")
+        }
+    } else {
+        t(ui, "status.idle")
+    };
+    set_status_silent(ui, &status, ui.get_toast_type());
+    sync_tray_text(ui, tray_state);
+}
+
+#[cfg(windows)]
+fn sync_tray_text(ui: &AppWindow, tray_state: &Rc<RefCell<Option<TrayState>>>) {
+    if let Some(state) = tray_state.borrow().as_ref() {
+        state.show_item.set_text(t(ui, "tray.show"));
+        state.exit_item.set_text(t(ui, "tray.exit"));
+    }
+}
+
+#[cfg(not(windows))]
+fn sync_tray_text(_ui: &AppWindow, _tray_state: &Rc<RefCell<Option<TrayState>>>) {}
+
+fn format_auto_detected_existing(ui: &AppWindow, region: i32, count: usize) -> String {
+    tr(
+        ui,
+        "runtime.auto_detected_existing",
+        [config_region_name(ui, region), count.to_string()],
+    )
+}
+
+fn format_auto_configuring(ui: &AppWindow, region_name: &str) -> String {
+    tr(ui, "runtime.auto_configuring", [region_name])
+}
+
+fn format_auto_configure_no_files(ui: &AppWindow, region_name: &str) -> String {
+    tr(ui, "runtime.auto_configure_no_files", [region_name])
+}
+
+fn format_auto_configure_done(ui: &AppWindow, region_name: &str, count: usize) -> String {
+    tr(
+        ui,
+        "runtime.auto_configure_done",
+        [region_name.to_string(), count.to_string()],
+    )
+}
+
+fn format_auto_configure_not_found(ui: &AppWindow, region_name: &str) -> String {
+    tr(ui, "runtime.auto_configure_not_found", [region_name])
+}
+
+fn format_region_switched_found(ui: &AppWindow, count: usize) -> String {
+    tr(ui, "runtime.region_switched_found", [count.to_string()])
+}
+
+fn format_validation_failed(ui: &AppWindow, err: &anyhow::Error) -> String {
+    let detail = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<SettingsValidationError>())
+        .map(|validation| tr(ui, validation.i18n_key(), validation.i18n_args()))
+        .unwrap_or_else(|| format!("{err:#}"));
+
+    tr(ui, "runtime.validation_failed", [detail])
+}
+
+fn format_write_failed(
+    ui: &AppWindow,
+    path: impl std::fmt::Display,
+    err: impl std::fmt::Display,
+) -> String {
+    tr(
+        ui,
+        "runtime.write_failed",
+        [path.to_string(), err.to_string()],
+    )
+}
+
+fn format_apply_config_done(
+    ui: &AppWindow,
+    width: u32,
+    height: u32,
+    ok: usize,
+    total: usize,
+) -> String {
+    tr(
+        ui,
+        "runtime.apply_config_done",
+        [
+            width.to_string(),
+            height.to_string(),
+            ok.to_string(),
+            total.to_string(),
+        ],
+    )
+}
+
+fn format_resolution_switched(ui: &AppWindow, width: u32, height: u32) -> String {
+    tr(
+        ui,
+        "runtime.resolution_switched",
+        [width.to_string(), height.to_string()],
+    )
+}
+
+fn format_resolution_switch_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String {
+    tr(ui, "runtime.resolution_switch_failed", [err.to_string()])
+}
+
+fn format_scaling_applied(ui: &AppWindow, targets: usize) -> String {
+    tr(ui, "runtime.scaling_applied", [targets.to_string()])
+}
+
+fn format_scaling_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String {
+    tr(ui, "runtime.scaling_failed", [err.to_string()])
+}
+
+fn format_restore_failed(
+    ui: &AppWindow,
+    path: impl std::fmt::Display,
+    err: impl std::fmt::Display,
+) -> String {
+    tr(
+        ui,
+        "runtime.restore_failed",
+        [path.to_string(), err.to_string()],
+    )
+}
+
+fn format_restore_done(ui: &AppWindow, ok: usize, missing: usize) -> String {
+    tr(
+        ui,
+        "runtime.restore_done",
+        [ok.to_string(), missing.to_string()],
+    )
+}
+
+fn format_resolution_restored(ui: &AppWindow, width: u32, height: u32) -> String {
+    tr(
+        ui,
+        "runtime.resolution_restored",
+        [width.to_string(), height.to_string()],
+    )
+}
+
+fn format_resolution_restore_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String {
+    tr(ui, "runtime.resolution_restore_failed", [err.to_string()])
+}
+
+fn format_monitor_applied(
+    ui: &AppWindow,
+    region: vs::process::GameRegion,
+    files: usize,
+    from_res: (u32, u32),
+    to_res: (u32, u32),
+) -> String {
+    let region = game_region_name(ui, region);
+    tr(
+        ui,
+        "runtime.monitor_applied",
+        [
+            region,
+            files.to_string(),
+            from_res.0.to_string(),
+            from_res.1.to_string(),
+            to_res.0.to_string(),
+            to_res.1.to_string(),
+        ],
+    )
+}
+
+fn format_monitor_config_root(ui: &AppWindow, path: impl std::fmt::Display) -> String {
+    tr(ui, "runtime.monitor_config_root", [path.to_string()])
+}
+
+fn format_monitor_restored(ui: &AppWindow, res: (u32, u32)) -> String {
+    tr(
+        ui,
+        "runtime.monitor_restored",
+        [res.0.to_string(), res.1.to_string()],
+    )
+}
+
+fn format_error_line(ui: &AppWindow, msg: &str) -> String {
+    tr(ui, "runtime.error_prefix", [msg])
+}
+
+fn game_region_name(ui: &AppWindow, region: vs::process::GameRegion) -> String {
+    match region {
+        vs::process::GameRegion::Cn => t(ui, "region.cn"),
+        vs::process::GameRegion::Intl => t(ui, "region.intl"),
+    }
+}
+
 /// 把监控事件反映到 UI。
 fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
     match ev {
@@ -1365,37 +1626,27 @@ fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
         } => {
             push_log(
                 ui,
-                &format!(
-                    "检测到{} VALORANT 启动：已应用拉伸配置到 {} 个文件；分辨率 {}x{} -> {}x{}。",
-                    region.name(),
-                    files,
-                    from_res.0,
-                    from_res.1,
-                    to_res.0,
-                    to_res.1
-                ),
+                &format_monitor_applied(ui, region, files, from_res, to_res),
             );
-            push_log(ui, &format!("自动模式配置目录: {}", config_root.display()));
-            set_status(ui, "游戏运行中（已应用拉伸）", ToastKind::Success);
+            push_log(ui, &format_monitor_config_root(ui, config_root.display()));
+            set_status(
+                ui,
+                &t(ui, "runtime.game_running_applied"),
+                ToastKind::Success,
+            );
             ui.set_current_res(spaced_res(to_res.0, to_res.1));
             ui.set_original_res(spaced_res(from_res.0, from_res.1));
         }
         MonitorEvent::Restored { res } => {
-            push_log(
-                ui,
-                &format!(
-                    "检测到 VALORANT 退出：已恢复原始配置；分辨率恢复为 {}x{}。",
-                    res.0, res.1
-                ),
-            );
-            set_status(ui, "已恢复，等待游戏启动…", ToastKind::Success);
+            push_log(ui, &format_monitor_restored(ui, res));
+            set_status(ui, &t(ui, "runtime.restored_waiting"), ToastKind::Success);
             if res.0 > 0 && res.1 > 0 {
                 ui.set_current_res(spaced_res(res.0, res.1));
             }
         }
         MonitorEvent::Log(s) => push_log(ui, &s),
         MonitorEvent::Error(s) => {
-            push_log(ui, &format!("[错误] {s}"));
+            push_log(ui, &format_error_line(ui, &s));
             set_status(ui, &s, ToastKind::Error);
         }
     }
@@ -1451,6 +1702,7 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         mode: ui.get_mode(),
         show_log: ui.get_show_log(),
         dark_mode: ui.get_dark_mode(),
+        language: ui.get_language(),
         launch_at_startup: ui.get_launch_at_startup(),
         startup_minimized_to_tray: ui.get_startup_minimized_to_tray(),
         close_to_tray: ui.get_close_to_tray(),
@@ -1563,10 +1815,64 @@ fn set_status_silent(ui: &AppWindow, text: &str, kind: ToastKind) {
     ui.set_status_text(text.into());
 }
 
+#[cfg(windows)]
+fn run_folder_picker_helper(title: Option<OsString>) -> anyhow::Result<()> {
+    use std::io::Write;
+
+    let title = title
+        .as_deref()
+        .and_then(|title| title.to_str())
+        .unwrap_or("Select folder");
+    if let Some(path) = rfd::FileDialog::new().set_title(title).pick_folder() {
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(path.display().to_string().as_bytes())?;
+        stdout.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn pick_folder_in_helper(title: &str) -> anyhow::Result<Option<String>> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let output = Command::new(std::env::current_exe()?)
+        .arg(PICK_FOLDER_HELPER_ARG)
+        .arg(title)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+
+    if !output.status.success() {
+        anyhow::bail!("folder picker helper exited with status {}", output.status);
+    }
+
+    let selected = String::from_utf8(output.stdout)?;
+    let selected = selected.trim_end_matches(&['\r', '\n'][..]).to_string();
+    Ok((!selected.is_empty()).then_some(selected))
+}
+
 /// 原生文件夹选择对话框。
-fn browse_folder() -> Option<String> {
+#[cfg(windows)]
+fn browse_folder(ui: &AppWindow) -> Option<String> {
+    match pick_folder_in_helper(&t(ui, "runtime.browse_title")) {
+        Ok(path) => path,
+        Err(e) => {
+            log::warn!("文件夹选择 helper 失败: {e:#}");
+            None
+        }
+    }
+}
+
+/// 原生文件夹选择对话框。
+#[cfg(not(windows))]
+fn browse_folder(ui: &AppWindow) -> Option<String> {
     rfd::FileDialog::new()
-        .set_title("选择 VALORANT 安装或配置目录（如 …\\Tencent Games\\VALORANT\\live 或 %LOCALAPPDATA%\\VALORANT）")
+        .set_title(t(ui, "runtime.browse_title"))
         .pick_folder()
         .map(|p| p.display().to_string())
 }
