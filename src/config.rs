@@ -25,33 +25,443 @@ impl ResolutionConfig {
     }
 }
 
-/// VALORANT 安装根目录到用户配置（Config）目录的固定相对路径。
-const CONFIG_SUBPATH: &[&str] = &["live", "ShooterGame", "Saved", "Config"];
+/// VALORANT 安装根目录到用户配置（Config）目录的旧布局相对路径。
+const INSTALL_CONFIG_SUBPATH: &[&str] = &["live", "ShooterGame", "Saved", "Config"];
 
-/// 由 VALORANT 安装根目录拼出其 Config 目录。
+/// 用户直接选择 `live` 目录时的配置相对路径。
+const LIVE_CONFIG_SUBPATH: &[&str] = &["ShooterGame", "Saved", "Config"];
+
+/// 国际服常见的本地数据目录布局：`%LOCALAPPDATA%\VALORANT\Saved\Config`。
+const LOCAL_DATA_CONFIG_SUBPATH: &[&str] = &["Saved", "Config"];
+
+/// 用户直接选择 `Saved` 目录时的配置相对路径。
+const SAVED_CONFIG_SUBPATH: &[&str] = &["Config"];
+
+/// 自动配置发现到的国服游戏目录 / 国际服本地配置数据目录。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DiscoveredInstallRoots {
+    pub cn: Option<PathBuf>,
+    pub intl: Option<PathBuf>,
+}
+
+/// 由 VALORANT 安装根目录拼出其旧布局 Config 目录。
 ///
-/// 用户只提供 VALORANT 的绝对安装路径（如 `F:\Riot Games\VALORANT`），
+/// 用户只提供 VALORANT 的绝对安装路径（如 `F:\Tencent Games\VALORANT`），
 /// 其余 `live\ShooterGame\Saved\Config` 在此固定拼接。
 pub fn config_dir(valorant_root: &Path) -> PathBuf {
-    let mut p = valorant_root.to_path_buf();
-    for seg in CONFIG_SUBPATH {
+    join_path(valorant_root, INSTALL_CONFIG_SUBPATH)
+}
+
+/// 返回会被扫描的候选 Config 目录。
+///
+/// 支持：
+/// - 国服/旧布局游戏根：`...\VALORANT\live\ShooterGame\Saved\Config`
+/// - 用户直接选择 `live` 目录：`...\live\ShooterGame\Saved\Config`
+/// - 国际服本地数据根：`%LOCALAPPDATA%\VALORANT\Saved\Config`
+/// - 用户直接选择 `Saved` 或 `Config` 目录
+pub fn config_dirs(valorant_root: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for subpath in [
+        INSTALL_CONFIG_SUBPATH,
+        LIVE_CONFIG_SUBPATH,
+        LOCAL_DATA_CONFIG_SUBPATH,
+        SAVED_CONFIG_SUBPATH,
+    ] {
+        push_unique(&mut dirs, join_path(valorant_root, subpath));
+    }
+    push_unique(&mut dirs, valorant_root.to_path_buf());
+    dirs
+}
+
+/// 通过 NTFS 主文件表快速发现国服游戏目录，并检查国际服本地配置数据目录。
+///
+/// Windows 上按 Everything 的思路枚举 NTFS 目录记录，并匹配国服路径后缀：
+/// `Tencent Games\VALORANT\live`。国际服配置通常固定在当前用户的
+/// `%LOCALAPPDATA%\VALORANT`。
+pub fn discover_install_roots() -> DiscoveredInstallRoots {
+    DiscoveredInstallRoots {
+        cn: discover_cn_install_root(),
+        intl: discover_intl_install_root(),
+    }
+}
+
+#[cfg(windows)]
+pub fn discover_cn_install_root() -> Option<PathBuf> {
+    use std::collections::HashMap;
+    use std::ffi::{c_void, OsString};
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, GetDriveTypeW, GetLogicalDrives, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Ioctl::{
+        FSCTL_ENUM_USN_DATA, MFT_ENUM_DATA_V0, USN_RECORD_COMMON_HEADER, USN_RECORD_V2,
+    };
+    use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
+    use windows::Win32::System::IO::DeviceIoControl;
+
+    #[derive(Debug)]
+    struct VolumeHandle(HANDLE);
+
+    impl Drop for VolumeHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct DirectoryRecord {
+        parent: u64,
+        name_start: usize,
+        name_len: usize,
+    }
+
+    #[derive(Debug, Default)]
+    struct DirectoryTable {
+        dirs: HashMap<u64, DirectoryRecord>,
+        names: Vec<u16>,
+    }
+
+    impl DirectoryTable {
+        fn insert(&mut self, reference: u64, parent: u64, name: &[u16]) {
+            let name_start = self.names.len();
+            self.names.extend_from_slice(name);
+            self.dirs.insert(
+                reference,
+                DirectoryRecord {
+                    parent,
+                    name_start,
+                    name_len: name.len(),
+                },
+            );
+        }
+
+        fn get(&self, reference: u64) -> Option<&DirectoryRecord> {
+            self.dirs.get(&reference)
+        }
+
+        fn contains_key(&self, reference: u64) -> bool {
+            self.dirs.contains_key(&reference)
+        }
+
+        fn name<'a>(&'a self, record: &DirectoryRecord) -> &'a [u16] {
+            &self.names[record.name_start..record.name_start + record.name_len]
+        }
+
+        fn iter(&self) -> impl Iterator<Item = (&u64, &DirectoryRecord)> {
+            self.dirs.iter()
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct DriveRoot {
+        letter: char,
+        root: PathBuf,
+    }
+
+    fn wide_null(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn scan_drives() -> Vec<DriveRoot> {
+        let mask = unsafe { GetLogicalDrives() };
+        let mut drives = Vec::new();
+
+        for idx in 0..26 {
+            if mask & (1 << idx) == 0 {
+                continue;
+            }
+
+            let letter = (b'A' + idx as u8) as char;
+            let root = format!("{letter}:\\");
+            let root_w = wide_null(&root);
+            let drive_type = unsafe { GetDriveTypeW(PCWSTR(root_w.as_ptr())) };
+            if drive_type != DRIVE_FIXED && drive_type != DRIVE_REMOVABLE {
+                continue;
+            }
+
+            drives.push(DriveRoot {
+                letter,
+                root: PathBuf::from(root),
+            });
+        }
+
+        drives
+    }
+
+    fn open_volume(letter: char) -> windows::core::Result<VolumeHandle> {
+        let device_path = format!("\\\\.\\{letter}:");
+        let device_path_w = wide_null(&device_path);
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(device_path_w.as_ptr()),
+                GENERIC_READ.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )?
+        };
+        Ok(VolumeHandle(handle))
+    }
+
+    unsafe fn parse_usn_record_v2(
+        record_ptr: *const u8,
+        record_len: usize,
+        dirs: &mut DirectoryTable,
+    ) {
+        if record_len < size_of::<USN_RECORD_V2>() {
+            return;
+        }
+
+        let record = std::ptr::read_unaligned(record_ptr.cast::<USN_RECORD_V2>());
+        if record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+            return;
+        }
+
+        let name_offset = record.FileNameOffset as usize;
+        let name_bytes = record.FileNameLength as usize;
+        if name_bytes % 2 != 0 || name_offset + name_bytes > record_len {
+            return;
+        }
+
+        let name_ptr = record_ptr.add(name_offset).cast::<u16>();
+        let name_slice = std::slice::from_raw_parts(name_ptr, name_bytes / 2);
+        dirs.insert(
+            record.FileReferenceNumber,
+            record.ParentFileReferenceNumber,
+            name_slice,
+        );
+    }
+
+    fn parse_usn_records(buffer: &[u8], dirs: &mut DirectoryTable) {
+        let mut offset = 0usize;
+
+        while offset + size_of::<USN_RECORD_COMMON_HEADER>() <= buffer.len() {
+            let header = unsafe {
+                std::ptr::read_unaligned(
+                    buffer
+                        .as_ptr()
+                        .add(offset)
+                        .cast::<USN_RECORD_COMMON_HEADER>(),
+                )
+            };
+            let record_len = header.RecordLength as usize;
+            if record_len == 0 || offset + record_len > buffer.len() {
+                break;
+            }
+
+            if header.MajorVersion == 2 {
+                unsafe {
+                    parse_usn_record_v2(buffer.as_ptr().add(offset), record_len, dirs);
+                }
+            }
+
+            offset += record_len;
+        }
+    }
+
+    fn enumerate_ntfs_directories(letter: char) -> windows::core::Result<DirectoryTable> {
+        const BUFFER_SIZE: usize = 1024 * 1024;
+        const NEXT_REFERENCE_BYTES: usize = size_of::<u64>();
+
+        let volume = open_volume(letter)?;
+        let mut dirs = DirectoryTable::default();
+        let mut enum_data = MFT_ENUM_DATA_V0 {
+            StartFileReferenceNumber: 0,
+            LowUsn: 0,
+            HighUsn: i64::MAX,
+        };
+        let mut buffer = vec![0u8; BUFFER_SIZE];
+
+        loop {
+            let mut bytes_returned = 0u32;
+            let result = unsafe {
+                DeviceIoControl(
+                    volume.0,
+                    FSCTL_ENUM_USN_DATA,
+                    Some((&enum_data as *const MFT_ENUM_DATA_V0).cast::<c_void>()),
+                    size_of::<MFT_ENUM_DATA_V0>() as u32,
+                    Some(buffer.as_mut_ptr().cast::<c_void>()),
+                    buffer.len() as u32,
+                    Some(&mut bytes_returned as *mut u32),
+                    None,
+                )
+            };
+
+            if result.is_err() || bytes_returned as usize <= NEXT_REFERENCE_BYTES {
+                break;
+            }
+
+            let current_start = enum_data.StartFileReferenceNumber;
+            let next_start = u64::from_ne_bytes(
+                buffer[..NEXT_REFERENCE_BYTES]
+                    .try_into()
+                    .expect("u64 slice length is fixed"),
+            );
+            let records_len = bytes_returned as usize;
+            parse_usn_records(&buffer[NEXT_REFERENCE_BYTES..records_len], &mut dirs);
+
+            if next_start <= current_start {
+                break;
+            }
+            enum_data.StartFileReferenceNumber = next_start;
+        }
+
+        Ok(dirs)
+    }
+
+    fn ascii_u16_eq_ignore_case(actual: u16, expected: u8) -> bool {
+        if actual > u8::MAX as u16 {
+            return false;
+        }
+
+        (actual as u8).eq_ignore_ascii_case(&expected)
+    }
+
+    fn is_name(name: &[u16], expected: &str) -> bool {
+        let expected = expected.as_bytes();
+        name.len() == expected.len()
+            && name
+                .iter()
+                .zip(expected)
+                .all(|(&actual, &expected)| ascii_u16_eq_ignore_case(actual, expected))
+    }
+
+    fn is_dot_name(name: &[u16]) -> bool {
+        name.len() == 1 && name[0] == b'.' as u16
+    }
+
+    fn reconstruct_dir_path(root: &Path, dirs: &DirectoryTable, reference: u64) -> Option<PathBuf> {
+        let mut parts = Vec::new();
+        let mut current = reference;
+
+        for _ in 0..256 {
+            let entry = dirs.get(current)?;
+            let name = dirs.name(entry);
+            if !name.is_empty() && !is_dot_name(name) {
+                parts.push(name);
+            }
+            if entry.parent == current || !dirs.contains_key(entry.parent) {
+                break;
+            }
+            current = entry.parent;
+        }
+
+        parts.reverse();
+        let mut path = root.to_path_buf();
+        for part in parts {
+            path.push(OsString::from_wide(part));
+        }
+        Some(path)
+    }
+
+    fn collect_cn_install_roots(root: &Path, dirs: &DirectoryTable) -> Vec<PathBuf> {
+        let mut cn = Vec::new();
+
+        for (reference, entry) in dirs.iter() {
+            if !is_name(dirs.name(entry), "live") {
+                continue;
+            }
+
+            let Some(valorant) = dirs.get(entry.parent) else {
+                continue;
+            };
+            if !is_name(dirs.name(valorant), "VALORANT") {
+                continue;
+            }
+
+            let Some(publisher) = dirs.get(valorant.parent) else {
+                continue;
+            };
+            if !is_name(dirs.name(publisher), "Tencent Games") {
+                continue;
+            }
+
+            if let Some(path) = reconstruct_dir_path(root, dirs, *reference) {
+                if path.is_dir() {
+                    cn.push(path);
+                }
+            }
+        }
+
+        cn.sort();
+        cn.dedup();
+        cn
+    }
+
+    for drive in scan_drives() {
+        let Ok(dirs) = enumerate_ntfs_directories(drive.letter) else {
+            continue;
+        };
+        let cn = collect_cn_install_roots(&drive.root, &dirs);
+        if let Some(root) = cn.into_iter().next() {
+            return Some(root);
+        }
+    }
+
+    None
+}
+
+#[cfg(not(windows))]
+pub fn discover_cn_install_root() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(windows)]
+pub fn discover_intl_install_root() -> Option<PathBuf> {
+    let root = dirs::data_local_dir()?.join("VALORANT");
+    root.is_dir().then_some(root)
+}
+
+#[cfg(not(windows))]
+pub fn discover_intl_install_root() -> Option<PathBuf> {
+    None
+}
+
+fn join_path(base: &Path, segments: &[&str]) -> PathBuf {
+    let mut p = base.to_path_buf();
+    for seg in segments {
         p.push(seg);
     }
     p
 }
 
-/// 查找 Config 目录下所有 `<uuid>/WindowsClient/GameUserSettings.ini`。
+fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.iter().any(|p| p == &path) {
+        paths.push(path);
+    }
+}
+
+/// 查找候选 Config 目录下所有 `<uuid>/WindowsClient/GameUserSettings.ini`。
 ///
 /// 目录结构：
 /// ```text
-/// <VALORANT>/live/ShooterGame/Saved/Config/
+/// <Config>/
 ///   0609fd24-....-alpha1/
 ///     WindowsClient/
 ///       GameUserSettings.ini
 /// ```
 /// 可能存在多个 UUID 子目录，全部返回（稳定排序）。
 pub fn find_ini_files(valorant_root: &Path) -> Vec<PathBuf> {
-    let config_root = config_dir(valorant_root);
+    let mut found: Vec<PathBuf> = Vec::new();
+
+    for config_root in config_dirs(valorant_root) {
+        found.extend(find_ini_files_in_config_dir(&config_root));
+    }
+
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn find_ini_files_in_config_dir(config_root: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
 
     let Ok(entries) = fs::read_dir(&config_root) else {
@@ -244,8 +654,14 @@ mod tests {
         let out = apply_stretched(SAMPLE, &ResolutionConfig::new(2560, 1440));
         assert_eq!(get(&out, "ResolutionSizeX").as_deref(), Some("2560"));
         assert_eq!(get(&out, "ResolutionSizeY").as_deref(), Some("1440"));
-        assert_eq!(get(&out, "LastUserConfirmedResolutionSizeX").as_deref(), Some("2560"));
-        assert_eq!(get(&out, "LastUserConfirmedResolutionSizeY").as_deref(), Some("1440"));
+        assert_eq!(
+            get(&out, "LastUserConfirmedResolutionSizeX").as_deref(),
+            Some("2560")
+        );
+        assert_eq!(
+            get(&out, "LastUserConfirmedResolutionSizeY").as_deref(),
+            Some("1440")
+        );
         assert_eq!(get(&out, "WindowPosX").as_deref(), Some("0"));
         assert_eq!(get(&out, "WindowPosY").as_deref(), Some("0"));
     }
@@ -254,9 +670,15 @@ mod tests {
     fn disables_letterbox_and_sets_modes() {
         let out = apply_stretched(SAMPLE, &ResolutionConfig::new(2560, 1440));
         assert_eq!(get(&out, "bShouldLetterbox").as_deref(), Some("False"));
-        assert_eq!(get(&out, "bLastConfirmedShouldLetterbox").as_deref(), Some("False"));
+        assert_eq!(
+            get(&out, "bLastConfirmedShouldLetterbox").as_deref(),
+            Some("False")
+        );
         assert_eq!(get(&out, "bUseDynamicResolution").as_deref(), Some("False"));
-        assert_eq!(get(&out, "LastConfirmedFullscreenMode").as_deref(), Some("2"));
+        assert_eq!(
+            get(&out, "LastConfirmedFullscreenMode").as_deref(),
+            Some("2")
+        );
         assert_eq!(get(&out, "PreferredFullscreenMode").as_deref(), Some("2"));
     }
 
@@ -264,10 +686,19 @@ mod tests {
     fn inserts_fullscreenmode_after_hdr() {
         let out = apply_stretched(SAMPLE, &ResolutionConfig::new(2560, 1440));
         let lines: Vec<&str> = out.lines().collect();
-        let hdr = lines.iter().position(|l| l.starts_with("HDRDisplayOutputNits")).unwrap();
+        let hdr = lines
+            .iter()
+            .position(|l| l.starts_with("HDRDisplayOutputNits"))
+            .unwrap();
         assert_eq!(lines[hdr + 1], "FullscreenMode=2");
         // 仅插入一次
-        assert_eq!(lines.iter().filter(|l| l.trim() == "FullscreenMode=2").count(), 1);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.trim() == "FullscreenMode=2")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -287,24 +718,36 @@ mod tests {
     fn does_not_confuse_similar_keys() {
         // FullscreenMode 不应误改 LastConfirmedFullscreenMode / PreferredFullscreenMode
         let out = apply_stretched(SAMPLE, &ResolutionConfig::new(2560, 1440));
-        assert_eq!(get(&out, "LastConfirmedFullscreenMode").as_deref(), Some("2"));
+        assert_eq!(
+            get(&out, "LastConfirmedFullscreenMode").as_deref(),
+            Some("2")
+        );
         assert_eq!(get(&out, "PreferredFullscreenMode").as_deref(), Some("2"));
         assert_eq!(get(&out, "FullscreenMode").as_deref(), Some("2"));
     }
 
     #[test]
     fn existing_fullscreenmode_is_updated_not_duplicated() {
-        let input = "[/Script/Engine.GameUserSettings]\nHDRDisplayOutputNits=1000\nFullscreenMode=0\n";
+        let input =
+            "[/Script/Engine.GameUserSettings]\nHDRDisplayOutputNits=1000\nFullscreenMode=0\n";
         let out = apply_stretched(input, &ResolutionConfig::new(2560, 1440));
         // 精确按行统计，避免把 LastConfirmed/Preferred FullscreenMode 算进来
-        assert_eq!(out.lines().filter(|l| l.trim() == "FullscreenMode=2").count(), 1);
+        assert_eq!(
+            out.lines()
+                .filter(|l| l.trim() == "FullscreenMode=2")
+                .count(),
+            1
+        );
         assert_eq!(get(&out, "FullscreenMode").as_deref(), Some("2"));
     }
 
     #[test]
     fn backup_path_appends_suffix() {
         let p = Path::new("/a/b/GameUserSettings.ini");
-        assert_eq!(backup_path(p), Path::new("/a/b/GameUserSettings.ini.valbak"));
+        assert_eq!(
+            backup_path(p),
+            Path::new("/a/b/GameUserSettings.ini.valbak")
+        );
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -313,18 +756,45 @@ mod tests {
         p
     }
 
+    fn write_ini(config_root: &Path, uuid: &str) -> PathBuf {
+        let ini_dir = config_root.join(uuid).join("WindowsClient");
+        fs::create_dir_all(&ini_dir).unwrap();
+        let ini = ini_dir.join("GameUserSettings.ini");
+        fs::write(&ini, "x").unwrap();
+        ini
+    }
+
     #[test]
     fn locates_ini_from_valorant_root() {
         // 用户只给 VALORANT 安装根，自动定位到 live/ShooterGame/Saved/Config。
         let base = temp_dir("root");
-        let ini_dir = config_dir(&base).join("uuid-1").join("WindowsClient");
-        fs::create_dir_all(&ini_dir).unwrap();
-        fs::write(ini_dir.join("GameUserSettings.ini"), "x").unwrap();
+        let ini = write_ini(&config_dir(&base), "uuid-1");
 
         let files = find_ini_files(&base);
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].file_name().unwrap(), "GameUserSettings.ini");
-        assert!(files[0].to_string_lossy().contains("uuid-1"));
+        assert_eq!(files, vec![ini]);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn locates_ini_from_local_valorant_data_root() {
+        // 国际服通常位于 %LOCALAPPDATA%/VALORANT/Saved/Config。
+        let base = temp_dir("local_data");
+        let config_root = base.join("Saved").join("Config");
+        let ini = write_ini(&config_root, "uuid-intl");
+
+        assert_eq!(find_ini_files(&base), vec![ini]);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn locates_ini_from_direct_config_dir() {
+        let base = temp_dir("direct_config");
+        let config_root = base.join("Saved").join("Config");
+        let ini = write_ini(&config_root, "uuid-direct");
+
+        assert_eq!(find_ini_files(&config_root), vec![ini]);
 
         let _ = fs::remove_dir_all(&base);
     }

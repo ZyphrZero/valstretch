@@ -1,4 +1,7 @@
 # AGENTS.md
+## Rules
+Do not use GPU rendering paths.
+Do not write compatibility or fallback code.
 
 ## Build & Run
 

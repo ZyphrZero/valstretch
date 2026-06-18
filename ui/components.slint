@@ -405,6 +405,62 @@ export component SegmentedTabs inherits Rectangle {
     accessible-role: tab;
 }
 
+// 设置页区服切换：比首页 SegmentedTabs 更低、更安静，适合嵌在表单区域。
+export component RegionSwitch inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current: 0;
+    callback changed(int);
+
+    height: 38px;
+    border-radius: 19px;
+    background: Theme.control-inset;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    drop-shadow-blur: 0px;
+    drop-shadow-color: Theme.shadow-soft;
+    clip: true;
+
+    Rectangle {
+        x: 4px + root.current * (root.width - 8px) / max(root.options.length, 1);
+        y: 4px;
+        width: (root.width - 8px) / max(root.options.length, 1);
+        height: parent.height - 8px;
+        border-radius: 15px;
+        border-width: 1px;
+        border-color: Theme.border-highlight;
+        background: Theme.surface-raised;
+        drop-shadow-blur: 0px;
+        drop-shadow-color: Theme.shadow-medium;
+        animate x { duration: 220ms; easing: ease-in-out; }
+    }
+
+    HorizontalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        for opt[i] in root.options: Rectangle {
+            horizontal-stretch: 1;
+            tab-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.changed(i); }
+            }
+
+            Text {
+                text: opt;
+                color: i == root.current ? Theme.accent : Theme.text-secondary;
+                font-size: Theme.fs-body;
+                font-weight: i == root.current ? 800 : 600;
+                font-family: Theme.font-family;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                animate color { duration: 150ms; }
+            }
+        }
+    }
+
+    accessible-role: tab;
+}
+
 // 次要方形按钮（填充灰底 + 描边 + 悬停），用于主 CTA 旁的辅助动作（如「恢复」）。
 export component SquareButton inherits Rectangle {
     in property <string> icon;
