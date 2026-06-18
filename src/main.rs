@@ -28,8 +28,9 @@ const AUTOSTART_VALUE_NAME: &str = "ValStretch";
 const TOAST_WIDTH: f32 = 380.0;
 const TOAST_HEIGHT: f32 = 64.0;
 const TOAST_MARGIN: f32 = 24.0;
-const THEME_RIPPLE_DURATION: Duration = Duration::from_millis(650);
+const THEME_RIPPLE_DURATION: Duration = Duration::from_millis(420);
 const THEME_RIPPLE_FRAME: Duration = Duration::from_millis(33);
+const THEME_RIPPLE_INITIAL_RADIUS: f32 = 24.0;
 
 #[cfg(windows)]
 struct TrayState {
@@ -652,22 +653,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 t.set_dark_mode(dark);
             }
 
-            let new_snapshot = match ui.window().take_snapshot() {
-                Ok(mut buffer) => {
-                    make_opaque(&mut buffer);
-                    Some(buffer)
-                }
-                Err(e) => {
-                    log::warn!("明暗切换目标截图失败，使用直接切换: {e}");
-                    None
-                }
-            };
-
-            if let (Some(old_snapshot), Some(new_snapshot)) = (old_snapshot, new_snapshot) {
+            if let Some(old_snapshot) = old_snapshot {
                 start_theme_ripple(
                     &ui,
                     old_snapshot,
-                    new_snapshot,
                     dark,
                     my_gen,
                     theme_anim_gen.clone(),
@@ -729,7 +718,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ui_weak = ui.as_weak();
         ui.on_convert_sens(move |t| {
             let ui = ui_weak.unwrap();
-            let out = match t.to_string().trim().parse::<f64>() {
+            let sanitized = sanitize_sensitivity_input(t.as_str());
+            if sanitized != t.as_str() {
+                ui.set_sens_input(sanitized.clone().into());
+            }
+            let out = match sanitized.trim().parse::<f64>() {
                 Ok(v) => format!("{:.3}", v * 0.815),
                 Err(_) => "—".to_string(),
             };
@@ -820,6 +813,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+fn sanitize_sensitivity_input(text: &str) -> String {
+    let mut sanitized = String::with_capacity(text.len());
+    let mut has_decimal = false;
+
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            sanitized.push(ch);
+        } else if ch == '.' && !has_decimal {
+            sanitized.push(ch);
+            has_decimal = true;
+        }
+    }
+
+    sanitized
 }
 
 /// UI 上「宽 x 高」形式的分辨率文本（带空格，用于分辨率展示）。
@@ -1052,7 +1061,6 @@ fn force_full_repaint(window: &slint::Window) {
 fn start_theme_ripple(
     ui: &AppWindow,
     old_snapshot: SharedPixelBuffer<Rgba8Pixel>,
-    new_snapshot: SharedPixelBuffer<Rgba8Pixel>,
     dark: bool,
     my_gen: u64,
     theme_anim_gen: Arc<AtomicU64>,
@@ -1079,9 +1087,16 @@ fn start_theme_ripple(
         timer.stop();
     }
 
-    ui.set_theme_transition_image(Image::from_rgba8(old_snapshot.clone()));
+    let initial_radius = THEME_RIPPLE_INITIAL_RADIUS.min(max_radius);
+    ui.set_theme_transition_image(Image::from_rgba8(mask_theme_ripple(
+        &old_snapshot,
+        center_x,
+        center_y,
+        scale,
+        initial_radius,
+    )));
     ui.set_theme_transition_active(true);
-    ui.set_theme_ripple_radius(0.0);
+    ui.set_theme_ripple_radius(initial_radius);
 
     let ui_weak = ui.as_weak();
     let theme_anim_timer_cb = theme_anim_timer.clone();
@@ -1100,7 +1115,7 @@ fn start_theme_ripple(
         let elapsed = started.elapsed();
         let progress = (elapsed.as_secs_f32() / THEME_RIPPLE_DURATION.as_secs_f32()).min(1.0);
         let eased = 1.0 - (1.0 - progress).powi(3);
-        let radius = max_radius * eased;
+        let radius = initial_radius + (max_radius - initial_radius) * eased;
 
         if progress >= 1.0 {
             finish_theme_transition(&ui, dark);
@@ -1110,9 +1125,8 @@ fn start_theme_ripple(
         }
 
         ui.set_theme_ripple_radius(radius);
-        ui.set_theme_transition_image(Image::from_rgba8(composite_theme_ripple(
+        ui.set_theme_transition_image(Image::from_rgba8(mask_theme_ripple(
             &old_snapshot,
-            &new_snapshot,
             center_x,
             center_y,
             scale,
@@ -1138,9 +1152,8 @@ fn finish_theme_transition(ui: &AppWindow, dark: bool) {
     ui.invoke_sync_theme_motion(false);
 }
 
-fn composite_theme_ripple(
+fn mask_theme_ripple(
     old_snapshot: &SharedPixelBuffer<Rgba8Pixel>,
-    new_snapshot: &SharedPixelBuffer<Rgba8Pixel>,
     center_x: f32,
     center_y: f32,
     scale: f32,
@@ -1154,17 +1167,20 @@ fn composite_theme_ripple(
     let center_y = center_y * scale;
     let radius = radius * scale;
     let radius_sq = radius * radius;
-    let old_pixels = frame.make_mut_slice();
-    let new_pixels = new_snapshot.as_slice();
+    let pixels = frame.make_mut_slice();
+    let min_x = (center_x - radius).floor().max(0.0) as u32;
+    let max_x = (center_x + radius).ceil().min(width as f32) as u32;
+    let min_y = (center_y - radius).floor().max(0.0) as u32;
+    let max_y = (center_y + radius).ceil().min(height as f32) as u32;
 
-    for y in 0..height {
+    for y in min_y..max_y {
         let dy = y as f32 + 0.5 - center_y;
         let row_start = (y * width) as usize;
-        for x in 0..width {
+        for x in min_x..max_x {
             let dx = x as f32 + 0.5 - center_x;
             if dx * dx + dy * dy <= radius_sq {
                 let idx = row_start + x as usize;
-                old_pixels[idx] = new_pixels[idx];
+                pixels[idx].a = 0;
             }
         }
     }

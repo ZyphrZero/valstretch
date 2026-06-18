@@ -160,6 +160,268 @@ export component PresetChip inherits Rectangle {
     }
 }
 
+export component ThemedTextInput inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder-text: "";
+    in property <bool> enabled: true;
+    in property <InputType> input-type: InputType.text;
+    callback edited(string);
+
+    forward-focus: input;
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    opacity: root.enabled ? 1.0 : 0.55;
+    background: Theme.surface-raised;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.border-highlight : transparent;
+    clip: true;
+    animate background, border-color { duration: Theme.motion-120; easing: ease-out; }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 6px;
+
+        Rectangle {
+            clip: true;
+            horizontal-stretch: 1;
+            height: 100%;
+
+            Text {
+                visible: root.text.is-empty;
+                width: 100%;
+                height: 100%;
+                text: root.placeholder-text;
+                color: Theme.text-muted;
+                font-size: Theme.fs-small;
+                font-family: Theme.font-family;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            input := TextInput {
+                width: 100%;
+                height: 100%;
+                text <=> root.text;
+                color: root.enabled ? Theme.text-primary : Theme.text-muted;
+                selection-background-color: Theme.accent-soft;
+                selection-foreground-color: Theme.accent-text;
+                font-size: Theme.fs-small;
+                font-family: Theme.font-family;
+                vertical-alignment: center;
+                horizontal-alignment: left;
+                input-type: root.input-type;
+                enabled: root.enabled;
+
+                edited => {
+                    root.edited(self.text);
+                }
+            }
+        }
+
+        Rectangle {
+            width: 20px;
+            height: 100%;
+            horizontal-stretch: 0;
+
+            clear-button := Rectangle {
+                width: 16px;
+                height: 16px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                opacity: input.has-focus ? (root.text.is-empty ? 0.35 : 1.0) : 0.0;
+                background: root.enabled && input.has-focus && !root.text.is-empty
+                    ? (clear-touch.pressed ? Theme.surface-pressed
+                        : (clear-touch.has-hover ? Theme.hover-bg : transparent))
+                    : transparent;
+                animate background, opacity { duration: Theme.motion-100; easing: ease-out; }
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "\u{E8BB}";
+                    color: !root.text.is-empty && clear-touch.has-hover ? Theme.text-primary : Theme.text-muted;
+                    font-size: 8px;
+                    font-family: Theme.icon-font;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                clear-touch := TouchArea {
+                    enabled: root.enabled && input.has-focus && !root.text.is-empty;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.text = "";
+                        root.edited("");
+                        input.focus();
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ThemedSelect inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> current: 0;
+    in property <bool> enabled: true;
+    callback changed(int);
+
+    forward-focus: focus;
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    opacity: root.enabled ? 1.0 : 0.55;
+    background: touch.pressed && root.enabled
+        ? Theme.surface-pressed
+        : (touch.has-hover && root.enabled ? Theme.hover-bg : Theme.surface-raised);
+    border-width: 1px;
+    border-color: focus.has-focus || (touch.has-hover && root.enabled) ? Theme.border-highlight : transparent;
+    clip: true;
+    animate background, border-color { duration: Theme.motion-120; easing: ease-out; }
+
+    function current-text() -> string {
+        if (root.options.length == 0 || root.current < 0 || root.current >= root.options.length) {
+            return "";
+        }
+        return root.options[root.current];
+    }
+
+    function select(index: int) {
+        if (!root.enabled || index < 0 || index >= root.options.length) {
+            return;
+        }
+        root.current = index;
+        root.changed(index);
+        popup.close();
+    }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Text {
+            height: 100%;
+            text: root.current-text();
+            color: root.enabled ? Theme.text-primary : Theme.text-muted;
+            font-size: Theme.fs-small;
+            font-family: Theme.font-family;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+
+        Text {
+            height: 100%;
+            text: "\u{E70D}";
+            color: root.enabled ? Theme.text-secondary : Theme.text-muted;
+            font-size: 11px;
+            font-family: Theme.icon-font;
+            vertical-alignment: center;
+        }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.DownArrow) {
+                popup.show();
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.select(max(0, root.current - 1));
+                return accept;
+            }
+            return reject;
+        }
+
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                focus.focus();
+                popup.show();
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: root.width;
+        height: root.options.length * 32px + 8px;
+        close-policy: close-on-click-outside;
+        forward-focus: popup-focus;
+
+        popup-focus := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape || event.text == Key.Return) {
+                    popup.close();
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.select(max(0, root.current - 1));
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.select(min(root.options.length - 1, root.current + 1));
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                border-radius: Theme.radius-sm;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                drop-shadow-blur: 10px;
+                drop-shadow-color: Theme.shadow-medium;
+                clip: true;
+
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+
+                    for option[i] in root.options: Rectangle {
+                        height: 30px;
+                        border-radius: 6px;
+                        background: i == root.current ? Theme.selected-bg
+                            : (option-touch.has-hover ? Theme.hover-bg : transparent);
+                        animate background { duration: Theme.motion-100; easing: ease-out; }
+
+                        Text {
+                            height: 100%;
+                            text: option;
+                            color: i == root.current ? Theme.accent : Theme.text-secondary;
+                            font-size: Theme.fs-small;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                            horizontal-alignment: left;
+                            x: 10px;
+                            width: parent.width - 20px;
+                            overflow: elide;
+                        }
+
+                        option-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select(i);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // 紧凑数值步进器：避免标准 SpinBox 把上下箭头分散得太远。
 export component CompactSpinBox inherits Rectangle {
     in-out property <int> value: 0;
@@ -350,13 +612,15 @@ export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <bool> danger: false;     // 关闭按钮：悬停变红
     in property <bool> active: false;     // 选中态：主色软底
+    in property <bool> force-idle: false;
     in property <length> icon-size: 14px;
     callback clicked();
 
     width: 28px;
     height: 28px;
     border-radius: 6px;
-    background: touch.has-hover
+    property <bool> hovered: touch.has-hover && !root.force-idle;
+    background: root.hovered
         ? (root.danger ? #e81123 : Theme.hover-bg)
         : (root.active ? Theme.accent-soft : transparent);
     border-width: 0px;
@@ -371,7 +635,7 @@ export component IconButton inherits Rectangle {
         text: root.icon;
         font-family: Theme.icon-font;
         font-size: root.icon-size;
-        color: (root.danger && touch.has-hover) ? #ffffff
+        color: (root.danger && root.hovered) ? #ffffff
             : (root.active ? Theme.accent : Theme.text-secondary);
         horizontal-alignment: center;
         vertical-alignment: center;
