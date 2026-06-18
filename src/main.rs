@@ -927,28 +927,24 @@ fn set_auto_mode(
             return;
         }
 
-        let root = valorant_root(ui);
-        if root.as_os_str().is_empty() {
+        let current_region = ui.get_config_region();
+        let current_files = valid_region_files(ui, current_region).map(|(_, files)| files);
+        let any_valid = current_files.as_ref().is_some_and(|files| !files.is_empty())
+            || [0, 1]
+                .into_iter()
+                .any(|region| valid_region_files(ui, region).is_some());
+        if !any_valid {
             block_auto_mode(
                 ui,
-                "请先在「高级设置」里填写 VALORANT 安装或配置目录，并点击「检测配置」，然后再开启自动拉伸。",
-                "尚未设置游戏目录，已提示前往「高级设置」填写。",
+                "请先在「高级设置」里填写至少一个区服的 VALORANT 安装或配置目录，并点击「检测配置」，然后再开启自动拉伸。",
+                "未检测到可用区服配置文件，已提示前往「高级设置」检查目录。",
             );
             save_settings(ui);
             return;
         }
-
-        let files = config::find_ini_files(&root);
-        if files.is_empty() {
-            block_auto_mode(
-                ui,
-                "在该目录下未找到 GameUserSettings.ini。请到「高级设置」确认 VALORANT 安装或配置目录是否正确，并重新「检测配置」。",
-                "未检测到配置文件，已提示前往「高级设置」检查目录。",
-            );
-            save_settings(ui);
-            return;
+        if let Some(files) = current_files {
+            set_ini_files(ui, &files);
         }
-        set_ini_files(ui, &files);
 
         let settings = match current_settings(ui) {
             Ok(settings) => settings,
@@ -961,7 +957,8 @@ fn set_auto_mode(
         };
 
         let cfg = MonitorConfig {
-            config_root: root,
+            config_root_cn: PathBuf::from(&settings.config_root_cn),
+            config_root_intl: PathBuf::from(&settings.config_root_intl),
             width: settings.width,
             height: settings.height,
             poll_interval: Duration::from_secs(2),
@@ -1242,14 +1239,22 @@ fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
             files,
             from_res,
             to_res,
+            region,
+            config_root,
         } => {
             push_log(
                 ui,
                 &format!(
-                    "检测到 VALORANT 启动：已应用拉伸配置到 {} 个文件；分辨率 {}x{} -> {}x{}。",
-                    files, from_res.0, from_res.1, to_res.0, to_res.1
+                    "检测到{} VALORANT 启动：已应用拉伸配置到 {} 个文件；分辨率 {}x{} -> {}x{}。",
+                    region.name(),
+                    files,
+                    from_res.0,
+                    from_res.1,
+                    to_res.0,
+                    to_res.1
                 ),
             );
+            push_log(ui, &format!("自动模式配置目录: {}", config_root.display()));
             set_status(ui, "游戏运行中（已应用拉伸）", ToastKind::Success);
             ui.set_current_res(spaced_res(to_res.0, to_res.1));
             ui.set_original_res(spaced_res(from_res.0, from_res.1));

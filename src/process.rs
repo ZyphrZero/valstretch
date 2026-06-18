@@ -1,9 +1,33 @@
 //! VALORANT 游戏进程检测。
 
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+use std::path::{Path, PathBuf};
+
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// VALORANT 游戏主进程名。
 pub const VALORANT_PROCESS: &str = "VALORANT-Win64-Shipping.exe";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameRegion {
+    Cn,
+    Intl,
+}
+
+impl GameRegion {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cn => "国服",
+            Self::Intl => "国际服",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValorantProcess {
+    pub exe: PathBuf,
+    pub live_root: Option<PathBuf>,
+    pub region: Option<GameRegion>,
+}
 
 /// 进程监视器，内部复用一个 `System` 实例以减少开销。
 pub struct ProcessWatcher {
@@ -26,10 +50,9 @@ impl ProcessWatcher {
             ProcessRefreshKind::nothing(),
         );
 
-        let bare = name.strip_suffix(".exe").unwrap_or(name);
         self.sys.processes().values().any(|p| {
             let pname = p.name().to_string_lossy();
-            pname.eq_ignore_ascii_case(name) || pname.eq_ignore_ascii_case(bare)
+            process_name_matches(&pname, name)
         })
     }
 
@@ -37,10 +60,120 @@ impl ProcessWatcher {
     pub fn is_valorant_running(&mut self) -> bool {
         self.is_running(VALORANT_PROCESS)
     }
+
+    /// 返回正在运行的 VALORANT 进程路径，并根据固定安装后缀判断区服。
+    pub fn valorant_process(&mut self) -> Option<ValorantProcess> {
+        self.sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+
+        let pids: Vec<_> = self
+            .sys
+            .processes()
+            .values()
+            .filter_map(|p| {
+                let pname = p.name().to_string_lossy();
+                process_name_matches(&pname, VALORANT_PROCESS).then_some(p.pid())
+            })
+            .collect();
+        if pids.is_empty() {
+            return None;
+        }
+
+        self.sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&pids),
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+        );
+
+        pids.into_iter().find_map(|pid| {
+            let exe = self.sys.process(pid)?.exe()?.to_path_buf();
+            let live_root = live_root_from_process_path(&exe);
+            let region = live_root.as_deref().and_then(game_region_from_live_root);
+            Some(ValorantProcess {
+                exe,
+                live_root,
+                region,
+            })
+        })
+    }
 }
 
 impl Default for ProcessWatcher {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn process_name_matches(actual: &str, expected: &str) -> bool {
+    let bare = expected.strip_suffix(".exe").unwrap_or(expected);
+    actual.eq_ignore_ascii_case(expected) || actual.eq_ignore_ascii_case(bare)
+}
+
+fn live_root_from_process_path(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|p| game_region_from_live_root(p).is_some())
+        .map(Path::to_path_buf)
+}
+
+fn game_region_from_live_root(path: &Path) -> Option<GameRegion> {
+    let live = path.file_name()?.to_string_lossy();
+    let valorant = path.parent()?.file_name()?.to_string_lossy();
+    let publisher = path.parent()?.parent()?.file_name()?.to_string_lossy();
+
+    if !live.eq_ignore_ascii_case("live") || !valorant.eq_ignore_ascii_case("VALORANT") {
+        return None;
+    }
+
+    if publisher.eq_ignore_ascii_case("Tencent Games") {
+        Some(GameRegion::Cn)
+    } else if publisher.eq_ignore_ascii_case("Riot Games") {
+        Some(GameRegion::Intl)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn process_path(publisher: &str) -> PathBuf {
+        PathBuf::from("D:")
+            .join(publisher)
+            .join("VALORANT")
+            .join("live")
+            .join("ShooterGame")
+            .join("Binaries")
+            .join("Win64")
+            .join("VALORANT-Win64-Shipping.exe")
+    }
+
+    fn live_path(publisher: &str) -> PathBuf {
+        PathBuf::from("D:")
+            .join(publisher)
+            .join("VALORANT")
+            .join("live")
+    }
+
+    #[test]
+    fn detects_cn_region_from_process_path() {
+        let path = process_path("Tencent Games");
+        let live = live_root_from_process_path(&path).unwrap();
+
+        assert_eq!(live, live_path("Tencent Games"));
+        assert_eq!(game_region_from_live_root(&live), Some(GameRegion::Cn));
+    }
+
+    #[test]
+    fn detects_intl_region_from_process_path() {
+        let path = process_path("Riot Games");
+        let live = live_root_from_process_path(&path).unwrap();
+
+        assert_eq!(live, live_path("Riot Games"));
+        assert_eq!(game_region_from_live_root(&live), Some(GameRegion::Intl));
     }
 }
