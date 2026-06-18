@@ -1,6 +1,6 @@
-import { LineEdit, SpinBox, ScrollView, ComboBox } from "std-widgets.slint";
+import { LineEdit, ScrollView, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, Dialog, ToastKind } from "components.slint";
+import { ActionButton, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, Dialog, ToastKind } from "components.slint";
 
 // 分辨率预设：宽 / 高。
 struct Preset {
@@ -97,6 +97,21 @@ export component AppWindow inherits Window {
     in-out property <int> mode: 0;
     // ---- 主题设置（同步到 Theme 全局，供 Rust 持久化） ----
     in-out property <bool> dark-mode: true;
+    in-out property <bool> theme-transition-active: false;
+    in-out property <image> theme-transition-image;
+    in-out property <float> theme-ripple-radius: 0.0;
+    in-out property <length> theme-ripple-x: 324px;
+    in-out property <length> theme-ripple-y: 17px;
+
+    public function sync-theme(dark: bool, instant: bool) {
+        root.dark-mode = dark;
+        Theme.dark-mode = dark;
+        Theme.instant-theme = instant;
+    }
+
+    public function sync-theme-motion(instant: bool) {
+        Theme.instant-theme = instant;
+    }
 
     // ---- 分辨率预设（驱动 PresetChip 列表） ----
     property <[Preset]> presets: [
@@ -109,7 +124,7 @@ export component AppWindow inherits Window {
     // 设置页仅做柔和淡入，配合 Rust 侧窗口高度的缓动：窗口在垂直方向长高时，
     // 内容若再水平侧滑会方向冲突，故移除 main-x/settings-x 横向位移，只保留 opacity 淡入。
     property <float> settings-opacity: root.advanced-page ? 1.0 : 0.0;
-    animate settings-opacity { duration: 200ms; easing: ease-out; }
+    animate settings-opacity { duration: Theme.motion-200; easing: ease-out; }
     // ---- 运行日志显示开关（默认关闭，不显示日志窗口） ----
     in-out property <bool> show-log: false;
     // ---- 启动 / 托盘设置 ----
@@ -264,12 +279,15 @@ export component AppWindow inherits Window {
                         spacing: 2px;
                         VerticalLayout {
                             alignment: center;
-                            IconButton {
+                            theme-button := IconButton {
                                 icon: root.dark-mode ? "\u{E706}" : "\u{E708}";
                                 icon-size: 14px;
                                 clicked => {
-                                    root.dark-mode = !root.dark-mode;
-                                    root.theme-toggled(root.dark-mode);
+                                    if (!root.theme-transition-active) {
+                                        root.theme-ripple-x = theme-button.absolute-position.x - root.absolute-position.x + theme-button.width / 2;
+                                        root.theme-ripple-y = theme-button.absolute-position.y - root.absolute-position.y + theme-button.height / 2;
+                                        root.theme-toggled(!root.dark-mode);
+                                    }
                                 }
                             }
                         }
@@ -366,8 +384,8 @@ export component AppWindow inherits Window {
                         height: 46px;
                         border-radius: Theme.radius-lg;
                         background: Theme.surface-raised;
-                        border-width: 1px;
-                        border-color: Theme.border-strong;
+                        border-width: 0px;
+                        border-color: transparent;
                         drop-shadow-blur: 0px;
                         drop-shadow-color: Theme.shadow-soft;
 
@@ -384,8 +402,8 @@ export component AppWindow inherits Window {
                                     height: 26px;
                                     border-radius: Theme.radius-sm;
                                     background: Theme.surface-inset;
-                                    border-width: 1px;
-                                    border-color: Theme.border;
+                                    border-width: 0px;
+                                    border-color: transparent;
                                     Image {
                                         x: 4px;
                                         y: 4px;
@@ -427,8 +445,8 @@ export component AppWindow inherits Window {
                                     height: 26px;
                                     border-radius: 13px;
                                     background: #ff465524;
-                                    border-width: 1px;
-                                    border-color: Theme.accent;
+                                    border-width: 0px;
+                                    border-color: transparent;
                                     HorizontalLayout {
                                         padding-left: 10px;
                                         padding-right: 10px;
@@ -455,10 +473,10 @@ export component AppWindow inherits Window {
                         ? (Theme.dark-mode ? #2a1f27 : Theme.accent-soft)
                         : Theme.surface-raised;
                     border-width: 1px;
-                    border-color: root.auto-mode ? Theme.accent : Theme.border-strong;
+                    border-color: root.auto-mode ? Theme.accent : transparent;
                     drop-shadow-blur: 0px;
                     drop-shadow-color: root.auto-mode ? Theme.shadow-medium : Theme.shadow-soft;
-                    animate border-color { duration: 180ms; easing: ease-out; }
+                    animate border-color { duration: Theme.motion-180; easing: ease-out; }
 
                     HorizontalLayout {
                         padding-left: 16px;
@@ -476,7 +494,7 @@ export component AppWindow inherits Window {
                                 background: root.auto-mode
                                     ? (root.game-running ? Theme.success : Theme.accent)
                                     : Theme.text-muted;
-                                animate background { duration: 160ms; }
+                                animate background { duration: Theme.motion-160; }
                             }
                         }
                         VerticalLayout {
@@ -655,7 +673,7 @@ export component AppWindow inherits Window {
                                     background: row-touch.has-hover ? Theme.hover-bg : Theme.surface;
                                     border-width: 1px;
                                     border-color: row-touch.has-hover ? Theme.border-strong : Theme.border;
-                                    animate background, border-color { duration: 120ms; easing: ease-out; }
+                                    animate background, border-color { duration: Theme.motion-120; easing: ease-out; }
 
                                     row-touch := TouchArea {
                                         mouse-cursor: pointer;
@@ -701,18 +719,18 @@ export component AppWindow inherits Window {
                                     spacing: 8px;
                                     alignment: start;
                                     Text { text: "X"; color: Theme.text-secondary; font-family: Theme.font-family; vertical-alignment: center; }
-                                    SpinBox {
+                                    CompactSpinBox {
                                         minimum: 1;
                                         maximum: 16000;
                                         value <=> root.target-width;
-                                        width: 110px;
+                                        width: 92px;
                                     }
                                     Text { text: "Y"; color: Theme.text-secondary; font-family: Theme.font-family; vertical-alignment: center; }
-                                    SpinBox {
+                                    CompactSpinBox {
                                         minimum: 1;
                                         maximum: 16000;
                                         value <=> root.target-height;
-                                        width: 110px;
+                                        width: 92px;
                                     }
                                 }
                             }
@@ -779,8 +797,8 @@ export component AppWindow inherits Window {
                                         enabled: root.notify-enabled;
                                     }
                                     Text { text: "停留"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
-                                    SpinBox {
-                                        width: 80px;
+                                    CompactSpinBox {
+                                        width: 64px;
                                         minimum: 1;
                                         maximum: 20;
                                         value <=> root.notify-duration-secs;
@@ -892,6 +910,22 @@ export component AppWindow inherits Window {
                     }
                 }
 
+            }
+        }
+
+        // —— 明暗切换涟漪层 ——
+        if root.theme-transition-active: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            clip: true;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.theme-transition-image;
+                image-fit: fill;
             }
         }
     }
@@ -1155,8 +1189,8 @@ export component AppWindow inherits Window {
                             border-color: gh-ta.has-hover ? Theme.accent : Theme.border-strong;
                             background: gh-ta.pressed ? Theme.surface-pressed
                                 : (gh-ta.has-hover ? Theme.accent-soft : Theme.surface);
-                            animate background { duration: 100ms; }
-                            animate border-color { duration: 100ms; }
+                            animate background { duration: Theme.motion-100; }
+                            animate border-color { duration: Theme.motion-100; }
 
                             Rectangle {
                                 x: 10px;

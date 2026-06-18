@@ -1,18 +1,29 @@
 // 集中式主题：所有颜色 / 圆角 / 字体 / 间距都从这里取，组件不再写死色值。
 // 主色采用 VALORANT 品牌红 #ff4655。
 //
-// 明暗切换动画：用一个随 dark-mode 平滑过渡的因子 t（0=浅色, 1=深色），
-// 所有颜色用 浅色.mix(深色, t) 计算，于是切换时全部颜色统一淡入淡出。
+// 明暗切换动画：用一个主题因子 t（0=浅色, 1=深色），
+// 所有颜色用 浅色.mix(深色, t) 计算，支持常规淡入和主窗口涟漪揭示。
 
 export global Theme {
     // 是否暗色（本工具默认暗色，开关绑定此属性）。
     in property <bool> dark-mode: true;
+    // 截取涟漪过渡两端画面时临时关闭控件自身动画，避免截图半旧半新。
+    in property <bool> instant-theme: false;
 
     // 明暗因子，作为各颜色 `(浅色).mix(深色, t)` 的混合权重。
     // 注意 Slint 的 mix：factor 是「第一个颜色(浅色)」的权重 —— t=1 → 浅色，t=0 → 深色。
-    // 因此 dark-mode=true（深色主题）需要 t=0，反之 t=1。直接由 dark-mode 派生，
-    // 保证开关 / 图标 / 配色三者严格一致。
-    out property <float> t: dark-mode ? 0.0 : 1.0;
+    // 因此 dark-mode=true（深色主题）需要 t=0，反之 t=1。
+    in property <float> preview-t: dark-mode ? 0.0 : 1.0;
+    out property <float> t: preview-t;
+
+    out property <duration> motion-100: instant-theme ? 0ms : 100ms;
+    out property <duration> motion-120: instant-theme ? 0ms : 120ms;
+    out property <duration> motion-150: instant-theme ? 0ms : 150ms;
+    out property <duration> motion-160: instant-theme ? 0ms : 160ms;
+    out property <duration> motion-180: instant-theme ? 0ms : 180ms;
+    out property <duration> motion-200: instant-theme ? 0ms : 200ms;
+    out property <duration> motion-220: instant-theme ? 0ms : 220ms;
+    out property <duration> motion-240: instant-theme ? 0ms : 240ms;
 
     // —— 背景层级 ——
     out property <color> background: (#f3f4f6).mix(#11141a, t);     // 窗口底色

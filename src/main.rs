@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 #[cfg(windows)]
 use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
@@ -28,6 +28,8 @@ const AUTOSTART_VALUE_NAME: &str = "ValStretch";
 const TOAST_WIDTH: f32 = 380.0;
 const TOAST_HEIGHT: f32 = 64.0;
 const TOAST_MARGIN: f32 = 24.0;
+const THEME_RIPPLE_DURATION: Duration = Duration::from_millis(650);
+const THEME_RIPPLE_FRAME: Duration = Duration::from_millis(33);
 
 #[cfg(windows)]
 struct TrayState {
@@ -613,15 +615,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ---- 明暗切换：把主题同步到独立的通知窗口 ----
+    let theme_anim_gen = Arc::new(AtomicU64::new(0));
+    let theme_anim_timer: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
+
+    // ---- 明暗切换：主窗口做涟漪过渡，并把主题同步到独立的通知窗口 ----
     {
         let toast_weak = toast.as_weak();
         let ui_weak = ui.as_weak();
+        let theme_anim_gen = theme_anim_gen.clone();
+        let theme_anim_timer = theme_anim_timer.clone();
         ui.on_theme_toggled(move |dark| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let old_dark = ui.get_dark_mode();
+            if old_dark == dark {
+                return;
+            }
+
+            let my_gen = theme_anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
+
+            ui.set_theme_ripple_radius(0.0);
+            let old_snapshot = match ui.window().take_snapshot() {
+                Ok(mut buffer) => {
+                    make_opaque(&mut buffer);
+                    Some(buffer)
+                }
+                Err(e) => {
+                    log::warn!("明暗切换截图失败，使用直接切换: {e}");
+                    None
+                }
+            };
+
+            ui.invoke_sync_theme(dark, true);
             if let Some(t) = toast_weak.upgrade() {
                 t.set_dark_mode(dark);
             }
-            if let Some(ui) = ui_weak.upgrade() {
+
+            let new_snapshot = match ui.window().take_snapshot() {
+                Ok(mut buffer) => {
+                    make_opaque(&mut buffer);
+                    Some(buffer)
+                }
+                Err(e) => {
+                    log::warn!("明暗切换目标截图失败，使用直接切换: {e}");
+                    None
+                }
+            };
+
+            if let (Some(old_snapshot), Some(new_snapshot)) = (old_snapshot, new_snapshot) {
+                start_theme_ripple(
+                    &ui,
+                    old_snapshot,
+                    new_snapshot,
+                    dark,
+                    my_gen,
+                    theme_anim_gen.clone(),
+                    theme_anim_timer.clone(),
+                );
+            } else {
+                finish_theme_transition(&ui, dark);
                 save_settings(&ui);
             }
         });
@@ -994,6 +1047,135 @@ fn force_full_repaint(window: &slint::Window) {
     // and clears the partial-rendering cache before we request the visible redraw.
     let _ = window.take_snapshot();
     window.request_redraw();
+}
+
+fn start_theme_ripple(
+    ui: &AppWindow,
+    old_snapshot: SharedPixelBuffer<Rgba8Pixel>,
+    new_snapshot: SharedPixelBuffer<Rgba8Pixel>,
+    dark: bool,
+    my_gen: u64,
+    theme_anim_gen: Arc<AtomicU64>,
+    theme_anim_timer: Rc<RefCell<Option<slint::Timer>>>,
+) {
+    let width = old_snapshot.width();
+    let height = old_snapshot.height();
+    if width == 0 || height == 0 {
+        finish_theme_transition(ui, dark);
+        save_settings(ui);
+        return;
+    }
+
+    let center_x = ui.get_theme_ripple_x();
+    let center_y = ui.get_theme_ripple_y();
+    let scale = ui.window().scale_factor();
+    let logical_width = width as f32 / scale;
+    let logical_height = height as f32 / scale;
+    let max_dx = center_x.max(logical_width - center_x);
+    let max_dy = center_y.max(logical_height - center_y);
+    let max_radius = (max_dx * max_dx + max_dy * max_dy).sqrt() + 2.0;
+
+    if let Some(timer) = theme_anim_timer.borrow_mut().take() {
+        timer.stop();
+    }
+
+    ui.set_theme_transition_image(Image::from_rgba8(old_snapshot.clone()));
+    ui.set_theme_transition_active(true);
+    ui.set_theme_ripple_radius(0.0);
+
+    let ui_weak = ui.as_weak();
+    let theme_anim_timer_cb = theme_anim_timer.clone();
+    let started = Instant::now();
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, THEME_RIPPLE_FRAME, move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            stop_theme_ripple_timer(&theme_anim_timer_cb);
+            return;
+        };
+        if theme_anim_gen.load(Ordering::SeqCst) != my_gen {
+            stop_theme_ripple_timer(&theme_anim_timer_cb);
+            return;
+        }
+
+        let elapsed = started.elapsed();
+        let progress = (elapsed.as_secs_f32() / THEME_RIPPLE_DURATION.as_secs_f32()).min(1.0);
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        let radius = max_radius * eased;
+
+        if progress >= 1.0 {
+            finish_theme_transition(&ui, dark);
+            save_settings(&ui);
+            stop_theme_ripple_timer(&theme_anim_timer_cb);
+            return;
+        }
+
+        ui.set_theme_ripple_radius(radius);
+        ui.set_theme_transition_image(Image::from_rgba8(composite_theme_ripple(
+            &old_snapshot,
+            &new_snapshot,
+            center_x,
+            center_y,
+            scale,
+            radius,
+        )));
+    });
+
+    *theme_anim_timer.borrow_mut() = Some(timer);
+}
+
+fn stop_theme_ripple_timer(theme_anim_timer: &Rc<RefCell<Option<slint::Timer>>>) {
+    if let Some(timer) = theme_anim_timer.borrow_mut().take() {
+        timer.stop();
+    }
+}
+
+fn finish_theme_transition(ui: &AppWindow, dark: bool) {
+    if ui.get_dark_mode() != dark {
+        ui.invoke_sync_theme(dark, true);
+    }
+    ui.set_theme_transition_active(false);
+    ui.set_theme_transition_image(Image::default());
+    ui.invoke_sync_theme_motion(false);
+}
+
+fn composite_theme_ripple(
+    old_snapshot: &SharedPixelBuffer<Rgba8Pixel>,
+    new_snapshot: &SharedPixelBuffer<Rgba8Pixel>,
+    center_x: f32,
+    center_y: f32,
+    scale: f32,
+    radius: f32,
+) -> SharedPixelBuffer<Rgba8Pixel> {
+    let width = old_snapshot.width();
+    let height = old_snapshot.height();
+    let mut frame = old_snapshot.clone();
+
+    let center_x = center_x * scale;
+    let center_y = center_y * scale;
+    let radius = radius * scale;
+    let radius_sq = radius * radius;
+    let old_pixels = frame.make_mut_slice();
+    let new_pixels = new_snapshot.as_slice();
+
+    for y in 0..height {
+        let dy = y as f32 + 0.5 - center_y;
+        let row_start = (y * width) as usize;
+        for x in 0..width {
+            let dx = x as f32 + 0.5 - center_x;
+            if dx * dx + dy * dy <= radius_sq {
+                let idx = row_start + x as usize;
+                old_pixels[idx] = new_pixels[idx];
+            }
+        }
+    }
+
+    frame
+}
+
+fn make_opaque(buffer: &mut SharedPixelBuffer<Rgba8Pixel>) {
+    for pixel in buffer.make_mut_slice() {
+        pixel.a = u8::MAX;
+    }
 }
 
 #[cfg(windows)]

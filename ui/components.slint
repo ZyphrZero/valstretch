@@ -69,8 +69,8 @@ export component ActionButton inherits Rectangle {
     height: root.btn-height;
     border-radius: root.btn-height / 2;
     border-width: 1px;
-    border-color: root.is-primary ? (root.hovered ? Theme.accent-hover : Theme.accent-pressed)
-        : (root.hovered ? Theme.border-highlight : Theme.border-strong);
+    border-color: root.is-primary ? transparent
+        : (root.hovered ? Theme.border-highlight : transparent);
     opacity: enabled ? 1.0 : 0.55;
     background: !enabled ? (is-primary ? Theme.accent-pressed : Theme.surface-inset)
         : is-primary
@@ -80,9 +80,9 @@ export component ActionButton inherits Rectangle {
     drop-shadow-color: Theme.shadow-soft;
     y: root.pressed ? 1px : 0px;
 
-    animate background { duration: 120ms; easing: ease-out; }
-    animate border-color { duration: 120ms; easing: ease-out; }
-    animate y { duration: 120ms; easing: ease-out; }
+    animate background { duration: Theme.motion-120; easing: ease-out; }
+    animate border-color { duration: Theme.motion-120; easing: ease-out; }
+    animate y { duration: Theme.motion-120; easing: ease-out; }
 
     HorizontalLayout {
         padding-left: root.icon != "" ? 13px : 16px;
@@ -128,15 +128,15 @@ export component PresetChip inherits Rectangle {
     height: 30px;
     border-radius: 15px;
     border-width: 1px;
-    border-color: selected ? Theme.accent : (touch.has-hover ? Theme.border-highlight : Theme.border);
+    border-color: selected ? Theme.accent : (touch.has-hover ? Theme.border-highlight : transparent);
     background: selected ? #ff465524
-        : (touch.pressed ? Theme.surface-pressed : (touch.has-hover ? Theme.surface-raised : Theme.surface));
+        : (touch.pressed ? Theme.surface-pressed : (touch.has-hover ? Theme.hover-bg : Theme.surface-raised));
     drop-shadow-blur: 0px;
     drop-shadow-color: Theme.shadow-soft;
     y: touch.pressed ? 1px : 0px;
 
-    animate background, border-color { duration: 120ms; easing: ease-out; }
-    animate y { duration: 120ms; easing: ease-out; }
+    animate background, border-color { duration: Theme.motion-120; easing: ease-out; }
+    animate y { duration: Theme.motion-120; easing: ease-out; }
 
     HorizontalLayout {
         padding-left: 12px;
@@ -160,6 +160,146 @@ export component PresetChip inherits Rectangle {
     }
 }
 
+// 紧凑数值步进器：避免标准 SpinBox 把上下箭头分散得太远。
+export component CompactSpinBox inherits Rectangle {
+    in-out property <int> value: 0;
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in property <int> step: 1;
+    in property <bool> enabled: true;
+
+    forward-focus: value-input;
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    clip: true;
+    opacity: root.enabled ? 1.0 : 0.55;
+    background: Theme.surface-raised;
+    border-width: 1px;
+    border-color: (value-input.has-focus || dec-touch.has-hover || inc-touch.has-hover) && root.enabled
+        ? Theme.border-highlight
+        : transparent;
+    animate background, border-color { duration: Theme.motion-120; easing: ease-out; }
+
+    changed value => {
+        root.set-text-to-value();
+    }
+
+    function set-text-to-value() {
+        value-input.text = root.value;
+    }
+
+    function update-value(new-value: int) {
+        root.value = min(root.maximum, max(root.minimum, new-value));
+    }
+
+    function finish-editing() {
+        value-input.clear-focus();
+        root.set-text-to-value();
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 0px;
+        spacing: 4px;
+
+        Rectangle {
+            clip: true;
+            horizontal-stretch: 1;
+            value-input := TextInput {
+                width: 100%;
+                height: 100%;
+                text: root.value;
+                color: root.enabled ? Theme.text-primary : Theme.text-muted;
+                font-size: Theme.fs-small;
+                font-family: Theme.font-family;
+                vertical-alignment: center;
+                horizontal-alignment: left;
+                enabled: root.enabled;
+
+                accepted => {
+                    root.set-text-to-value();
+                }
+
+                edited => {
+                    if self.text.is-float() {
+                        root.update-value(self.text.to-float());
+                    } else if self.text != "" {
+                        root.set-text-to-value();
+                    }
+                }
+
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.set-text-to-value();
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            width: 24px;
+            height: 100%;
+            border-radius: 0px;
+            background: Theme.surface-inset;
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: 0px;
+                Rectangle {
+                    width: 24px;
+                    height: 15px;
+                    border-radius: 0px;
+                    background: inc-touch.pressed && root.enabled
+                        ? Theme.surface-pressed
+                        : (inc-touch.has-hover && root.enabled ? Theme.hover-bg : transparent);
+                    animate background { duration: Theme.motion-100; easing: ease-out; }
+                    Text {
+                        text: "\u{E70E}";
+                        font-family: Theme.icon-font;
+                        font-size: 8px;
+                        color: root.enabled ? Theme.text-secondary : Theme.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    inc-touch := TouchArea {
+                        enabled: root.enabled && root.value < root.maximum;
+                        mouse-cursor: self.enabled ? pointer : default;
+                        clicked => {
+                            root.finish-editing();
+                            root.update-value(root.value + root.step);
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 24px;
+                    height: 15px;
+                    border-radius: 0px;
+                    background: dec-touch.pressed && root.enabled
+                        ? Theme.surface-pressed
+                        : (dec-touch.has-hover && root.enabled ? Theme.hover-bg : transparent);
+                    animate background { duration: Theme.motion-100; easing: ease-out; }
+                    Text {
+                        text: "\u{E70D}";
+                        font-family: Theme.icon-font;
+                        font-size: 8px;
+                        color: root.enabled ? Theme.text-secondary : Theme.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    dec-touch := TouchArea {
+                        enabled: root.enabled && root.value > root.minimum;
+                        mouse-cursor: self.enabled ? pointer : default;
+                        clicked => {
+                            root.finish-editing();
+                            root.update-value(root.value - root.step);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // 主题化开关：轨道用主色 / 中性灰，滑块恒为白色（不会随暗色变黑），带滑动动画。
 // 尺寸可参数化（track-width/track-height），默认 44×24，hero 可传更大尺寸。
 export component ToggleSwitch inherits Rectangle {
@@ -174,13 +314,13 @@ export component ToggleSwitch inherits Rectangle {
     height: root.track-height;
     border-radius: root.track-height / 2;
     opacity: root.enabled ? 1.0 : 0.55;
-    background: root.enabled && checked ? Theme.accent : Theme.border-strong;
-    border-width: 1px;
-    border-color: root.enabled && checked ? Theme.accent-pressed : Theme.border-highlight;
+    background: root.enabled && checked ? Theme.accent : Theme.selected-bg;
+    border-width: 0px;
+    border-color: transparent;
     drop-shadow-blur: 4px;
     drop-shadow-color: Theme.shadow-soft;
-    animate background { duration: 150ms; easing: ease-out; }
-    animate border-color { duration: 150ms; easing: ease-out; }
+    animate background { duration: Theme.motion-150; easing: ease-out; }
+    animate border-color { duration: Theme.motion-150; easing: ease-out; }
 
     // 滑块（始终白色）
     Rectangle {
@@ -192,7 +332,7 @@ export component ToggleSwitch inherits Rectangle {
         x: root.checked ? parent.width - self.width - root.knob-inset : root.knob-inset;
         drop-shadow-blur: 4px;
         drop-shadow-color: #00000055;
-        animate x { duration: 150ms; easing: ease-out; }
+        animate x { duration: Theme.motion-150; easing: ease-out; }
     }
 
     touch := TouchArea {
@@ -221,7 +361,7 @@ export component IconButton inherits Rectangle {
         : (root.active ? Theme.accent-soft : transparent);
     border-width: 0px;
     drop-shadow-blur: 0px;
-    animate background { duration: 100ms; }
+    animate background { duration: Theme.motion-100; }
 
     // 让 Text 占满整个按钮矩形再做对齐，避免字体度量超出 ascent 时被裁切（Segoe Fluent Icons 的
     // 齿轮 / 关于 / 关闭等字形偏高，原先靠 vertical-alignment 在小高度按钮里会出现顶部 / 底部缺一像素）。
@@ -280,7 +420,7 @@ export component Toast inherits Rectangle {
     opacity: root.shown ? 1.0 : 0.0;
     // 隐藏时彻底不可见，避免关闭按钮在透明状态下仍拦截点击。
     visible: self.opacity > 0.01;
-    animate opacity { duration: 200ms; easing: ease-out; }
+    animate opacity { duration: Theme.motion-200; easing: ease-out; }
 
     // 卡片：从右侧滑入（透明窗口右侧留白容纳滑动，全程不裁切）。
     Rectangle {
@@ -294,7 +434,7 @@ export component Toast inherits Rectangle {
         drop-shadow-blur: 18px;
         drop-shadow-color: #00000066;
         clip: true;
-        animate x { duration: 240ms; easing: ease-out; }
+        animate x { duration: Theme.motion-240; easing: ease-out; }
 
         HorizontalLayout {
             padding-left: 10px;
@@ -359,8 +499,8 @@ export component SegmentedTabs inherits Rectangle {
     height: 44px;
     border-radius: 22px;
     background: Theme.control-inset;
-    border-width: 1px;
-    border-color: Theme.border-strong;
+    border-width: 0px;
+    border-color: transparent;
     drop-shadow-blur: 0px;
     drop-shadow-color: Theme.shadow-soft;
     clip: true;
@@ -372,12 +512,12 @@ export component SegmentedTabs inherits Rectangle {
         width: (root.width - 8px) / max(root.options.length, 1);
         height: parent.height - 8px;
         background: Theme.surface-raised;
-        border-width: 1px;
-        border-color: Theme.border-highlight;
+        border-width: 0px;
+        border-color: transparent;
         border-radius: 18px;
         drop-shadow-blur: 0px;
         drop-shadow-color: Theme.shadow-medium;
-        animate x { duration: 220ms; easing: ease-in-out; }
+        animate x { duration: Theme.motion-220; easing: ease-in-out; }
     }
 
     HorizontalLayout {
@@ -397,7 +537,7 @@ export component SegmentedTabs inherits Rectangle {
                 font-family: Theme.font-family;
                 horizontal-alignment: center;
                 vertical-alignment: center;
-                animate color { duration: 150ms; }
+                animate color { duration: Theme.motion-150; }
             }
         }
     }
@@ -419,15 +559,15 @@ export component RegionStatusSwitch inherits Rectangle {
     vertical-stretch: 0;
     border-radius: Theme.radius-md;
     background: Theme.control-inset;
-    border-width: 1px;
-    border-color: Theme.border-strong;
+    border-width: 0px;
+    border-color: transparent;
     drop-shadow-blur: 0px;
     drop-shadow-color: Theme.shadow-soft;
     clip: true;
 
     HorizontalLayout {
         padding: 4px;
-        spacing: 0px;
+        spacing: 6px;
 
         for opt[i] in ["国服", "国际服"]: Rectangle {
             property <bool> selected: root.selectable && i == root.current;
@@ -438,7 +578,7 @@ export component RegionStatusSwitch inherits Rectangle {
             border-radius: Theme.radius-sm;
             background: selected ? Theme.selected-bg
                 : (status-touch.has-hover && root.selectable ? Theme.hover-bg : transparent);
-            animate background { duration: 120ms; easing: ease-out; }
+            animate background { duration: Theme.motion-120; easing: ease-out; }
 
             status-touch := TouchArea {
                 enabled: root.selectable;
@@ -452,14 +592,14 @@ export component RegionStatusSwitch inherits Rectangle {
 
             Rectangle {
                 visible: selected;
-                x: 12px;
+                x: 16px;
                 y: parent.height - 3px;
-                width: parent.width - 24px;
+                width: parent.width - 32px;
                 height: 2px;
                 border-radius: 1px;
                 background: Theme.accent;
-                animate x { duration: 120ms; easing: ease-out; }
-                animate width { duration: 120ms; easing: ease-out; }
+                animate x { duration: Theme.motion-120; easing: ease-out; }
+                animate width { duration: Theme.motion-120; easing: ease-out; }
             }
 
             HorizontalLayout {
@@ -481,7 +621,7 @@ export component RegionStatusSwitch inherits Rectangle {
                         height: 7px;
                         border-radius: 4px;
                         background: ready ? Theme.success : Theme.text-muted;
-                        animate background { duration: 150ms; easing: ease-out; }
+                        animate background { duration: Theme.motion-150; easing: ease-out; }
                     }
                 }
 
@@ -493,7 +633,7 @@ export component RegionStatusSwitch inherits Rectangle {
                     font-family: Theme.font-family;
                     vertical-alignment: center;
                     horizontal-stretch: 0;
-                    animate color { duration: 150ms; easing: ease-out; }
+                    animate color { duration: Theme.motion-150; easing: ease-out; }
                 }
 
                 Text {
@@ -504,7 +644,7 @@ export component RegionStatusSwitch inherits Rectangle {
                     vertical-alignment: center;
                     overflow: elide;
                     horizontal-stretch: 1;
-                    animate color { duration: 150ms; easing: ease-out; }
+                    animate color { duration: Theme.motion-150; easing: ease-out; }
                 }
             }
         }
@@ -522,8 +662,8 @@ export component RegionSwitch inherits Rectangle {
     height: 38px;
     border-radius: 19px;
     background: Theme.control-inset;
-    border-width: 1px;
-    border-color: Theme.border-strong;
+    border-width: 0px;
+    border-color: transparent;
     drop-shadow-blur: 0px;
     drop-shadow-color: Theme.shadow-soft;
     clip: true;
@@ -534,12 +674,12 @@ export component RegionSwitch inherits Rectangle {
         width: (root.width - 8px) / max(root.options.length, 1);
         height: parent.height - 8px;
         border-radius: 15px;
-        border-width: 1px;
-        border-color: Theme.border-highlight;
+        border-width: 0px;
+        border-color: transparent;
         background: Theme.surface-raised;
         drop-shadow-blur: 0px;
         drop-shadow-color: Theme.shadow-medium;
-        animate x { duration: 220ms; easing: ease-in-out; }
+        animate x { duration: Theme.motion-220; easing: ease-in-out; }
     }
 
     HorizontalLayout {
@@ -561,7 +701,7 @@ export component RegionSwitch inherits Rectangle {
                 font-family: Theme.font-family;
                 horizontal-alignment: center;
                 vertical-alignment: center;
-                animate color { duration: 150ms; }
+                animate color { duration: Theme.motion-150; }
             }
         }
     }
@@ -590,7 +730,7 @@ export component SquareButton inherits Rectangle {
     height: root.size;
     border-radius: root.size / 2;
     border-width: root.ghost ? 0px : 1px;
-    border-color: root.ghost ? transparent : (root.hovered ? Theme.border-highlight : Theme.border-strong);
+    border-color: root.ghost ? transparent : (root.hovered ? Theme.border-highlight : transparent);
     opacity: root.enabled ? 1.0 : 0.55;
     background: root.ghost
         ? transparent
@@ -599,9 +739,9 @@ export component SquareButton inherits Rectangle {
     drop-shadow-blur: root.ghost ? 0px : (root.hovered ? 3px : 0px);
     drop-shadow-color: Theme.shadow-soft;
     y: root.pressed ? 1px : 0px;
-    animate background { duration: 120ms; easing: ease-out; }
-    animate border-color { duration: 120ms; easing: ease-out; }
-    animate y { duration: 120ms; easing: ease-out; }
+    animate background { duration: Theme.motion-120; easing: ease-out; }
+    animate border-color { duration: Theme.motion-120; easing: ease-out; }
+    animate y { duration: Theme.motion-120; easing: ease-out; }
 
     Text {
         width: 100%;
