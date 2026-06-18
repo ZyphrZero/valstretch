@@ -415,7 +415,8 @@ export component RegionStatusSwitch inherits Rectangle {
     in property <int> intl-count: 0;
     callback changed(int);
 
-    height: 46px;
+    height: 40px;
+    vertical-stretch: 0;
     border-radius: Theme.radius-md;
     background: Theme.control-inset;
     border-width: 1px;
@@ -424,25 +425,8 @@ export component RegionStatusSwitch inherits Rectangle {
     drop-shadow-color: Theme.shadow-soft;
     clip: true;
 
-    Rectangle {
-        property <bool> ready: root.current == 0 ? root.cn-ready : root.intl-ready;
-        visible: root.selectable;
-        x: 4px + root.current * (root.width - 8px) / 2;
-        y: 4px;
-        width: (root.width - 8px) / 2;
-        height: parent.height - 8px;
-        border-radius: Theme.radius-sm;
-        border-width: 1px;
-        border-color: self.ready ? Theme.border-highlight : Theme.warning;
-        background: Theme.surface-raised;
-        drop-shadow-blur: 0px;
-        drop-shadow-color: Theme.shadow-medium;
-        animate x { duration: 220ms; easing: ease-in-out; }
-        animate border-color { duration: 150ms; easing: ease-out; }
-    }
-
     HorizontalLayout {
-        padding: 0px;
+        padding: 4px;
         spacing: 0px;
 
         for opt[i] in ["国服", "国际服"]: Rectangle {
@@ -450,6 +434,11 @@ export component RegionStatusSwitch inherits Rectangle {
             property <bool> ready: i == 0 ? root.cn-ready : root.intl-ready;
             property <int> count: i == 0 ? root.cn-count : root.intl-count;
             horizontal-stretch: 1;
+            height: 32px;
+            border-radius: Theme.radius-sm;
+            background: selected ? Theme.selected-bg
+                : (status-touch.has-hover && root.selectable ? Theme.hover-bg : transparent);
+            animate background { duration: 120ms; easing: ease-out; }
 
             status-touch := TouchArea {
                 enabled: root.selectable;
@@ -461,44 +450,61 @@ export component RegionStatusSwitch inherits Rectangle {
                 }
             }
 
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 10px;
-                spacing: 8px;
+            Rectangle {
+                visible: selected;
+                x: 12px;
+                y: parent.height - 3px;
+                width: parent.width - 24px;
+                height: 2px;
+                border-radius: 1px;
+                background: Theme.accent;
+                animate x { duration: 120ms; easing: ease-out; }
+                animate width { duration: 120ms; easing: ease-out; }
+            }
 
-                VerticalLayout {
-                    alignment: center;
+            HorizontalLayout {
+                height: 32px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 7px;
+                alignment: center;
+
+                Rectangle {
+                    width: 8px;
+                    height: 32px;
                     horizontal-stretch: 0;
+                    background: transparent;
                     Rectangle {
-                        width: 8px;
-                        height: 8px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 7px;
+                        height: 7px;
                         border-radius: 4px;
-                        background: ready ? Theme.success : (selected ? Theme.warning : Theme.text-muted);
+                        background: ready ? Theme.success : Theme.text-muted;
                         animate background { duration: 150ms; easing: ease-out; }
                     }
                 }
 
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 1px;
-                    Text {
-                        text: opt;
-                        color: selected ? (ready ? Theme.accent : Theme.warning) : Theme.text-secondary;
-                        font-size: Theme.fs-body;
-                        font-weight: selected ? 800 : 600;
-                        font-family: Theme.font-family;
-                        vertical-alignment: center;
-                        animate color { duration: 150ms; easing: ease-out; }
-                    }
-                    Text {
-                        text: ready ? "Detected · \{count}" : "Not Detected";
-                        color: ready ? Theme.success : Theme.text-muted;
-                        font-size: Theme.fs-tiny;
-                        font-family: Theme.font-family;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        animate color { duration: 150ms; easing: ease-out; }
-                    }
+                Text {
+                    text: opt;
+                    color: selected ? Theme.accent : Theme.text-secondary;
+                    font-size: Theme.fs-small;
+                    font-weight: selected ? 800 : 700;
+                    font-family: Theme.font-family;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                    animate color { duration: 150ms; easing: ease-out; }
+                }
+
+                Text {
+                    text: ready ? "Detected · \{count}" : "Not Detected";
+                    color: ready ? Theme.success : Theme.text-muted;
+                    font-size: Theme.fs-tiny;
+                    font-family: Theme.font-family;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    animate color { duration: 150ms; easing: ease-out; }
                 }
             }
         }
