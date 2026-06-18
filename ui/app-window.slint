@@ -30,7 +30,8 @@ export component AppWindow inherits Window {
     in-out property <bool> auto-mode: false;
 
     in property <string> status-text: "空闲";
-    // 通知类型：与 status-text 配套由 Rust 设置（先设类型再设文案，触发 toast 时取到正确类型）。
+    // 状态文案与通知类型：由 Rust 设置。屏幕通知改由 Rust 在 set_status 中显式触发，
+    // 不再经 changed status-text 联动（后者经 ChangeTracker 异步执行，无法按需抑制）。
     in-out property <ToastKind> toast-type: info;
     in property <string> current-res: "未知";
     in property <string> original-res: "未知";
@@ -141,13 +142,8 @@ export component AppWindow inherits Window {
         "轻量原生，内存占用低、启动快",
     ];
 
-    // 状态变化时，弹出独立的屏幕通知窗口（由 Rust 驱动，不再压在面板之上）。
-    // 通知开关关闭时不弹出。
-    changed status-text => {
-        if (root.notify-enabled) {
-            root.show-toast(root.status-text, root.toast-type);
-        }
-    }
+    // 状态文案仅用于面板显示；屏幕通知由 Rust 在 set_status 中按需显式触发
+    // （绑定 changed status-text 会经 ChangeTracker 异步执行，无法在「启动恢复」等场景抑制）。
 
     // 进入二级页面 / 弹窗时切到紧凑的 500px（内部用 ScrollView 承载溢出），收起回 350px。
     changed expanded => {

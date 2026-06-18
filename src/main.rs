@@ -312,7 +312,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let monitor_slot = monitor_slot.clone();
         ui.on_auto_mode_toggled(move |checked| {
             let ui = ui_weak.unwrap();
-            set_auto_mode(&ui, &monitor_slot, checked);
+            // 手动切换：需要弹通知反馈给用户。
+            set_auto_mode(&ui, &monitor_slot, checked, true);
         });
     }
 
@@ -612,7 +613,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let monitor_slot = monitor_slot.clone();
         slint::Timer::single_shot(Duration::from_millis(0), move || {
             if let Some(ui) = ui_weak.upgrade() {
-                set_auto_mode(&ui, &monitor_slot, true);
+                // 静默恢复：自动模式是上次会话遗留的开启状态，无需再次弹通知打扰用户。
+                // 状态文案仍会更新（面板显示当前状态），仅不触发屏幕通知。
+                set_auto_mode(&ui, &monitor_slot, true, false);
             }
         });
     }
@@ -653,7 +656,15 @@ fn block_auto_mode(ui: &AppWindow, hint: &str, log: &str) {
 }
 
 /// 开启 / 关闭自动模式，并把最终状态保存到应用自己的 settings.json。
-fn set_auto_mode(ui: &AppWindow, monitor_slot: &Rc<RefCell<Option<Monitor>>>, checked: bool) {
+///
+/// `notify` 为 true 时弹屏幕通知（用户手动切换）；为 false 时仅更新面板状态文案，
+/// 用于启动时恢复上次会话遗留的自动模式——用户此前已手动开启，无需再次提示。
+fn set_auto_mode(
+    ui: &AppWindow,
+    monitor_slot: &Rc<RefCell<Option<Monitor>>>,
+    checked: bool,
+    notify: bool,
+) {
     if checked {
         if monitor_slot.borrow().is_some() {
             save_settings(ui);
@@ -710,7 +721,11 @@ fn set_auto_mode(ui: &AppWindow, monitor_slot: &Rc<RefCell<Option<Monitor>>>, ch
         if !ui.get_auto_mode() {
             ui.set_auto_mode(true);
         }
-        set_status(ui, "自动模式已开启，等待游戏启动…", ToastKind::Info);
+        if notify {
+            set_status(ui, "自动模式已开启，等待游戏启动…", ToastKind::Info);
+        } else {
+            set_status_silent(ui, "自动模式已开启，等待游戏启动…", ToastKind::Info);
+        }
         push_log(ui, "自动模式已开启。");
         save_settings(ui);
     } else {
@@ -720,7 +735,11 @@ fn set_auto_mode(ui: &AppWindow, monitor_slot: &Rc<RefCell<Option<Monitor>>>, ch
         if ui.get_auto_mode() {
             ui.set_auto_mode(false);
         }
-        set_status(ui, "自动模式已关闭", ToastKind::Info);
+        if notify {
+            set_status(ui, "自动模式已关闭", ToastKind::Info);
+        } else {
+            set_status_silent(ui, "自动模式已关闭", ToastKind::Info);
+        }
         push_log(ui, "自动模式已关闭。");
         save_settings(ui);
     }
@@ -1112,9 +1131,19 @@ fn wide_null(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 设置状态文案并触发对应类型的屏幕通知（先写 toast-type 再写 status-text，
-/// 保证 changed status-text 处理取到正确的通知类型）。
+/// 设置状态文案，并在「通知开关」开启时显式触发对应类型的屏幕通知。
+///
+/// 通知由 Rust 在此显式触发（而非绑定 status-text 的 changed 处理器）——后者经
+/// Slint ChangeTracker 异步执行，无法在「启动恢复」等场景按需抑制。
 fn set_status(ui: &AppWindow, text: &str, kind: ToastKind) {
+    set_status_silent(ui, text, kind);
+    if ui.get_notify_enabled() {
+        ui.invoke_show_toast(text.into(), kind);
+    }
+}
+
+/// 仅更新状态文案与类型，不弹通知（用于启动恢复等无需打扰用户的场景）。
+fn set_status_silent(ui: &AppWindow, text: &str, kind: ToastKind) {
     ui.set_toast_type(kind);
     ui.set_status_text(text.into());
 }
