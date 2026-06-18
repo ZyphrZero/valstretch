@@ -13,8 +13,10 @@ pub struct Settings {
     pub config_root_cn: String,
     /// 国际服 VALORANT 本地配置数据目录。
     pub config_root_intl: String,
-    /// 当前路径槽：0=国服 1=国际服。
+    /// 高级设置中的当前路径槽：0=国服 1=国际服。
     pub config_region: i32,
+    /// 主页手动模式当前操作区服：0=国服 1=国际服。
+    pub manual_config_region: i32,
     /// 目标分辨率宽。
     pub width: u32,
     /// 目标分辨率高。
@@ -48,6 +50,7 @@ impl Default for Settings {
             config_root_cn: String::new(),
             config_root_intl: String::new(),
             config_region: 0,
+            manual_config_region: 0,
             // 默认 1440x1080：经典 4:3 拉伸，属标准模式，无需新增自定义分辨率。
             width: 1440,
             height: 1080,
@@ -95,6 +98,7 @@ mod tests {
         assert_eq!(settings.config_root_cn, "");
         assert_eq!(settings.config_root_intl, "");
         assert_eq!(settings.config_region, 0);
+        assert_eq!(settings.manual_config_region, 0);
         assert_eq!(settings.launch_at_startup, false);
         assert_eq!(settings.startup_minimized_to_tray, false);
         assert_eq!(settings.close_to_tray, false);
@@ -122,6 +126,7 @@ mod tests {
             "config_root_cn": "",
             "config_root_intl": "",
             "config_region": 0,
+            "manual_config_region": 0,
             "width": 1440,
             "height": 1080,
             "auto_mode": false,
@@ -195,6 +200,12 @@ mod tests {
         .validate()
         .is_err());
         assert!(Settings {
+            manual_config_region: 2,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
             notify_position: 6,
             ..Settings::default()
         }
@@ -225,6 +236,17 @@ mod tests {
         .validate()
         .is_err());
     }
+
+    #[test]
+    fn auto_mode_allows_empty_current_root_when_region_root_exists() {
+        assert!(Settings {
+            config_root_cn: "C:\\Tencent Games\\VALORANT\\live".to_string(),
+            auto_mode: true,
+            ..Settings::default()
+        }
+        .validate()
+        .is_ok());
+    }
 }
 
 impl Settings {
@@ -251,8 +273,8 @@ impl Settings {
             return Ok(settings);
         }
 
-        let s = std::fs::read_to_string(p)
-            .with_context(|| format!("读取设置失败: {}", p.display()))?;
+        let s =
+            std::fs::read_to_string(p).with_context(|| format!("读取设置失败: {}", p.display()))?;
         let value: serde_json::Value =
             serde_json::from_str(&s).with_context(|| format!("解析设置失败: {}", p.display()))?;
         let obj = value
@@ -266,6 +288,7 @@ impl Settings {
             config_root_cn: load_field(obj, "config_root_cn", String::new(), &mut repaired)?,
             config_root_intl: load_field(obj, "config_root_intl", String::new(), &mut repaired)?,
             config_region: load_field(obj, "config_region", 0, &mut repaired)?,
+            manual_config_region: load_field(obj, "manual_config_region", 0, &mut repaired)?,
             width: load_field(obj, "width", 1440, &mut repaired)?,
             height: load_field(obj, "height", 1080, &mut repaired)?,
             auto_mode: load_field(obj, "auto_mode", false, &mut repaired)?,
@@ -313,6 +336,13 @@ impl Settings {
             );
         }
 
+        if self.manual_config_region != 0 && self.manual_config_region != 1 {
+            bail!(
+                "manual_config_region 必须是 0（国服）或 1（国际服），当前值: {}",
+                self.manual_config_region
+            );
+        }
+
         if !(0..=5).contains(&self.notify_position) {
             bail!(
                 "notify_position 必须在 0..=5 范围内，当前值: {}",
@@ -331,8 +361,12 @@ impl Settings {
         validate_optional_absolute_path("config_root_cn", &self.config_root_cn)?;
         validate_optional_absolute_path("config_root_intl", &self.config_root_intl)?;
 
-        if self.auto_mode && self.config_root.is_empty() {
-            bail!("auto_mode 为 true 时 config_root 不能为空");
+        if self.auto_mode
+            && self.config_root.is_empty()
+            && self.config_root_cn.is_empty()
+            && self.config_root_intl.is_empty()
+        {
+            bail!("auto_mode 为 true 时至少需要一个区服路径不为空");
         }
 
         if self.startup_minimized_to_tray && !self.launch_at_startup {
@@ -366,6 +400,7 @@ fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Re
         "config_root_cn",
         "config_root_intl",
         "config_region",
+        "manual_config_region",
         "width",
         "height",
         "auto_mode",

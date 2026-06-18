@@ -1,6 +1,6 @@
 import { LineEdit, SpinBox, ScrollView, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionSwitch, SquareButton, FieldLabel, Dialog, ToastKind } from "components.slint";
+import { ActionButton, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, Dialog, ToastKind } from "components.slint";
 
 // 分辨率预设：宽 / 高。
 struct Preset {
@@ -20,14 +20,16 @@ export component AppWindow inherits Window {
     preferred-width: 380px;
     min-width: 380px;
     max-width: 380px;
-    preferred-height: 330px;
-    min-height: 350px;
+    preferred-height: 386px;
+    min-height: 406px;
 
     // ---- 与 Rust 交互的属性（名称保持不变） ----
     in-out property <string> config-root;
     in-out property <string> config-root-cn;
     in-out property <string> config-root-intl;
     in-out property <int> config-region: 0;
+    in-out property <int> manual-config-region: 0;
+    in-out property <bool> syncing-config-root-from-region: false;
     in-out property <bool> auto-configuring: false;
     in-out property <int> target-width: 1440;
     in-out property <int> target-height: 1080;
@@ -41,11 +43,14 @@ export component AppWindow inherits Window {
     in property <string> original-res: "未知";
     in-out property <string> log-text;
     in property <[string]> ini-files;
+    in property <bool> config-ready-cn: false;
+    in property <bool> config-ready-intl: false;
+    in property <int> config-count-cn: 0;
+    in property <int> config-count-intl: 0;
     in property <bool> game-running: false;
 
     // ---- 回调（名称保持不变） ----
     callback browse-folder();
-    callback detect-files();
     callback config-root-changed();
     callback config-region-changed();
     callback auto-configure();
@@ -123,6 +128,8 @@ export component AppWindow inherits Window {
     property <[string]> notify-pos-options: ["右下角", "右上角", "左下角", "左上角", "顶部居中", "底部居中"];
     // VALORANT 发行区服路径槽：0=国服 1=国际服
     property <[string]> config-region-options: ["国服", "国际服"];
+    property <bool> current-config-ready: root.manual-config-region == 0 ? root.config-ready-cn : root.config-ready-intl;
+    property <int> current-config-count: root.manual-config-region == 0 ? root.config-count-cn : root.config-count-intl;
     property <string> config-root-placeholder: root.config-region == 0
         ? "例如: F:\\Tencent Games\\VALORANT\\live"
         : "例如: C:\\Users\\用户名\\AppData\\Local\\VALORANT";
@@ -139,14 +146,17 @@ export component AppWindow inherits Window {
         root.persist-settings();
     }
     changed config-region => {
+        root.syncing-config-root-from-region = true;
         root.config-root = root.config-region == 0 ? root.config-root-cn : root.config-root-intl;
         root.config-region-changed();
+        root.syncing-config-root-from-region = false;
         root.persist-settings();
     }
     changed target-width => { root.persist-settings(); }
     changed target-height => { root.persist-settings(); }
     changed auto-mode => { root.persist-settings(); }
     changed mode => { root.persist-settings(); }
+    changed manual-config-region => { root.persist-settings(); }
     changed show-log => { root.persist-settings(); }
     changed launch-at-startup => { root.persist-settings(); }
     changed startup-minimized-to-tray => { root.persist-settings(); }
@@ -172,9 +182,9 @@ export component AppWindow inherits Window {
     // 状态文案仅用于面板显示；屏幕通知由 Rust 在 set_status 中按需显式触发
     // （绑定 changed status-text 会经 ChangeTracker 异步执行，无法在「启动恢复」等场景抑制）。
 
-    // 进入二级页面 / 较高弹窗时切到紧凑的 500px（内部用 ScrollView 承载溢出），收起回 350px。
+    // 进入二级页面 / 较高弹窗时切到紧凑的 500px（内部用 ScrollView 承载溢出），收起回 406px。
     changed expanded => {
-        root.resize-panel(root.expanded ? 500px : 350px);
+        root.resize-panel(root.expanded ? 500px : 406px);
     }
 
     // 整窗外框：圆角 + 1px 描边，clip 让内部(含标题栏)裁出圆角
@@ -304,8 +314,8 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 preferred-width: 380px;
                 min-width: 380px;
-                preferred-height: root.expanded ? 466px : 316px;
-                min-height: root.expanded ? 466px : 316px;
+                preferred-height: root.expanded ? 466px : 372px;
+                min-height: root.expanded ? 466px : 372px;
                 VerticalLayout {
                     width: 100%;
                     height: 100%;
@@ -320,6 +330,17 @@ export component AppWindow inherits Window {
                     options: ["自动", "手动"];
                     current: root.mode;
                     changed(i) => { root.mode = i; }
+                }
+
+                // —— 区服配置状态（自动页只读展示；手动页可切换当前操作区服） ——
+                if !root.advanced-page: RegionStatusSwitch {
+                    current: root.manual-config-region;
+                    selectable: root.mode == 1;
+                    cn-ready: root.config-ready-cn;
+                    intl-ready: root.config-ready-intl;
+                    cn-count: root.config-count-cn;
+                    intl-count: root.config-count-intl;
+                    changed(i) => { root.manual-config-region = i; }
                 }
 
                 // —— 目标分辨率（标签 + 预设，仅主页显示） ——
@@ -515,13 +536,13 @@ export component AppWindow inherits Window {
                             icon: "\u{E73E}";
                             kind: "primary";
                             btn-height: 44px;
-                            enabled: root.ini-files.length > 0;
-                            force-touch-enabled: root.ini-files.length == 0;
+                            enabled: root.current-config-ready;
+                            force-touch-enabled: !root.current-config-ready;
                             clicked => {
-                                if (root.ini-files.length > 0) {
+                                if (root.current-config-ready) {
                                     root.apply-config();
                                 } else {
-                                    root.hint-text = "请先在「高级设置」里填写 VALORANT 安装或配置目录，并点击「检测配置」。";
+                                    root.hint-text = "当前区服未检测到配置文件。请在「高级设置」中填写路径或使用「自动检测」，或切换到已配置区服。";
                                     root.need-dir-hint = true;
                                 }
                             }
@@ -531,16 +552,16 @@ export component AppWindow inherits Window {
                             icon-size: 24px;
                             size: 50px;
                             hit-size: 34px;
-                            enabled: root.ini-files.length > 0;
-                            force-touch-enabled: root.ini-files.length == 0;
+                            enabled: root.current-config-ready;
+                            force-touch-enabled: !root.current-config-ready;
                             ghost: true;
                             accent-on-hover: true;
                             icon-weight: 800;
                             clicked => {
-                                if (root.ini-files.length > 0) {
+                                if (root.current-config-ready) {
                                     root.restore-config();
                                 } else {
-                                    root.hint-text = "请先在「高级设置」里填写 VALORANT 安装或配置目录，并点击「检测配置」。";
+                                    root.hint-text = "当前区服未检测到配置文件。请在「高级设置」中填写路径或使用「自动检测」，或切换到已配置区服。";
                                     root.need-dir-hint = true;
                                 }
                             }
@@ -603,21 +624,12 @@ export component AppWindow inherits Window {
                                         clicked => { root.browse-folder(); }
                                     }
                                     ActionButton {
-                                        text: root.auto-configuring ? "Loading" : "自动配置";
-                                        icon: "\u{E721}";
-                                        horizontal-stretch: 1;
-                                        enabled: !root.auto-configuring;
-                                        clicked => { root.auto-configure(); }
-                                    }
-                                }
-                                HorizontalLayout {
-                                    ActionButton {
-                                        text: "检测配置";
+                                        text: root.auto-configuring ? "检测中" : "自动检测";
                                         icon: "\u{E721}";
                                         kind: "primary";
                                         horizontal-stretch: 1;
-                                        enabled: root.config-root != "";
-                                        clicked => { root.detect-files(); }
+                                        enabled: !root.auto-configuring;
+                                        clicked => { root.auto-configure(); }
                                     }
                                 }
                                 Text {
@@ -634,7 +646,7 @@ export component AppWindow inherits Window {
                                     border-width: 1px;
                                     border-color: Theme.border-strong;
                                     Text {
-                                        text: "填写安装/配置目录后点「检测配置」";
+                                        text: "填写安装/配置目录后自动检测";
                                         color: Theme.text-muted;
                                         font-size: Theme.fs-tiny;
                                         font-family: Theme.font-family;

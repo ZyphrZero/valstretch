@@ -405,6 +405,108 @@ export component SegmentedTabs inherits Rectangle {
     accessible-role: tab;
 }
 
+// 主界面区服配置状态：显示每个区服是否已检测到 ini，并可切换当前手动操作区服。
+export component RegionStatusSwitch inherits Rectangle {
+    in property <int> current: 0;
+    in property <bool> selectable: true;
+    in property <bool> cn-ready: false;
+    in property <bool> intl-ready: false;
+    in property <int> cn-count: 0;
+    in property <int> intl-count: 0;
+    callback changed(int);
+
+    height: 46px;
+    border-radius: Theme.radius-md;
+    background: Theme.control-inset;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    drop-shadow-blur: 0px;
+    drop-shadow-color: Theme.shadow-soft;
+    clip: true;
+
+    Rectangle {
+        property <bool> ready: root.current == 0 ? root.cn-ready : root.intl-ready;
+        visible: root.selectable;
+        x: 4px + root.current * (root.width - 8px) / 2;
+        y: 4px;
+        width: (root.width - 8px) / 2;
+        height: parent.height - 8px;
+        border-radius: Theme.radius-sm;
+        border-width: 1px;
+        border-color: self.ready ? Theme.border-highlight : Theme.warning;
+        background: Theme.surface-raised;
+        drop-shadow-blur: 0px;
+        drop-shadow-color: Theme.shadow-medium;
+        animate x { duration: 220ms; easing: ease-in-out; }
+        animate border-color { duration: 150ms; easing: ease-out; }
+    }
+
+    HorizontalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        for opt[i] in ["国服", "国际服"]: Rectangle {
+            property <bool> selected: root.selectable && i == root.current;
+            property <bool> ready: i == 0 ? root.cn-ready : root.intl-ready;
+            property <int> count: i == 0 ? root.cn-count : root.intl-count;
+            horizontal-stretch: 1;
+
+            status-touch := TouchArea {
+                enabled: root.selectable;
+                mouse-cursor: root.selectable ? pointer : default;
+                clicked => {
+                    if (root.selectable) {
+                        root.changed(i);
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                spacing: 8px;
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: ready ? Theme.success : (selected ? Theme.warning : Theme.text-muted);
+                        animate background { duration: 150ms; easing: ease-out; }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: opt;
+                        color: selected ? (ready ? Theme.accent : Theme.warning) : Theme.text-secondary;
+                        font-size: Theme.fs-body;
+                        font-weight: selected ? 800 : 600;
+                        font-family: Theme.font-family;
+                        vertical-alignment: center;
+                        animate color { duration: 150ms; easing: ease-out; }
+                    }
+                    Text {
+                        text: ready ? "Detected · \{count}" : "Not Detected";
+                        color: ready ? Theme.success : Theme.text-muted;
+                        font-size: Theme.fs-tiny;
+                        font-family: Theme.font-family;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        animate color { duration: 150ms; easing: ease-out; }
+                    }
+                }
+            }
+        }
+    }
+
+    accessible-role: tab;
+}
+
 // 设置页区服切换：比首页 SegmentedTabs 更低、更安静，适合嵌在表单区域。
 export component RegionSwitch inherits Rectangle {
     in property <[string]> options;

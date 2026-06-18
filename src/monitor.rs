@@ -130,9 +130,9 @@ where
                             cb(MonitorEvent::Log(ScalingReport::applied_message(n)))
                         }
                         ScalingReport::NoTargets => {}
-                        ScalingReport::Failed(e) => {
-                            cb(MonitorEvent::Error(format!("自动设置 GPU 全屏缩放未成功: {e}")))
-                        }
+                        ScalingReport::Failed(e) => cb(MonitorEvent::Error(format!(
+                            "自动设置 GPU 全屏缩放未成功: {e}"
+                        ))),
                     }
                 }
                 Err(e) => cb(MonitorEvent::Error(format!("应用拉伸配置失败: {e}"))),

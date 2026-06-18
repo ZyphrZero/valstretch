@@ -37,7 +37,7 @@ const LOCAL_DATA_CONFIG_SUBPATH: &[&str] = &["Saved", "Config"];
 /// 用户直接选择 `Saved` 目录时的配置相对路径。
 const SAVED_CONFIG_SUBPATH: &[&str] = &["Config"];
 
-/// 自动配置发现到的国服游戏目录 / 国际服本地配置数据目录。
+/// 自动检测发现到的国服游戏目录 / 国际服本地配置数据目录。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DiscoveredInstallRoots {
     pub cn: Option<PathBuf>,

@@ -1,7 +1,7 @@
 // 发布版（Windows）不弹出控制台窗口。
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -119,6 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_config_root_cn(config_root_cn.clone().into());
     ui.set_config_root_intl(config_root_intl.clone().into());
     ui.set_config_region(saved.config_region);
+    ui.set_manual_config_region(saved.manual_config_region);
     ui.set_config_root(active_config_root.clone().into());
     ui.set_target_width(saved.width as i32);
     ui.set_target_height(saved.height as i32);
@@ -143,16 +144,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => log::warn!("读取当前分辨率失败: {e}"),
     }
 
-    // 启动时若已有保存的安装或配置目录，自动检测一次配置文件，
-    // 让小面板的「应用 / 恢复 / 自动模式」按钮无需先手动「检测」即可使用。
-    {
-        let root = PathBuf::from(active_config_root.clone());
-        if !root.as_os_str().is_empty() {
-            let files = config::find_ini_files(&root);
-            if !files.is_empty() {
-                push_log(&ui, &format!("已自动检测到 {} 个配置文件。", files.len()));
-            }
-            set_ini_files(&ui, &files);
+    // 启动时若已有保存的安装或配置目录，分别自动检测国服 / 国际服配置状态，
+    // 让主页能够直接显示每个区服是否可用。
+    for region in [0, 1] {
+        let files = refresh_ini_files_for_region(&ui, region);
+        if !files.is_empty() {
+            push_log(
+                &ui,
+                &format!(
+                    "已自动检测到{} {} 个配置文件。",
+                    config_region_name(region),
+                    files.len()
+                ),
+            );
         }
     }
 
@@ -163,11 +167,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let saved_res_slot: Rc<RefCell<Option<(u32, u32)>>> = Rc::new(RefCell::new(None));
     let startup_auto_mode = saved.auto_mode;
     let tray_state: Rc<RefCell<Option<TrayState>>> = Rc::new(RefCell::new(None));
-    let syncing_region_slot = Rc::new(Cell::new(false));
 
     push_log(
         &ui,
-        "程序已启动。请填写 VALORANT 安装或配置目录并点击“检测配置文件”。",
+        "程序已启动。请填写 VALORANT 安装或配置目录，或使用“自动检测”。",
     );
 
     // ---- 浏览文件夹 ----
@@ -182,7 +185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ---- 自动配置当前区服的安装或配置目录 ----
+    // ---- 自动检测当前区服的安装或配置目录 ----
     {
         let ui_weak = ui.as_weak();
         ui.on_auto_configure(move || {
@@ -196,7 +199,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_auto_configuring(true);
             push_log(
                 &ui,
-                &format!("正在自动配置{region_name} VALORANT 安装或配置目录..."),
+                &format!("正在自动检测{region_name} VALORANT 安装或配置目录..."),
             );
 
             let ui_weak_thread = ui.as_weak();
@@ -222,29 +225,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         if ui.get_config_region() == region {
                             ui.set_config_root(root.clone().into());
-                            let files = refresh_ini_files_for_current_root(&ui);
-                            if files.is_empty() {
-                                push_log(
-                                    &ui,
-                                    &format!("自动配置{region_name}路径完成，但未找到 GameUserSettings.ini。"),
-                                );
-                            } else {
-                                push_log(
-                                    &ui,
-                                    &format!(
-                                        "自动配置{region_name}完成，当前路径检测到 {} 个配置文件。",
-                                        files.len()
-                                    ),
-                                );
-                            }
+                        }
+                        let files = refresh_ini_files_for_region(&ui, region);
+                        if files.is_empty() {
+                            push_log(
+                                &ui,
+                                &format!("自动检测{region_name}路径完成，但未找到 GameUserSettings.ini。"),
+                            );
+                        } else {
+                            push_log(
+                                &ui,
+                                &format!(
+                                    "自动检测{region_name}完成，检测到 {} 个配置文件。",
+                                    files.len()
+                                ),
+                            );
                         }
                     } else {
-                        if ui.get_config_region() == region {
-                            set_ini_files(&ui, &[]);
-                        }
+                        clear_region_ini_files(&ui, region);
                         push_log(
                             &ui,
-                            &format!("自动配置：未发现{region_name} VALORANT 安装或配置目录。"),
+                            &format!("自动检测：未发现{region_name} VALORANT 安装或配置目录。"),
                         );
                     }
 
@@ -255,55 +256,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ---- 检测配置文件 ----
-    {
-        let ui_weak = ui.as_weak();
-        ui.on_detect_files(move || {
-            let ui = ui_weak.unwrap();
-            let root = valorant_root(&ui);
-            if root.as_os_str().is_empty() {
-                push_log(&ui, "请先填写 VALORANT 安装或配置目录。");
-                return;
-            }
-            let files = config::find_ini_files(&root);
-            set_ini_files(&ui, &files);
-            let config_dirs = config::config_dirs(&root);
-            let mut logged_dir = false;
-            for dir in config_dirs.iter().filter(|p| p.is_dir()) {
-                push_log(&ui, &format!("Config 目录: {}", dir.display()));
-                logged_dir = true;
-            }
-            if !logged_dir {
-                push_log(
-                    &ui,
-                    &format!("已扫描 {} 个可能的 Config 目录。", config_dirs.len()),
-                );
-            }
-            if files.is_empty() {
-                push_log(
-                    &ui,
-                    "未找到 GameUserSettings.ini，请确认 VALORANT 安装或配置目录是否正确。",
-                );
-            } else {
-                push_log(&ui, &format!("检测到 {} 个配置文件。", files.len()));
-            }
-            save_settings(&ui);
-        });
-    }
-
-    // ---- 路径变更后让检测结果失效，避免显示旧路径的 ini 列表 ----
+    // ---- 路径变更后自动刷新当前区服检测结果 ----
     {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
-        let syncing_region = syncing_region_slot.clone();
         ui.on_config_root_changed(move || {
             let ui = ui_weak.unwrap();
-            if syncing_region.get() {
+            if ui.get_syncing_config_root_from_region() {
                 return;
             }
-            set_ini_files(&ui, &[]);
+            refresh_ini_files_for_region(&ui, ui.get_config_region());
             if ui.get_auto_mode() {
-                keep_auto_mode_on_valid_region(&ui, &monitor_slot, &syncing_region);
+                refresh_auto_mode_after_config_root_changed(&ui, &monitor_slot);
             } else {
                 save_settings(&ui);
             }
@@ -313,14 +277,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ---- 区服切换后刷新当前槽的配置文件列表 ----
     {
         let ui_weak = ui.as_weak();
-        let syncing_region = syncing_region_slot.clone();
         ui.on_config_region_changed(move || {
             let ui = ui_weak.unwrap();
-            if syncing_region.get() {
-                return;
-            }
-            let root = valorant_root(&ui);
-            let files = refresh_ini_files_for_current_root(&ui);
+            let region = ui.get_config_region();
+            let root = region_root(&ui, region);
+            let files = refresh_ini_files_for_region(&ui, region);
             if root.as_os_str().is_empty() {
                 push_log(&ui, "已切换区服，当前区服尚未填写安装或配置目录。");
             } else if files.is_empty() {
@@ -349,14 +310,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
             };
-            let root = PathBuf::from(&settings.config_root);
+            let region = ui.get_manual_config_region();
+            let root = region_root(&ui, region);
             let w = settings.width;
             let h = settings.height;
             let res = ResolutionConfig::new(w, h);
-            let files = config::find_ini_files(&root);
-            set_ini_files(&ui, &files);
+            let files = refresh_ini_files_for_region(&ui, region);
             if files.is_empty() {
-                push_log(&ui, "未找到配置文件，无法应用。");
+                if root.as_os_str().is_empty() {
+                    push_log(&ui, "当前区服尚未填写安装或配置目录，无法应用。");
+                } else {
+                    push_log(&ui, "当前区服未找到配置文件，无法应用。");
+                }
                 set_status(&ui, "未找到配置文件", ToastKind::Warning);
                 return;
             }
@@ -417,10 +382,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let saved_res = saved_res_slot.clone();
         ui.on_restore_config(move || {
             let ui = ui_weak.unwrap();
-            let root = valorant_root(&ui);
-            let files = config::find_ini_files(&root);
+            let region = ui.get_manual_config_region();
+            let files = refresh_ini_files_for_region(&ui, region);
             if files.is_empty() {
-                push_log(&ui, "未找到配置文件，无法恢复。");
+                push_log(&ui, "当前区服未找到配置文件，无法恢复。");
                 return;
             }
             let mut ok = 0usize;
@@ -739,7 +704,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 启动时强制为收起态（主页）尺寸（声明式约束在该后端不可靠，需主动 set_size）。
-    ui.window().set_size(slint::LogicalSize::new(380.0, 350.0));
+    ui.window().set_size(slint::LogicalSize::new(380.0, 406.0));
     center_window_on_current_display(ui.window());
 
     // 进入事件循环前应用 Win11 原生圆角。直接从 Slint 窗口句柄取 HWND，
@@ -809,11 +774,6 @@ fn spaced_res(w: u32, h: u32) -> SharedString {
     format!("{w} x {h}").into()
 }
 
-/// 从 UI 读取 VALORANT 安装或配置目录（用户填写的路径）。
-fn valorant_root(ui: &AppWindow) -> PathBuf {
-    PathBuf::from(ui.get_config_root().to_string())
-}
-
 /// 自动模式因前置条件不满足而拒绝开启：关掉开关、给出引导提示并记录日志。
 fn block_auto_mode(ui: &AppWindow, hint: &str, log: &str) {
     ui.set_auto_mode(false);
@@ -831,84 +791,67 @@ fn region_root(ui: &AppWindow, region: i32) -> PathBuf {
     PathBuf::from(value.to_string())
 }
 
-fn valid_region_files(ui: &AppWindow, region: i32) -> Option<(PathBuf, Vec<PathBuf>)> {
-    let root = region_root(ui, region);
-    if root.as_os_str().is_empty() {
-        return None;
+fn set_region_config_status(ui: &AppWindow, region: i32, files_len: usize) {
+    match region {
+        0 => {
+            ui.set_config_ready_cn(files_len > 0);
+            ui.set_config_count_cn(files_len as i32);
+        }
+        1 => {
+            ui.set_config_ready_intl(files_len > 0);
+            ui.set_config_count_intl(files_len as i32);
+        }
+        _ => {}
     }
-
-    let files = config::find_ini_files(&root);
-    (!files.is_empty()).then_some((root, files))
 }
 
-fn auto_mode_config_root(ui: &AppWindow) -> String {
-    let current_root = ui.get_config_root().to_string();
-    if !ui.get_auto_mode() || !current_root.is_empty() {
-        return current_root;
+fn set_region_ini_files(ui: &AppWindow, region: i32, files: &[PathBuf]) {
+    set_region_config_status(ui, region, files.len());
+    if ui.get_config_region() == region {
+        set_ini_files(ui, files);
     }
+}
 
-    for region in [ui.get_config_region(), 0, 1] {
-        let root = region_root(ui, region);
-        if !root.as_os_str().is_empty() && !config::find_ini_files(&root).is_empty() {
-            return root.display().to_string();
+fn clear_region_ini_files(ui: &AppWindow, region: i32) {
+    set_region_config_status(ui, region, 0);
+    if ui.get_config_region() == region {
+        set_ini_files(ui, &[]);
+    }
+}
+
+fn refresh_ini_files_for_region(ui: &AppWindow, region: i32) -> Vec<PathBuf> {
+    let root = region_root(ui, region);
+    let files = if root.as_os_str().is_empty() {
+        Vec::new()
+    } else {
+        config::find_ini_files(&root)
+    };
+    set_region_ini_files(ui, region, &files);
+    files
+}
+
+fn refresh_all_region_config_status(ui: &AppWindow) -> bool {
+    let mut any_ready = false;
+    for region in [0, 1] {
+        if !refresh_ini_files_for_region(ui, region).is_empty() {
+            any_ready = true;
         }
     }
-
-    current_root
+    any_ready
 }
 
-fn set_active_region_silently(
-    ui: &AppWindow,
-    syncing_region: &Cell<bool>,
-    region: i32,
-    root: &PathBuf,
-) {
-    syncing_region.set(true);
-    ui.set_config_region(region);
-    ui.set_config_root(root.display().to_string().into());
-    syncing_region.set(false);
-}
-
-fn keep_auto_mode_on_valid_region(
+fn refresh_auto_mode_after_config_root_changed(
     ui: &AppWindow,
     monitor_slot: &Rc<RefCell<Option<Monitor>>>,
-    syncing_region: &Cell<bool>,
 ) {
-    let current_region = ui.get_config_region();
-    let other_region = if current_region == 0 { 1 } else { 0 };
-
-    if let Some((_, files)) = valid_region_files(ui, current_region) {
-        set_ini_files(ui, &files);
+    if refresh_all_region_config_status(ui) {
         set_auto_mode(ui, monitor_slot, false, false);
         set_auto_mode(ui, monitor_slot, true, false);
-        push_log(
-            ui,
-            &format!(
-                "路径已更新，自动模式继续使用{}配置。",
-                config_region_name(current_region)
-            ),
-        );
-        return;
+        push_log(ui, "路径已更新，自动模式配置已刷新。");
+    } else {
+        set_auto_mode(ui, monitor_slot, false, true);
+        push_log(ui, "所有区服路径均不可用，已关闭自动模式。");
     }
-
-    if let Some((root, files)) = valid_region_files(ui, other_region) {
-        set_active_region_silently(ui, syncing_region, other_region, &root);
-        set_ini_files(ui, &files);
-        set_auto_mode(ui, monitor_slot, false, false);
-        set_auto_mode(ui, monitor_slot, true, false);
-        push_log(
-            ui,
-            &format!(
-                "当前区服路径已清空，自动切换到{}继续自动模式。",
-                config_region_name(other_region)
-            ),
-        );
-        save_settings(ui);
-        return;
-    }
-
-    set_auto_mode(ui, monitor_slot, false, true);
-    push_log(ui, "所有区服路径均不可用，已关闭自动模式。");
 }
 
 /// 开启 / 关闭自动模式，并把最终状态保存到应用自己的 settings.json。
@@ -927,23 +870,14 @@ fn set_auto_mode(
             return;
         }
 
-        let current_region = ui.get_config_region();
-        let current_files = valid_region_files(ui, current_region).map(|(_, files)| files);
-        let any_valid = current_files.as_ref().is_some_and(|files| !files.is_empty())
-            || [0, 1]
-                .into_iter()
-                .any(|region| valid_region_files(ui, region).is_some());
-        if !any_valid {
+        if !refresh_all_region_config_status(ui) {
             block_auto_mode(
                 ui,
-                "请先在「高级设置」里填写至少一个区服的 VALORANT 安装或配置目录，并点击「检测配置」，然后再开启自动拉伸。",
+                "请先在「高级设置」里填写至少一个区服的 VALORANT 安装或配置目录，或使用「自动检测」，然后再开启自动拉伸。",
                 "未检测到可用区服配置文件，已提示前往「高级设置」检查目录。",
             );
             save_settings(ui);
             return;
-        }
-        if let Some(files) = current_files {
-            set_ini_files(ui, &files);
         }
 
         let settings = match current_settings(ui) {
@@ -1187,17 +1121,6 @@ fn set_ini_files(ui: &AppWindow, files: &[PathBuf]) {
     ui.set_ini_files(ModelRc::new(VecModel::from(model)));
 }
 
-fn refresh_ini_files_for_current_root(ui: &AppWindow) -> Vec<PathBuf> {
-    let root = valorant_root(ui);
-    let files = if root.as_os_str().is_empty() {
-        Vec::new()
-    } else {
-        config::find_ini_files(&root)
-    };
-    set_ini_files(ui, &files);
-    files
-}
-
 fn config_region_name(region: i32) -> &'static str {
     match region {
         0 => "国服",
@@ -1319,10 +1242,11 @@ fn persist_settings(ui: &AppWindow) {
 /// 从 UI 读取应用设置并校验。失败时返回错误，不修正、不回退。
 fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
     let settings = Settings {
-        config_root: auto_mode_config_root(ui),
+        config_root: ui.get_config_root().to_string(),
         config_root_cn: ui.get_config_root_cn().to_string(),
         config_root_intl: ui.get_config_root_intl().to_string(),
         config_region: ui.get_config_region(),
+        manual_config_region: ui.get_manual_config_region(),
         width: ui.get_target_width() as u32,
         height: ui.get_target_height() as u32,
         auto_mode: ui.get_auto_mode(),
