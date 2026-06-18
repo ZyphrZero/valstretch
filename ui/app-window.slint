@@ -20,8 +20,8 @@ export component AppWindow inherits Window {
     preferred-width: 380px;
     min-width: 380px;
     max-width: 380px;
-    preferred-height: 386px;
-    min-height: 406px;
+    preferred-height: 372px;
+    min-height: 392px;
 
     // ---- 与 Rust 交互的属性（名称保持不变） ----
     in-out property <string> config-root;
@@ -182,9 +182,9 @@ export component AppWindow inherits Window {
     // 状态文案仅用于面板显示；屏幕通知由 Rust 在 set_status 中按需显式触发
     // （绑定 changed status-text 会经 ChangeTracker 异步执行，无法在「启动恢复」等场景抑制）。
 
-    // 进入二级页面 / 较高弹窗时切到紧凑的 500px（内部用 ScrollView 承载溢出），收起回 406px。
+    // 进入二级页面 / 较高弹窗时切到紧凑的 500px（内部用 ScrollView 承载溢出），收起回 392px。
     changed expanded => {
-        root.resize-panel(root.expanded ? 500px : 406px);
+        root.resize-panel(root.expanded ? 500px : 392px);
     }
 
     // 整窗外框：圆角 + 1px 描边，clip 让内部(含标题栏)裁出圆角
@@ -314,8 +314,8 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 preferred-width: 380px;
                 min-width: 380px;
-                preferred-height: root.expanded ? 466px : 372px;
-                min-height: root.expanded ? 466px : 372px;
+                preferred-height: root.expanded ? 466px : 358px;
+                min-height: root.expanded ? 466px : 358px;
                 VerticalLayout {
                     width: 100%;
                     height: 100%;
@@ -447,12 +447,9 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // 给底部操作卡留一点上方间距，只下移按钮区，不改窗口总高度。
-                if !root.advanced-page: Rectangle { height: 0px; }
-
-                // —— 自动视图：自动拉伸开关卡（开启后品牌红描边 + 状态点，仅主页显示） ——
+                // —— 自动视图：自动拉伸状态卡（保留标题 / 状态层级，仅压缩外部留白） ——
                 if !root.advanced-page && root.mode == 0: Rectangle {
-                    height: 64px;
+                    height: 58px;
                     border-radius: Theme.radius-lg;
                     background: root.auto-mode
                         ? (Theme.dark-mode ? #2a1f27 : Theme.accent-soft)
@@ -473,8 +470,8 @@ export component AppWindow inherits Window {
                             alignment: center;
                             horizontal-stretch: 0;
                             Rectangle {
-                                width: 10px;
-                                height: 10px;
+                                width: 9px;
+                                height: 9px;
                                 border-radius: 5px;
                                 background: root.auto-mode
                                     ? (root.game-running ? Theme.success : Theme.accent)
@@ -482,10 +479,9 @@ export component AppWindow inherits Window {
                                 animate background { duration: 160ms; }
                             }
                         }
-                        // 标题 + 状态副标题
                         VerticalLayout {
                             alignment: center;
-                            spacing: 2px;
+                            spacing: 1px;
                             Text {
                                 text: "自动拉伸";
                                 color: Theme.text-primary;
@@ -506,13 +502,12 @@ export component AppWindow inherits Window {
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
-                        // 大号开关
                         VerticalLayout {
                             alignment: center;
                             horizontal-stretch: 0;
                             ToggleSwitch {
-                                track-width: 52px;
-                                track-height: 30px;
+                                track-width: 50px;
+                                track-height: 28px;
                                 knob-inset: 4px;
                                 checked <=> root.auto-mode;
                                 toggled => { root.auto-mode-toggled(self.checked); }
@@ -522,20 +517,20 @@ export component AppWindow inherits Window {
                 }
 
                 // —— 手动视图：大号「手动应用」+ 方形「恢复」（仅主页显示） ——
-                // 与自动模式的 64px 操作卡保持同高；按钮自身仍为 44px，居中放置，底部留白一致。
+                // 手动按钮保持紧凑高度，减少上下留白。
                 if !root.advanced-page && root.mode == 1: Rectangle {
-                    height: 64px;
+                    height: 52px;
 
                     HorizontalLayout {
-                        y: 10px;
+                        y: 6px;
                         width: 100%;
-                        height: 44px;
+                        height: 40px;
                         spacing: 10px;
                         ActionButton {
                             text: "手动应用";
                             icon: "\u{E73E}";
                             kind: "primary";
-                            btn-height: 44px;
+                            btn-height: 40px;
                             enabled: root.current-config-ready;
                             force-touch-enabled: !root.current-config-ready;
                             clicked => {
@@ -549,8 +544,8 @@ export component AppWindow inherits Window {
                         }
                         SquareButton {
                             icon: "\u{E72C}";
-                            icon-size: 24px;
-                            size: 50px;
+                            icon-size: 22px;
+                            size: 40px;
                             hit-size: 34px;
                             enabled: root.current-config-ready;
                             force-touch-enabled: !root.current-config-ready;

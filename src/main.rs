@@ -704,7 +704,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 启动时强制为收起态（主页）尺寸（声明式约束在该后端不可靠，需主动 set_size）。
-    ui.window().set_size(slint::LogicalSize::new(380.0, 406.0));
+    ui.window().set_size(slint::LogicalSize::new(380.0, 392.0));
     center_window_on_current_display(ui.window());
 
     // 进入事件循环前应用 Win11 原生圆角。直接从 Slint 窗口句柄取 HWND，
