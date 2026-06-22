@@ -51,6 +51,78 @@ component DisclaimerLinkRow inherits Rectangle {
     }
 }
 
+component AdvancedSectionLabel inherits Text {
+    color: Theme.text-secondary;
+    font-size: Theme.fs-body;
+    font-weight: 700;
+    font-family: Theme.font-family;
+}
+
+component AdvancedHintText inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.fs-small;
+    font-family: Theme.font-family;
+    wrap: word-wrap;
+}
+
+component AdvancedDonateButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    width: 106px;
+    height: 30px;
+    border-radius: 15px;
+    background: touch.pressed ? Theme.accent-pressed : (touch.has-hover ? Theme.accent-hover : Theme.accent);
+    drop-shadow-blur: touch.has-hover ? 4px : 0px;
+    drop-shadow-color: Theme.shadow-soft;
+
+    animate background { duration: Theme.motion-120; easing: ease-out; }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        y: touch.pressed ? 1px : 0px;
+        padding-left: 13px;
+        padding-right: 15px;
+        spacing: 6px;
+        alignment: center;
+        animate y { duration: Theme.motion-120; easing: ease-out; }
+
+        Rectangle {
+            width: 20px;
+            height: 100%;
+            background: transparent;
+
+            Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 20px;
+                height: 20px;
+                source: @image-url("../assets/svg/pay.svg");
+                image-fit: contain;
+                colorize: Theme.accent-text;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Theme.accent-text;
+            font-size: Theme.fs-body;
+            font-family: Theme.font-family;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: root.text;
+}
+
 export component AppWindow inherits Window {
     title: "ValStretch";
     no-frame: true;
@@ -801,16 +873,12 @@ export component AppWindow inherits Window {
                                 spacing: 6px;
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    FieldLabel {
+                                    AdvancedSectionLabel {
                                         text: root.t("about.donate");
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
                                     }
-                                    ActionButton {
-                                        width: 106px;
-                                        btn-height: 30px;
-                                        kind: "primary";
-                                        icon: "\u{E8C7}";
+                                    AdvancedDonateButton {
                                         text: root.t("about.donate");
                                         clicked => {
                                             root.donation-method = 0;
@@ -818,12 +886,8 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                Text {
+                                AdvancedHintText {
                                     text: root.t("about.donate_hint");
-                                    color: Theme.text-muted;
-                                    font-size: Theme.fs-tiny;
-                                    font-family: Theme.font-family;
-                                    wrap: word-wrap;
                                 }
                             }
 
@@ -835,7 +899,7 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    FieldLabel {
+                                    AdvancedSectionLabel {
                                         text: root.t("advanced.language");
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
@@ -854,7 +918,7 @@ export component AppWindow inherits Window {
                             // ① VALORANT 安装或配置目录
                             VerticalLayout {
                                 spacing: 9px;
-                                FieldLabel {
+                                AdvancedSectionLabel {
                                     text: root.t("advanced.config_path_label");
                                     vertical-alignment: center;
                                 }
@@ -892,7 +956,7 @@ export component AppWindow inherits Window {
                                     Text {
                                         text: root.t("advanced.config_not_detected");
                                         color: Theme.text-muted;
-                                        font-size: Theme.fs-tiny;
+                                        font-size: Theme.fs-small;
                                         font-family: Theme.font-family;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -908,7 +972,7 @@ export component AppWindow inherits Window {
                                     Text {
                                         text: root.t("advanced.config_detected");
                                         color: Theme.success;
-                                        font-size: Theme.fs-tiny;
+                                        font-size: Theme.fs-small;
                                         font-family: Theme.font-family;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -922,18 +986,18 @@ export component AppWindow inherits Window {
                             // ② 自定义目标分辨率
                             VerticalLayout {
                                 spacing: 8px;
-                                FieldLabel { text: root.t("advanced.custom_resolution"); }
+                                AdvancedSectionLabel { text: root.t("advanced.custom_resolution"); }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: start;
-                                    Text { height: 30px; text: "X"; color: Theme.text-secondary; font-family: Theme.font-family; vertical-alignment: center; }
+                                    Text { height: 30px; text: "X"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
                                     CompactSpinBox {
                                         minimum: 1;
                                         maximum: 16000;
                                         value <=> root.target-width;
                                         width: 92px;
                                     }
-                                    Text { height: 30px; text: "Y"; color: Theme.text-secondary; font-family: Theme.font-family; vertical-alignment: center; }
+                                    Text { height: 30px; text: "Y"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
                                     CompactSpinBox {
                                         minimum: 1;
                                         maximum: 16000;
@@ -949,7 +1013,7 @@ export component AppWindow inherits Window {
                             // ③ 鼠标灵敏度换算
                             VerticalLayout {
                                 spacing: 8px;
-                                FieldLabel { text: root.t("advanced.sensitivity"); }
+                                AdvancedSectionLabel { text: root.t("advanced.sensitivity"); }
                                 HorizontalLayout {
                                     spacing: 6px;
                                     alignment: start;
@@ -989,7 +1053,7 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    FieldLabel {
+                                    AdvancedSectionLabel {
                                         text: root.t("advanced.notifications");
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
@@ -1029,7 +1093,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: start;
-                                    FieldLabel {
+                                    AdvancedSectionLabel {
                                         text: root.t("advanced.monitor_frequency");
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
@@ -1066,7 +1130,7 @@ export component AppWindow inherits Window {
                             // 启动 / 托盘
                             VerticalLayout {
                                 spacing: 8px;
-                                FieldLabel { text: root.t("advanced.startup_tray"); }
+                                AdvancedSectionLabel { text: root.t("advanced.startup_tray"); }
 
                                 HorizontalLayout {
                                     spacing: 8px;
@@ -1128,7 +1192,7 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    FieldLabel {
+                                    AdvancedSectionLabel {
                                         text: root.t("advanced.run_log");
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
@@ -1150,7 +1214,7 @@ export component AppWindow inherits Window {
                                             Text {
                                                 text: root.log-text;
                                                 color: Theme.text-secondary;
-                                                font-size: Theme.fs-tiny;
+                                                font-size: Theme.fs-small;
                                                 font-family: Theme.font-family;
                                                 wrap: word-wrap;
                                             }
@@ -1631,12 +1695,19 @@ export component AppWindow inherits Window {
 
             HorizontalLayout {
                 spacing: 10px;
-                Text {
-                    text: "\u{E8C7}";
-                    font-family: Theme.icon-font;
-                    font-size: 18px;
-                    color: Theme.accent;
-                    vertical-alignment: center;
+                Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    background: transparent;
+
+                    Image {
+                        width: 20px;
+                        height: 20px;
+                        y: 3px;
+                        source: @image-url("../assets/svg/pay.svg");
+                        image-fit: contain;
+                        colorize: Theme.accent;
+                    }
                 }
                 Text {
                     text: root.t("about.donate");
