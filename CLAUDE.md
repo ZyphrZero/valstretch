@@ -38,7 +38,7 @@ cargo check --target x86_64-pc-windows-gnu # Linux/WSL 类型检查（需先 rus
 ## 关键约束与坑
 
 - Slint 锁定为 `renderer-software` + `backend-winit`（对应顶部「禁止 GPU 渲染」），改 Slint feature 时不要启用任何 GPU renderer。
-- `tray-icon` 经 `[patch.crates-io]` 指向本地 `vendor/tray-icon`，改动托盘行为要看 vendor 副本而非 crates.io 版本。
+- 托盘由 `src/tray_win.rs` 原生 Win32 自实现（专用线程 + message-only 窗口 + `Shell_NotifyIconW` + `CreatePopupMenu`），**不依赖 `tray-icon` crate**。`NOTIFYICONDATAW.cbSize` 必须显式设为 `sizeof`（上游 tray-icon 至今用 `..mem::zeroed()` 致 cbSize=0，图标加不上——这正是当初本地 vendor 那份补丁的内容，现已内化）。改托盘行为看 `src/tray_win.rs`。
 - 字体注册用 `slint::fontique_08::shared_collection()`（Slint 1.16+ 移除了旧 `register_font_from_memory`），对应 `unstable-fontique-08` feature。
 - DWM 窗口圆角通过 `raw-window-handle` 取 HWND 实现，**不**用 `FindWindowW`；toast 窗口则用 `FindWindowW` 按标题 `"VS-Toast"` 定位。
 - **生效的 `GameUserSettings.ini` 按区服相反**（实测，勿改回单一目标）：国服（Tencent）走账户快照 `Config\<GUID>\WindowsClient\GameUserSettings.ini`，`<GUID>` 由 `WindowsClient/RiotLocalMachine.ini` 的 `LastKnownUser` 前缀匹配（覆盖 `-ap`/`-alpha1` 等后缀）；国际服（Riot）走 UE4 标准顶层 `Config\WindowsClient\GameUserSettings.ini`。因此 `config::find_ini_files(root, region)` 按 `GameRegion` 分流——区服来自进程路径（自动模式，`process.rs`）或 UI 序号 `0=国服/1=国际服`（手动模式，`main.rs::game_region`）。该约束由 `config.rs` 的 `cn_*` / `intl_*` 测试锁定。

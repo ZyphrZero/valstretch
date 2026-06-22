@@ -13,10 +13,9 @@ use slint::{
     ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
 #[cfg(windows)]
-use tray_icon::{
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
-    Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
-};
+mod tray_win;
+#[cfg(windows)]
+use tray_win::{TrayEvent, TrayItem, WinTray};
 
 use vs::config::{self, ResolutionConfig};
 use vs::display;
@@ -59,10 +58,8 @@ where
 
 #[cfg(windows)]
 struct TrayState {
-    _icon: TrayIcon,
+    tray: WinTray,
     _timer: slint::Timer,
-    show_item: MenuItem,
-    exit_item: MenuItem,
 }
 
 #[cfg(not(windows))]
@@ -1294,21 +1291,8 @@ fn initialize_tray(
     tray_state: Rc<RefCell<Option<TrayState>>>,
     monitor_slot: Rc<RefCell<Option<Monitor>>>,
 ) -> anyhow::Result<()> {
-    let icon = Icon::from_resource(1, None)?;
-    let tray_menu = Menu::new();
-    let show_item = MenuItem::with_id("show", t(ui, "tray.show"), true, None);
-    let exit_item = MenuItem::with_id("exit", t(ui, "tray.exit"), true, None);
-
-    tray_menu.append(&show_item)?;
-    tray_menu.append(&PredefinedMenuItem::separator())?;
-    tray_menu.append(&exit_item)?;
-
-    let tray = TrayIconBuilder::new()
-        .with_menu(Box::new(tray_menu))
-        .with_menu_on_left_click(false)
-        .with_tooltip(format!("ValStretch v{}", env!("CARGO_PKG_VERSION")))
-        .with_icon(icon)
-        .build()?;
+    let tooltip = format!("ValStretch v{}", env!("CARGO_PKG_VERSION"));
+    let (tray, rx) = WinTray::new(&tooltip, &t(ui, "tray.show"), &t(ui, "tray.exit"))?;
 
     let ui_weak = ui.as_weak();
     let monitor_slot_for_events = monitor_slot.clone();
@@ -1318,44 +1302,35 @@ fn initialize_tray(
         slint::TimerMode::Repeated,
         Duration::from_millis(100),
         move || {
-            while let Ok(event) = TrayIconEvent::receiver().try_recv() {
-                if matches!(event, TrayIconEvent::DoubleClick { .. }) {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        if ui.get_panel_visible() && !ui.window().is_minimized() {
-                            hide_to_tray(&ui);
-                        } else {
-                            show_from_tray(&ui);
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    TrayEvent::Toggle => {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            if ui.get_panel_visible() && !ui.window().is_minimized() {
+                                hide_to_tray(&ui);
+                            } else {
+                                show_from_tray(&ui);
+                            }
                         }
                     }
-                }
-            }
-
-            while let Ok(event) = MenuEvent::receiver().try_recv() {
-                match event.id.as_ref() {
-                    "show" => {
+                    TrayEvent::Show => {
                         if let Some(ui) = ui_weak.upgrade() {
                             show_from_tray(&ui);
                         }
                     }
-                    "exit" => {
+                    TrayEvent::Exit => {
                         let monitor_slot = monitor_slot_for_events.clone();
                         let tray_state = tray_state_for_events.clone();
                         slint::Timer::single_shot(Duration::from_millis(0), move || {
                             quit_application(&monitor_slot, &tray_state);
                         });
                     }
-                    _ => {}
                 }
             }
         },
     );
 
-    *tray_state.borrow_mut() = Some(TrayState {
-        _icon: tray,
-        _timer: timer,
-        show_item,
-        exit_item,
-    });
+    *tray_state.borrow_mut() = Some(TrayState { tray, _timer: timer });
     Ok(())
 }
 
@@ -1444,8 +1419,8 @@ fn sync_runtime_text(ui: &AppWindow, tray_state: &Rc<RefCell<Option<TrayState>>>
 #[cfg(windows)]
 fn sync_tray_text(ui: &AppWindow, tray_state: &Rc<RefCell<Option<TrayState>>>) {
     if let Some(state) = tray_state.borrow().as_ref() {
-        state.show_item.set_text(t(ui, "tray.show"));
-        state.exit_item.set_text(t(ui, "tray.exit"));
+        state.tray.set_label(TrayItem::Show, &t(ui, "tray.show"));
+        state.tray.set_label(TrayItem::Exit, &t(ui, "tray.exit"));
     }
 }
 
@@ -1894,8 +1869,8 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW,
+        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_APPWINDOW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
     // 按标题取 HWND（与 hide_toast_win 一致；该窗口虽 no-frame，标题 "VS-Toast" 仍可命中），
@@ -1911,14 +1886,16 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) -> bool {
 
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        // 清掉 WS_EX_APPWINDOW（winit 若设置了它，会强制保留任务栏按钮，盖过 NOACTIVATE/
+        // TOOLWINDOW），再叠加 NOACTIVATE（不抢焦点）+ TOOLWINDOW（不进任务栏）。
         let want = (WS_EX_NOACTIVATE.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
-        // 首次加 WS_EX_TOOLWINDOW 时窗口已由 winit 显示并进入任务栏；仅改扩展样式不会立即
-        // 移除任务栏条目，需先隐藏再重显（配合 SWP_FRAMECHANGED）刷新外壳状态。
-        // 已设置过则跳过隐藏，仅重定位 + 置顶，避免连续通知时闪烁。
-        if (ex & want) != want {
+        let new_ex = (ex & !(WS_EX_APPWINDOW.0 as isize)) | want;
+        // 样式有变化时先隐藏再重显（配合 SWP_FRAMECHANGED），让外壳重新评估任务栏可见性；
+        // 已是目标样式则跳过隐藏，仅重定位 + 置顶，避免连续通知时闪烁。
+        if new_ex != ex {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | want);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex);
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
