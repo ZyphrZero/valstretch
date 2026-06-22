@@ -796,6 +796,40 @@ export component AppWindow inherits Window {
                             padding: 12px;
                             spacing: 14px;
 
+                            // 捐款支持
+                            VerticalLayout {
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    FieldLabel {
+                                        text: root.t("about.donate");
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    ActionButton {
+                                        width: 106px;
+                                        btn-height: 30px;
+                                        kind: "primary";
+                                        icon: "\u{E8C7}";
+                                        text: root.t("about.donate");
+                                        clicked => {
+                                            root.donation-method = 0;
+                                            root.donation-visible = true;
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: root.t("about.donate_hint");
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-tiny;
+                                    font-family: Theme.font-family;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
+
                             // 语言
                             VerticalLayout {
                                 spacing: 8px;
@@ -1297,8 +1331,8 @@ export component AppWindow inherits Window {
     if root.about-visible: Dialog {
         // 显式锁定卡片高度；about-visible 会触发 expanded，把主窗口切到 500px，
         // 保证卡片居中时上下都有留白，不被外层窗口圆角裁切。
-        // 424px = 横幅 86 + 内容区 274 + 作者信息底栏 64。
-        card-height: 424px;
+        // 392px = 横幅 86 + 内容区 242 + 作者信息底栏 64。
+        card-height: 392px;
         dismissed => { }
 
         VerticalLayout {
@@ -1358,7 +1392,6 @@ export component AppWindow inherits Window {
                         icon: "\u{E7BA}";
                         text: root.t("disclaimer.title");
                         clicked => {
-                            root.about-visible = false;
                             root.open-disclaimer-for-review();
                         }
                     }
@@ -1421,34 +1454,6 @@ export component AppWindow inherits Window {
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        height: 30px;
-                        spacing: 8px;
-                        alignment: center;
-
-                        ActionButton {
-                            width: 106px;
-                            btn-height: 30px;
-                            kind: "primary";
-                            icon: "\u{E8C7}";
-                            text: root.t("about.donate");
-                            clicked => {
-                                root.donation-method = 0;
-                                root.donation-visible = true;
-                            }
-                        }
-
-                        Text {
-                            text: root.t("about.donate_hint");
-                            color: Theme.text-muted;
-                            font-size: Theme.fs-tiny;
-                            font-family: Theme.font-family;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            horizontal-stretch: 1;
                         }
                     }
 
