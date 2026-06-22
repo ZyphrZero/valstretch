@@ -894,6 +894,14 @@ fn region_root(ui: &AppWindow, region: i32) -> PathBuf {
     PathBuf::from(value.to_string())
 }
 
+/// UI 区服序号（0=国服 / 1=国际服）→ `GameRegion`。
+fn game_region(region: i32) -> vs::process::GameRegion {
+    match region {
+        1 => vs::process::GameRegion::Intl,
+        _ => vs::process::GameRegion::Cn,
+    }
+}
+
 fn set_region_config_status(ui: &AppWindow, region: i32, files_len: usize) {
     match region {
         0 => {
@@ -927,7 +935,7 @@ fn refresh_ini_files_for_region(ui: &AppWindow, region: i32) -> Vec<PathBuf> {
     let files = if root.as_os_str().is_empty() {
         Vec::new()
     } else {
-        config::find_ini_files(&root)
+        config::find_ini_files(&root, game_region(region))
     };
     set_region_ini_files(ui, region, &files);
     files

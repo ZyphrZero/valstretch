@@ -140,12 +140,13 @@ where
             set_game_running(&cb, &mut game_running, true);
             match select_config_root(&cfg, &process).and_then(|selected| {
                 let exit_watch = ProcessExitWatch::open(process.pid)?;
-                apply_all(&selected.root, cfg.width, cfg.height)
+                apply_all(&selected.root, selected.region, cfg.width, cfg.height)
                     .map(|(files, from, to)| (selected, files, from, to, exit_watch))
             }) {
                 Ok((selected, files, from, to, exit_watch)) => {
                     applied = Some(AppliedState {
                         config_root: selected.root.clone(),
+                        region: selected.region,
                         saved_res: from,
                         exit_watch,
                     });
@@ -196,6 +197,7 @@ where
 #[derive(Debug)]
 struct AppliedState {
     config_root: PathBuf,
+    region: GameRegion,
     saved_res: Res,
     exit_watch: ProcessExitWatch,
 }
@@ -214,7 +216,11 @@ fn restore_applied<F>(
 ) where
     F: Fn(MonitorEvent),
 {
-    match restore_all(&applied_state.config_root, Some(applied_state.saved_res)) {
+    match restore_all(
+        &applied_state.config_root,
+        applied_state.region,
+        Some(applied_state.saved_res),
+    ) {
         Ok(res) => cb(MonitorEvent::Restored { res }),
         Err(e) => {
             let msg = match context {
@@ -255,8 +261,8 @@ fn select_config_root(
         GameRegion::Cn => process
             .live_root
             .as_ref()
-            .and_then(|root| valid_config_root(root)),
-        GameRegion::Intl => valid_config_root(&cfg.config_root_intl),
+            .and_then(|root| valid_config_root(root, region)),
+        GameRegion::Intl => valid_config_root(&cfg.config_root_intl, region),
     };
 
     root.map(|root| SelectedConfigRoot { region, root })
@@ -268,8 +274,8 @@ fn select_config_root(
         })
 }
 
-fn valid_config_root(root: &Path) -> Option<PathBuf> {
-    (!root.as_os_str().is_empty() && !config::find_ini_files(root).is_empty())
+fn valid_config_root(root: &Path, region: GameRegion) -> Option<PathBuf> {
+    (!root.as_os_str().is_empty() && !config::find_ini_files(root, region).is_empty())
         .then(|| root.to_path_buf())
 }
 
@@ -344,8 +350,13 @@ fn region_name(lang: Language, region: GameRegion) -> String {
 }
 
 /// 备份并应用拉伸配置 + 切换分辨率。返回（处理的文件数，原分辨率，目标分辨率）。
-fn apply_all(config_root: &Path, width: u32, height: u32) -> anyhow::Result<(usize, Res, Res)> {
-    let files = config::find_ini_files(config_root);
+fn apply_all(
+    config_root: &Path,
+    region: GameRegion,
+    width: u32,
+    height: u32,
+) -> anyhow::Result<(usize, Res, Res)> {
+    let files = config::find_ini_files(config_root, region);
     let res = ResolutionConfig::new(width, height);
 
     for f in &files {
@@ -359,8 +370,12 @@ fn apply_all(config_root: &Path, width: u32, height: u32) -> anyhow::Result<(usi
 }
 
 /// 还原所有 ini 并恢复分辨率。
-fn restore_all(config_root: &Path, saved_res: Option<Res>) -> anyhow::Result<Res> {
-    let files = config::find_ini_files(config_root);
+fn restore_all(
+    config_root: &Path,
+    region: GameRegion,
+    saved_res: Option<Res>,
+) -> anyhow::Result<Res> {
+    let files = config::find_ini_files(config_root, region);
     for f in &files {
         config::restore_backup(f)?;
     }
@@ -385,10 +400,28 @@ mod tests {
         p
     }
 
-    fn write_ini(config_root: &Path) {
-        let ini_dir = config_root.join("uuid-test").join("WindowsClient");
-        fs::create_dir_all(&ini_dir).unwrap();
-        fs::write(ini_dir.join("GameUserSettings.ini"), "x").unwrap();
+    fn write_ini(config_root: &Path, region: GameRegion) {
+        match region {
+            GameRegion::Cn => {
+                // 国服：账户快照 + RiotLocalMachine 标记活跃账户。
+                let ini_dir = config_root.join("uuid-test").join("WindowsClient");
+                fs::create_dir_all(&ini_dir).unwrap();
+                fs::write(ini_dir.join("GameUserSettings.ini"), "x").unwrap();
+                let lm_dir = config_root.join("WindowsClient");
+                fs::create_dir_all(&lm_dir).unwrap();
+                fs::write(
+                    lm_dir.join("RiotLocalMachine.ini"),
+                    "[UserInfo]\nLastKnownUser=uuid-test",
+                )
+                .unwrap();
+            }
+            GameRegion::Intl => {
+                // 国际服：UE4 标准顶层位置。
+                let ini_dir = config_root.join("WindowsClient");
+                fs::create_dir_all(&ini_dir).unwrap();
+                fs::write(ini_dir.join("GameUserSettings.ini"), "x").unwrap();
+            }
+        }
     }
 
     fn monitor_cfg(cn: PathBuf, intl: PathBuf) -> MonitorConfig {
@@ -406,7 +439,10 @@ mod tests {
     fn cn_process_uses_live_root_from_process_path() {
         let base = temp_dir("cn_process");
         let live_root = base.join("Tencent Games").join("VALORANT").join("live");
-        write_ini(&live_root.join("ShooterGame").join("Saved").join("Config"));
+        write_ini(
+            &live_root.join("ShooterGame").join("Saved").join("Config"),
+            GameRegion::Cn,
+        );
         let stale_cn = base.join("stale-cn");
         let intl = base.join("intl");
         let cfg = monitor_cfg(stale_cn, intl);
@@ -433,7 +469,7 @@ mod tests {
         let base = temp_dir("intl_process");
         let riot_live = base.join("Riot Games").join("VALORANT").join("live");
         let local_data = base.join("LocalAppData").join("VALORANT");
-        write_ini(&local_data.join("Saved").join("Config"));
+        write_ini(&local_data.join("Saved").join("Config"), GameRegion::Intl);
         let cfg = monitor_cfg(base.join("cn"), local_data.clone());
         let process = ValorantProcess {
             pid: 1,

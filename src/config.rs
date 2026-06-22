@@ -6,11 +6,19 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::process::GameRegion;
+
 /// VALORANT 用户级配置所在的相对路径片段。
 const WINDOWS_CLIENT_SUBPATH: &[&str] = &["WindowsClient", "GameUserSettings.ini"];
 
+/// Riot 帐户活跃标识文件，相对 Config 目录：`WindowsClient/RiotLocalMachine.ini`。
+const RIOT_LOCAL_MACHINE_SUBPATH: &[&str] = &["WindowsClient", "RiotLocalMachine.ini"];
+
 /// 这些键所在的节（section），用于在键缺失时补插。
 const TARGET_SECTION: &str = "[/Script/Engine.GameUserSettings]";
+
+/// `RiotLocalMachine.ini` 中 `LastKnownUser` 所在节。
+const USER_INFO_SECTION: &str = "[UserInfo]";
 
 /// 目标分辨率配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -439,21 +447,18 @@ fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
-/// 查找候选 Config 目录下所有 `<uuid>/WindowsClient/GameUserSettings.ini`。
+/// 查找候选 Config 目录下、指定区服「游戏实际加载的」`GameUserSettings.ini`。
 ///
-/// 目录结构：
-/// ```text
-/// <Config>/
-///   0609fd24-....-alpha1/
-///     WindowsClient/
-///       GameUserSettings.ini
-/// ```
-/// 可能存在多个 UUID 子目录，全部返回（稳定排序）。
-pub fn find_ini_files(valorant_root: &Path) -> Vec<PathBuf> {
+/// - 国服：账户快照目录 `<GUID>\WindowsClient\GameUserSettings.ini`（按
+///   `RiotLocalMachine.ini` 的 `LastKnownUser` 匹配，前缀覆盖 `-ap` 等后缀）。
+/// - 国际服：UE4 标准顶层位置 `WindowsClient\GameUserSettings.ini`。
+///
+/// 稳定排序、去重。
+pub fn find_ini_files(valorant_root: &Path, region: GameRegion) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
 
     for config_root in config_dirs(valorant_root) {
-        found.extend(find_ini_files_in_config_dir(&config_root));
+        found.extend(find_ini_files_in_config_dir(&config_root, region));
     }
 
     found.sort();
@@ -461,21 +466,76 @@ pub fn find_ini_files(valorant_root: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn find_ini_files_in_config_dir(config_root: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = Vec::new();
+/// 读取 `<config_root>/WindowsClient/RiotLocalMachine.ini`，返回 `[UserInfo]` 节下
+/// `LastKnownUser` 指向的账户 UUID。
+///
+/// 文件缺失、无 `[UserInfo]` 节或无 `LastKnownUser` 键时返回 `None`。
+fn last_known_user(config_root: &Path) -> Option<String> {
+    let ini = join_path(config_root, RIOT_LOCAL_MACHINE_SUBPATH);
+    let content = fs::read_to_string(&ini).ok()?;
 
-    let Ok(entries) = fs::read_dir(&config_root) else {
-        return found;
+    let mut in_section = false;
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            in_section = line == USER_INFO_SECTION;
+            continue;
+        }
+        if in_section {
+            if let Some(value) = line.strip_prefix("LastKnownUser=") {
+                let value = value.trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_ini_files_in_config_dir(config_root: &Path, region: GameRegion) -> Vec<PathBuf> {
+    match region {
+        // 国服：账户快照目录（按 LastKnownUser 匹配）。
+        GameRegion::Cn => find_account_snapshot_ini(config_root),
+        // 国际服：UE4 标准顶层位置。
+        GameRegion::Intl => {
+            let ini = join_path(config_root, WINDOWS_CLIENT_SUBPATH);
+            if ini.is_file() {
+                vec![ini]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// 国服：返回 `LastKnownUser` 指向的账户快照目录下的 `GameUserSettings.ini`。
+///
+/// 仅匹配「目录名以 LastKnownUser 为前缀」的账户快照（同时覆盖 uuid 与 uuid-ap
+/// 等后缀变体）。读不到 `LastKnownUser` 时返回空（稳定排序）。
+fn find_account_snapshot_ini(config_root: &Path) -> Vec<PathBuf> {
+    let Some(user) = last_known_user(config_root) else {
+        return Vec::new();
     };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
 
-    for dir in dirs {
-        let mut ini = dir;
+    let Ok(entries) = fs::read_dir(config_root) else {
+        return Vec::new();
+    };
+
+    let mut found: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // 仅匹配「目录名以 LastKnownUser 为前缀」的账户快照（同时覆盖 uuid 与 uuid-ap）。
+        let is_account_dir = path.is_dir()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with(&user));
+        if !is_account_dir {
+            continue;
+        }
+
+        let mut ini = path;
         for seg in WINDOWS_CLIENT_SUBPATH {
             ini.push(seg);
         }
@@ -484,6 +544,7 @@ fn find_ini_files_in_config_dir(config_root: &Path) -> Vec<PathBuf> {
         }
     }
 
+    found.sort();
     found
 }
 
@@ -756,7 +817,17 @@ mod tests {
         p
     }
 
-    fn write_ini(config_root: &Path, uuid: &str) -> PathBuf {
+    /// 国际服：在 UE4 标准顶层位置 `WindowsClient/GameUserSettings.ini` 写入占位 ini。
+    fn write_top_level_ini(config_root: &Path) -> PathBuf {
+        let ini_dir = config_root.join("WindowsClient");
+        fs::create_dir_all(&ini_dir).unwrap();
+        let ini = ini_dir.join("GameUserSettings.ini");
+        fs::write(&ini, "x").unwrap();
+        ini
+    }
+
+    /// 国服：在账户快照目录 `<uuid>/WindowsClient/GameUserSettings.ini` 写入占位 ini。
+    fn write_snapshot_ini(config_root: &Path, uuid: &str) -> PathBuf {
         let ini_dir = config_root.join(uuid).join("WindowsClient");
         fs::create_dir_all(&ini_dir).unwrap();
         let ini = ini_dir.join("GameUserSettings.ini");
@@ -764,56 +835,105 @@ mod tests {
         ini
     }
 
+    /// 在 `<config_root>/WindowsClient/RiotLocalMachine.ini` 写入指向 `uuid` 的 LastKnownUser。
+    fn write_last_known_user(config_root: &Path, uuid: &str) {
+        let dir = config_root.join("WindowsClient");
+        fs::create_dir_all(&dir).unwrap();
+        let ini = dir.join("RiotLocalMachine.ini");
+        fs::write(&ini, format!("[UserInfo]\nLastKnownUser={uuid}")).unwrap();
+    }
+
     #[test]
-    fn locates_ini_from_valorant_root() {
-        // 用户只给 VALORANT 安装根，自动定位到 live/ShooterGame/Saved/Config。
-        let base = temp_dir("root");
-        let ini = write_ini(&config_dir(&base), "uuid-1");
+    fn intl_locates_top_level_ini_from_valorant_root() {
+        // 国际服：UE4 标准顶层位置生效。
+        let base = temp_dir("intl_root");
+        let cfg = config_dir(&base);
+        let ini = write_top_level_ini(&cfg);
 
-        let files = find_ini_files(&base);
-        assert_eq!(files, vec![ini]);
-
+        assert_eq!(find_ini_files(&base, GameRegion::Intl), vec![ini]);
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn locates_ini_from_local_valorant_data_root() {
-        // 国际服通常位于 %LOCALAPPDATA%/VALORANT/Saved/Config。
-        let base = temp_dir("local_data");
+    fn intl_locates_top_level_ini_from_local_data_root() {
+        let base = temp_dir("intl_local");
         let config_root = base.join("Saved").join("Config");
-        let ini = write_ini(&config_root, "uuid-intl");
+        let ini = write_top_level_ini(&config_root);
 
-        assert_eq!(find_ini_files(&base), vec![ini]);
-
+        assert_eq!(find_ini_files(&base, GameRegion::Intl), vec![ini]);
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn locates_ini_from_direct_config_dir() {
-        let base = temp_dir("direct_config");
-        let config_root = base.join("Saved").join("Config");
-        let ini = write_ini(&config_root, "uuid-direct");
+    fn intl_ignores_account_snapshot_dirs() {
+        // 国际服只认顶层；uuid 账户快照目录即便存在也不返回。
+        let base = temp_dir("intl_ignore_snapshot");
+        let cfg = config_dir(&base);
+        let ini = write_top_level_ini(&cfg);
+        let snapshot = cfg
+            .join("0609fd24-2dad-5c63-8da5-22c4854ef1f8-alpha1")
+            .join("WindowsClient");
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::write(snapshot.join("GameUserSettings.ini"), "y").unwrap();
 
-        assert_eq!(find_ini_files(&config_root), vec![ini]);
-
+        assert_eq!(find_ini_files(&base, GameRegion::Intl), vec![ini]);
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn finds_all_uuid_dirs() {
-        let base = temp_dir("multi");
-        for u in ["uuid-a", "uuid-b"] {
-            let d = config_dir(&base).join(u).join("WindowsClient");
-            fs::create_dir_all(&d).unwrap();
-            fs::write(d.join("GameUserSettings.ini"), "x").unwrap();
-        }
-        assert_eq!(find_ini_files(&base).len(), 2);
+    fn cn_locates_account_snapshot_ini() {
+        // 国服：LastKnownUser 匹配的账户快照目录生效（前缀覆盖 -alpha1 等后缀）。
+        let base = temp_dir("cn_snapshot");
+        let cfg = config_dir(&base);
+        let ini = write_snapshot_ini(&cfg, "0609fd24-2dad-5c63-8da5-22c4854ef1f8-alpha1");
+        write_last_known_user(&cfg, "0609fd24-2dad-5c63-8da5-22c4854ef1f8");
+
+        assert_eq!(find_ini_files(&base, GameRegion::Cn), vec![ini]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cn_only_last_known_user_returned() {
+        // 国服多账户：仅返回 LastKnownUser 指定的那一个，其余账户快照被忽略。
+        let base = temp_dir("cn_multi");
+        let cfg = config_dir(&base);
+        let ini_a = write_snapshot_ini(&cfg, "uuid-a");
+        let _ini_b = write_snapshot_ini(&cfg, "uuid-b");
+        write_last_known_user(&cfg, "uuid-a");
+
+        assert_eq!(find_ini_files(&base, GameRegion::Cn), vec![ini_a]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cn_no_riot_local_machine_returns_empty() {
+        // 国服缺 RiotLocalMachine.ini → 不知活跃账户，返回空（不退回"全部"）。
+        let base = temp_dir("cn_no_lku");
+        let cfg = config_dir(&base);
+        write_snapshot_ini(&cfg, "uuid-a");
+        write_snapshot_ini(&cfg, "uuid-b");
+
+        assert!(find_ini_files(&base, GameRegion::Cn).is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cn_ignores_top_level_ini() {
+        // 国服不读顶层：即便存在顶层 ini，也只返回账户快照。
+        let base = temp_dir("cn_ignore_top");
+        let cfg = config_dir(&base);
+        write_top_level_ini(&cfg);
+        let ini = write_snapshot_ini(&cfg, "uuid-cn");
+        write_last_known_user(&cfg, "uuid-cn");
+
+        assert_eq!(find_ini_files(&base, GameRegion::Cn), vec![ini]);
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn missing_path_returns_empty() {
         let base = temp_dir("missing");
-        assert!(find_ini_files(&base).is_empty());
+        assert!(find_ini_files(&base, GameRegion::Cn).is_empty());
+        assert!(find_ini_files(&base, GameRegion::Intl).is_empty());
     }
 }
