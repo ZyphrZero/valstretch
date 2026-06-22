@@ -1097,6 +1097,7 @@ export component AppWindow inherits Window {
                                         text: root.t("advanced.monitor_frequency");
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
+                                        overflow: elide;
                                     }
                                     CompactSpinBox {
                                         width: 90px;
@@ -1114,6 +1115,8 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                     ActionButton {
+                                        width: 72px;
+                                        btn-height: 30px;
                                         text: root.t("advanced.reset");
                                         icon: "\u{E72C}";
                                         clicked => {
