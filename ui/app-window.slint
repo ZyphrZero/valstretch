@@ -59,7 +59,7 @@ export component AppWindow inherits Window {
 
     // 小面板：固定窄宽；主页保持紧凑，进入「高级设置」二级页面 / 弹窗时切到稍高的紧凑尺寸（非长条）。
     // 注意：Window 的 height 绑定无法驱动 OS 窗口缩放，实际缩放由 Rust 经 resize-panel 回调 set_size 完成。
-    property <bool> expanded: root.advanced-page || root.preview-visible || root.about-visible || root.disclaimer-visible;
+    property <bool> expanded: root.advanced-page || root.about-visible || root.disclaimer-visible;
     preferred-width: 380px;
     min-width: 380px;
     max-width: 380px;
@@ -120,11 +120,6 @@ export component AppWindow inherits Window {
     // 明暗切换时通知 Rust，把主题同步到独立的通知窗口（它有自己的 Theme 实例）。
     callback theme-toggled(bool);
 
-    // ---- 文件预览 ----
-    in property <string> preview-title;
-    in property <string> preview-content;
-    in-out property <bool> preview-visible: false;
-    callback open-file-external(string);
     // 用默认浏览器打开外链（如「关于」里的 GitHub 地址）。
     callback open-url(string);
 
@@ -1155,88 +1150,6 @@ export component AppWindow inherits Window {
 
     // 通知改由独立的 ToastWindow（见文件末尾）显示在屏幕角落，不再压在面板之上。
 
-    // —— 配置文件预览弹窗 ——
-    if root.preview-visible: Dialog {
-        dismissed => { root.preview-visible = false; }
-
-        VerticalLayout {
-            padding: 10px;
-            spacing: 6px;
-
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: "\u{E7C3}";
-                    font-family: Theme.icon-font;
-                    font-size: 14px;
-                    color: Theme.accent;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: root.t("preview.title");
-                    color: Theme.text-primary;
-                    font-size: Theme.fs-h2;
-                    font-weight: 600;
-                    font-family: Theme.font-family;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                IconButton {
-                    icon: "\u{E8BB}";
-                    danger: true;
-                    clicked => { root.preview-visible = false; }
-                }
-            }
-
-            Text {
-                text: root.preview-title;
-                color: Theme.text-muted;
-                font-size: Theme.fs-tiny;
-                font-family: Theme.font-family;
-                wrap: word-wrap;
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-                border-radius: Theme.radius-md;
-                background: Theme.surface-inset;
-                border-width: 1px;
-                border-color: Theme.border-strong;
-                drop-shadow-blur: 0px;
-                drop-shadow-color: Theme.shadow-soft;
-                clip: true;
-                ScrollView {
-                    VerticalLayout {
-                        padding: 10px;
-                        Text {
-                            text: root.preview-content;
-                            color: Theme.text-secondary;
-                            font-size: Theme.fs-tiny;
-                            font-family: Theme.mono-family;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-                ActionButton {
-                    text: root.t("preview.open_notepad");
-                    icon: "\u{E70F}";
-                    horizontal-stretch: 1;
-                    clicked => { root.open-file-external(root.preview-title); }
-                }
-                ActionButton {
-                    text: root.t("preview.close");
-                    kind: "primary";
-                    horizontal-stretch: 1;
-                    clicked => { root.preview-visible = false; }
-                }
-            }
-        }
-    }
-
     // —— 使用须知 / 免责声明弹窗（首次启动展示；可在「关于」再次打开）——
     if root.disclaimer-visible: Dialog {
         card-width: root.width - 40px;
@@ -1386,7 +1299,7 @@ export component AppWindow inherits Window {
         // 保证卡片居中时上下都有留白，不被外层窗口圆角裁切。
         // 424px = 横幅 86 + 内容区 274 + 作者信息底栏 64。
         card-height: 424px;
-        dismissed => { root.about-visible = false; }
+        dismissed => { }
 
         VerticalLayout {
             padding: 0px;
@@ -1744,144 +1657,155 @@ export component AppWindow inherits Window {
                 wrap: word-wrap;
             }
 
-            Rectangle {
+            SegmentedTabs {
+                width: 100%;
                 height: 38px;
-
-                SegmentedTabs {
-                    x: (parent.width - self.width) / 2;
-                    width: 320px;
-                    height: 38px;
-                    options: root.donation-options;
-                    current: root.donation-method;
-                    changed(i) => { root.donation-method = i; }
-                }
+                options: root.donation-options;
+                current: root.donation-method;
+                changed(i) => { root.donation-method = i; }
             }
 
             Rectangle {
                 height: 190px;
                 clip: true;
 
-                if root.donation-method == 0: Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: 150px;
-                    height: 176px;
+                if root.donation-method == 0: VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    spacing: 8px;
+                    alignment: center;
 
-                    Rectangle {
-                        x: 0px;
-                        y: 0px;
-                        width: 150px;
-                        height: 150px;
-                        border-radius: Theme.radius-sm;
-                        background: #ffffff;
-                        border-width: 1px;
-                        border-color: Theme.border-strong;
-                        clip: true;
-
-                        Image {
-                            x: 8px;
-                            y: 8px;
-                            width: parent.width - 16px;
-                            height: parent.height - 16px;
-                            image-fit: contain;
-                            source: @image-url("../assets/pay/wechatpay.png");
-                        }
-                    }
-                    Text {
-                        x: 39px;
-                        y: 158px;
-                        width: 72px;
-                        height: 18px;
-                        text: root.t("about.wechat_pay");
-                        color: Theme.text-primary;
-                        font-size: Theme.fs-small;
-                        font-weight: 700;
-                        font-family: Theme.font-family;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-
-                if root.donation-method == 1: Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: 150px;
-                    height: 176px;
-
-                    Rectangle {
-                        x: 0px;
-                        y: 0px;
-                        width: 150px;
-                        height: 150px;
-                        border-radius: Theme.radius-sm;
-                        background: #ffffff;
-                        border-width: 1px;
-                        border-color: Theme.border-strong;
-                        clip: true;
-
-                        Image {
-                            x: 8px;
-                            y: 8px;
-                            width: parent.width - 16px;
-                            height: parent.height - 16px;
-                            image-fit: contain;
-                            source: @image-url("../assets/pay/alipay.png");
-                        }
-                    }
-                    Text {
-                        x: 39px;
-                        y: 158px;
-                        width: 72px;
-                        height: 18px;
-                        text: root.t("about.alipay");
-                        color: Theme.text-primary;
-                        font-size: Theme.fs-small;
-                        font-weight: 700;
-                        font-family: Theme.font-family;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-
-                if root.donation-method == 2: Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: 260px;
-                    height: 86px;
-
-                    Rectangle {
-                        x: (parent.width - self.width) / 2;
-                        y: 0px;
-                        width: 230px;
-                        height: 58px;
-                        border-radius: Theme.radius-sm;
-                        border-width: 1px;
-                        border-color: kofi-touch.has-hover ? Theme.accent : Theme.border-strong;
-                        background: kofi-touch.pressed ? Theme.surface-pressed : (kofi-touch.has-hover ? Theme.accent-soft : Theme.surface);
-                        clip: true;
-                        animate background { duration: Theme.motion-100; }
-                        animate border-color { duration: Theme.motion-100; }
-
-                        Image {
-                            x: 10px;
-                            y: 8px;
-                            width: parent.width - 20px;
-                            height: parent.height - 16px;
-                            image-fit: contain;
-                            source: @image-url("../assets/pay/support_me_on_kofi_blue.png");
-                        }
-
-                        kofi-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open-url(root.donation-url); }
-                        }
-                    }
-
-                    Text {
-                        x: 0px;
-                        y: 70px;
+                    HorizontalLayout {
                         width: 100%;
-                        height: 16px;
+                        height: 150px;
+
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle {
+                            width: 150px;
+                            height: 150px;
+                            border-radius: Theme.radius-sm;
+                            background: #ffffff;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            clip: true;
+
+                            Image {
+                                x: 8px;
+                                y: 8px;
+                                width: parent.width - 16px;
+                                height: parent.height - 16px;
+                                image-fit: contain;
+                                source: @image-url("../assets/pay/wechatpay.png");
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        width: 100%;
+                        height: 18px;
+
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: root.t("about.wechat_pay");
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-small;
+                            font-weight: 700;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+
+                if root.donation-method == 1: VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    spacing: 8px;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        width: 100%;
+                        height: 150px;
+
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle {
+                            width: 150px;
+                            height: 150px;
+                            border-radius: Theme.radius-sm;
+                            background: #ffffff;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            clip: true;
+
+                            Image {
+                                x: 8px;
+                                y: 8px;
+                                width: parent.width - 16px;
+                                height: parent.height - 16px;
+                                image-fit: contain;
+                                source: @image-url("../assets/pay/alipay.png");
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        width: 100%;
+                        height: 18px;
+
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: root.t("about.alipay");
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-small;
+                            font-weight: 700;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+
+                if root.donation-method == 2: VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    spacing: 12px;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        width: 100%;
+                        height: 58px;
+
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle {
+                            width: 230px;
+                            height: 58px;
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: kofi-touch.has-hover ? Theme.accent : Theme.border-strong;
+                            background: kofi-touch.pressed ? Theme.surface-pressed : (kofi-touch.has-hover ? Theme.accent-soft : Theme.surface);
+                            clip: true;
+                            animate background { duration: Theme.motion-100; }
+                            animate border-color { duration: Theme.motion-100; }
+
+                            Image {
+                                x: 10px;
+                                y: 8px;
+                                width: parent.width - 20px;
+                                height: parent.height - 16px;
+                                image-fit: contain;
+                                source: @image-url("../assets/pay/support_me_on_kofi_blue.png");
+                            }
+
+                            kofi-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-url(root.donation-url); }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+
+                    Text {
+                        width: 100%;
                         text: root.donation-url;
                         color: Theme.text-muted;
                         font-size: Theme.fs-tiny;

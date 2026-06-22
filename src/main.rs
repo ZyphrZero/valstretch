@@ -719,13 +719,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    ui.on_open_file_external(move |path| {
-        let p = path.to_string();
-        if let Err(e) = std::process::Command::new("notepad.exe").arg(&p).spawn() {
-            log::warn!("用记事本打开失败: {e}");
-        }
-    });
-
     // ---- 用默认浏览器打开外链（「关于」里的 GitHub 入口）----
     ui.on_open_url(move |url| {
         let u = url.to_string();

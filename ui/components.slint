@@ -789,27 +789,27 @@ export component SegmentedTabs inherits Rectangle {
         animate x { duration: Theme.motion-220; easing: ease-in-out; }
     }
 
-    HorizontalLayout {
-        padding: 0px;
-        spacing: 0px;
-        for opt[i] in root.options: Rectangle {
-            horizontal-stretch: 1;
-            tab-ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.changed(i); }
-            }
-            Text {
-                width: 100%;
-                height: 100%;
-                text: opt;
-                color: i == root.current ? Theme.accent : Theme.text-secondary;
-                font-size: Theme.fs-body;
-                font-weight: i == root.current ? 800 : 600;
-                font-family: Theme.font-family;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                animate color { duration: Theme.motion-150; }
-            }
+    for opt[i] in root.options: Rectangle {
+        x: 4px + i * (root.width - 8px) / max(root.options.length, 1);
+        y: 4px;
+        width: (root.width - 8px) / max(root.options.length, 1);
+        height: parent.height - 8px;
+
+        tab-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.changed(i); }
+        }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: opt;
+            color: i == root.current ? Theme.accent : Theme.text-secondary;
+            font-size: Theme.fs-body;
+            font-weight: i == root.current ? 800 : 600;
+            font-family: Theme.font-family;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            animate color { duration: Theme.motion-150; }
         }
     }
 

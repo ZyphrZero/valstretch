@@ -63,11 +63,6 @@ language = "Language"
 run_log = "Run log"
 missing_config_hint = "No config file was detected for the selected region. Select a folder or use Auto detect in Advanced settings, or switch to a configured region."
 
-[preview]
-title = "Config preview"
-open_notepad = "Open in Notepad"
-close = "Close"
-
 [about]
 version_prefix = "Version v"
 description = "A small tool for setting true stretched resolution in VALORANT. It updates game config and switches desktop resolution automatically when the game starts or exits."
