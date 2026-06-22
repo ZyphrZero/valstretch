@@ -818,8 +818,6 @@ export component RegionStatusSwitch inherits Rectangle {
     in property <string> not-detected-label: "";
     in property <bool> cn-ready: false;
     in property <bool> intl-ready: false;
-    in property <int> cn-count: 0;
-    in property <int> intl-count: 0;
     callback changed(int);
 
     height: 40px;
@@ -839,7 +837,6 @@ export component RegionStatusSwitch inherits Rectangle {
         for opt[i] in root.options: Rectangle {
             property <bool> selected: root.selectable && i == root.current;
             property <bool> ready: i == 0 ? root.cn-ready : root.intl-ready;
-            property <int> count: i == 0 ? root.cn-count : root.intl-count;
             horizontal-stretch: 1;
             height: 32px;
             border-radius: Theme.radius-sm;
@@ -904,7 +901,7 @@ export component RegionStatusSwitch inherits Rectangle {
                 }
 
                 Text {
-                    text: ready ? "\{root.detected-label} · \{count}" : root.not-detected-label;
+                    text: ready ? root.detected-label : root.not-detected-label;
                     color: ready ? Theme.success : Theme.text-muted;
                     font-size: Theme.fs-tiny;
                     font-family: Theme.font-family;

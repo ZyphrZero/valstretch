@@ -179,6 +179,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_notify_enabled(saved.notify_enabled);
     ui.set_notify_position(saved.notify_position);
     ui.set_notify_duration_secs(saved.notify_duration_secs as i32);
+    ui.set_poll_interval_ms(saved.poll_interval_ms as i32);
 
     // 显示当前桌面分辨率（启动时当前即为原始分辨率）。
     match display::get_current_resolution() {
@@ -362,7 +363,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for f in &files {
                 match config::apply_with_backup(f, &res) {
                     Ok(()) => ok += 1,
-                    Err(e) => push_log(&ui, &format_write_failed(&ui, f.display(), &e)),
+                    Err(e) => push_log(&ui, &format_write_failed(&ui, &e)),
                 }
             }
             push_log(&ui, &format_apply_config_done(&ui, w, h, ok, files.len()));
@@ -423,7 +424,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match config::restore_backup(f) {
                     Ok(true) => ok += 1,
                     Ok(false) => missing += 1,
-                    Err(e) => push_log(&ui, &format_restore_failed(&ui, f.display(), &e)),
+                    Err(e) => push_log(&ui, &format_restore_failed(&ui, &e)),
                 }
             }
             push_log(&ui, &format_restore_done(&ui, ok, missing));
@@ -711,21 +712,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ---- 文件预览：读取 ini 内容显示在弹窗里 ----
-    {
-        let ui_weak = ui.as_weak();
-        ui.on_preview_file(move |path| {
-            let ui = ui_weak.unwrap();
-            let p = path.to_string();
-            let content = match std::fs::read_to_string(&p) {
-                Ok(c) => c,
-                Err(e) => tr(&ui, "runtime.file_read_failed", [e.to_string()]),
-            };
-            ui.set_preview_title(p.into());
-            ui.set_preview_content(content.into());
-            ui.set_preview_visible(true);
-        });
-    }
     ui.on_open_file_external(move |path| {
         let p = path.to_string();
         if let Err(e) = std::process::Command::new("notepad.exe").arg(&p).spawn() {
@@ -904,14 +890,8 @@ fn game_region(region: i32) -> vs::process::GameRegion {
 
 fn set_region_config_status(ui: &AppWindow, region: i32, files_len: usize) {
     match region {
-        0 => {
-            ui.set_config_ready_cn(files_len > 0);
-            ui.set_config_count_cn(files_len as i32);
-        }
-        1 => {
-            ui.set_config_ready_intl(files_len > 0);
-            ui.set_config_count_intl(files_len as i32);
-        }
+        0 => ui.set_config_ready_cn(files_len > 0),
+        1 => ui.set_config_ready_intl(files_len > 0),
         _ => {}
     }
 }
@@ -1012,7 +992,7 @@ fn set_auto_mode(
             config_root_intl: PathBuf::from(&settings.config_root_intl),
             width: settings.width,
             height: settings.height,
-            poll_interval: Duration::from_millis(250),
+            poll_interval: Duration::from_millis(settings.poll_interval_ms as u64),
             language: language_state.clone(),
         };
 
@@ -1514,16 +1494,8 @@ fn format_validation_failed(ui: &AppWindow, err: &anyhow::Error) -> String {
     tr(ui, "runtime.validation_failed", [detail])
 }
 
-fn format_write_failed(
-    ui: &AppWindow,
-    path: impl std::fmt::Display,
-    err: impl std::fmt::Display,
-) -> String {
-    tr(
-        ui,
-        "runtime.write_failed",
-        [path.to_string(), err.to_string()],
-    )
+fn format_write_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String {
+    tr(ui, "runtime.write_failed", [err.to_string()])
 }
 
 fn format_apply_config_done(
@@ -1565,16 +1537,8 @@ fn format_scaling_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String 
     tr(ui, "runtime.scaling_failed", [err.to_string()])
 }
 
-fn format_restore_failed(
-    ui: &AppWindow,
-    path: impl std::fmt::Display,
-    err: impl std::fmt::Display,
-) -> String {
-    tr(
-        ui,
-        "runtime.restore_failed",
-        [path.to_string(), err.to_string()],
-    )
+fn format_restore_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String {
+    tr(ui, "runtime.restore_failed", [err.to_string()])
 }
 
 fn format_restore_done(ui: &AppWindow, ok: usize, missing: usize) -> String {
@@ -1619,10 +1583,6 @@ fn format_monitor_applied(
     )
 }
 
-fn format_monitor_config_root(ui: &AppWindow, path: impl std::fmt::Display) -> String {
-    tr(ui, "runtime.monitor_config_root", [path.to_string()])
-}
-
 fn format_monitor_restored(ui: &AppWindow, res: (u32, u32)) -> String {
     tr(
         ui,
@@ -1653,13 +1613,11 @@ fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
             from_res,
             to_res,
             region,
-            config_root,
         } => {
             push_log(
                 ui,
                 &format_monitor_applied(ui, region, files, from_res, to_res),
             );
-            push_log(ui, &format_monitor_config_root(ui, config_root.display()));
             set_status(
                 ui,
                 &t(ui, "runtime.game_running_applied"),
@@ -1740,6 +1698,7 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         notify_enabled: ui.get_notify_enabled(),
         notify_position: ui.get_notify_position(),
         notify_duration_secs: ui.get_notify_duration_secs() as u32,
+        poll_interval_ms: ui.get_poll_interval_ms() as u32,
     };
     settings.validate()?;
     Ok(settings)

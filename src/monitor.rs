@@ -47,7 +47,6 @@ pub enum MonitorEvent {
         from_res: Res,
         to_res: Res,
         region: GameRegion,
-        config_root: PathBuf,
     },
     /// 已恢复原始配置与分辨率。
     Restored { res: Res },
@@ -155,7 +154,6 @@ where
                         from_res: from,
                         to_res: to,
                         region: selected.region,
-                        config_root: selected.root,
                     });
                     // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
                     match scaling::apply_fullscreen_scaling() {
@@ -255,7 +253,7 @@ fn select_config_root(
     let lang = monitor_language(cfg);
     let region = process
         .region
-        .ok_or_else(|| anyhow::anyhow!("{}", format_unknown_region(lang, process.exe.display())))?;
+        .ok_or_else(|| anyhow::anyhow!("{}", format_unknown_region(lang)))?;
 
     let root = match region {
         GameRegion::Cn => process
@@ -269,7 +267,7 @@ fn select_config_root(
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "{}",
-                format_missing_config_root(lang, region, process.exe.display())
+                format_missing_config_root(lang, region)
             )
         })
 }
@@ -310,20 +308,12 @@ fn format_scaling_failed(lang: Language, err: &anyhow::Error) -> String {
     i18n::tr(lang, "monitor.scaling_failed", &[err.to_string()])
 }
 
-fn format_unknown_region(lang: Language, exe: impl std::fmt::Display) -> String {
-    i18n::tr(lang, "monitor.unknown_region", &[exe.to_string()])
+fn format_unknown_region(lang: Language) -> String {
+    i18n::t(lang, "monitor.unknown_region")
 }
 
-fn format_missing_config_root(
-    lang: Language,
-    region: GameRegion,
-    exe: impl std::fmt::Display,
-) -> String {
-    i18n::tr(
-        lang,
-        "monitor.missing_config_root",
-        &[region_name(lang, region), exe.to_string()],
-    )
+fn format_missing_config_root(lang: Language, region: GameRegion) -> String {
+    i18n::tr(lang, "monitor.missing_config_root", &[region_name(lang, region)])
 }
 
 fn format_apply_failed(lang: Language, err: &anyhow::Error) -> String {

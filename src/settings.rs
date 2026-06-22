@@ -5,6 +5,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// 自动模式进程轮询间隔的默认值（毫秒）。
+pub const DEFAULT_POLL_INTERVAL_MS: u32 = 250;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -44,6 +47,8 @@ pub struct Settings {
     pub notify_position: i32,
     /// 通知停留时长（秒）。
     pub notify_duration_secs: u32,
+    /// 自动模式进程轮询间隔（毫秒）。
+    pub poll_interval_ms: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +60,7 @@ pub enum SettingsValidationError {
     ManualConfigRegion { value: i32 },
     NotifyPosition { value: i32 },
     NotifyDuration { value: u32 },
+    PollInterval { value: u32 },
     AbsolutePath { name: &'static str, value: String },
     AutoModeRequiresRegionPath,
     StartupMinimizedRequiresStartup,
@@ -70,6 +76,7 @@ impl SettingsValidationError {
             Self::ManualConfigRegion { .. } => "validation.manual_config_region",
             Self::NotifyPosition { .. } => "validation.notify_position",
             Self::NotifyDuration { .. } => "validation.notify_duration",
+            Self::PollInterval { .. } => "validation.poll_interval",
             Self::AbsolutePath { .. } => "validation.absolute_path",
             Self::AutoModeRequiresRegionPath => "validation.auto_mode_requires_region_path",
             Self::StartupMinimizedRequiresStartup => {
@@ -87,6 +94,7 @@ impl SettingsValidationError {
             | Self::ManualConfigRegion { value }
             | Self::NotifyPosition { value } => vec![value.to_string()],
             Self::NotifyDuration { value } => vec![value.to_string()],
+            Self::PollInterval { value } => vec![value.to_string()],
             Self::AbsolutePath { name, value } => vec![name.to_string(), value.clone()],
             Self::AutoModeRequiresRegionPath | Self::StartupMinimizedRequiresStartup => Vec::new(),
         }
@@ -128,6 +136,7 @@ impl Default for Settings {
             notify_enabled: true,
             notify_position: 0,
             notify_duration_secs: 3,
+            poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
         }
     }
 }
@@ -290,6 +299,18 @@ mod tests {
         .validate()
         .is_err());
         assert!(Settings {
+            poll_interval_ms: 0,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            poll_interval_ms: 10001,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
             auto_mode: true,
             ..Settings::default()
         }
@@ -379,6 +400,12 @@ impl Settings {
             notify_enabled: load_field(obj, "notify_enabled", true, &mut repaired)?,
             notify_position: load_field(obj, "notify_position", 0, &mut repaired)?,
             notify_duration_secs: load_field(obj, "notify_duration_secs", 3, &mut repaired)?,
+            poll_interval_ms: load_field(
+                obj,
+                "poll_interval_ms",
+                DEFAULT_POLL_INTERVAL_MS,
+                &mut repaired,
+            )?,
         };
         settings
             .validate()
@@ -433,6 +460,13 @@ impl Settings {
         if !(1..=20).contains(&self.notify_duration_secs) {
             return Err(SettingsValidationError::NotifyDuration {
                 value: self.notify_duration_secs,
+            }
+            .into());
+        }
+
+        if !(50..=10000).contains(&self.poll_interval_ms) {
+            return Err(SettingsValidationError::PollInterval {
+                value: self.poll_interval_ms,
             }
             .into());
         }
@@ -494,6 +528,7 @@ fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Re
         "notify_enabled",
         "notify_position",
         "notify_duration_secs",
+        "poll_interval_ms",
     ];
 
     for key in obj.keys() {

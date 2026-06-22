@@ -54,8 +54,6 @@ export component AppWindow inherits Window {
     in property <[string]> ini-files;
     in property <bool> config-ready-cn: false;
     in property <bool> config-ready-intl: false;
-    in property <int> config-count-cn: 0;
-    in property <int> config-count-intl: 0;
     in property <bool> game-running: false;
 
     // ---- 回调（名称保持不变） ----
@@ -83,7 +81,6 @@ export component AppWindow inherits Window {
     in property <string> preview-title;
     in property <string> preview-content;
     in-out property <bool> preview-visible: false;
-    callback preview-file(string);
     callback open-file-external(string);
     // 用默认浏览器打开外链（如「关于」里的 GitHub 地址）。
     callback open-url(string);
@@ -149,6 +146,7 @@ export component AppWindow inherits Window {
     in-out property <int> notify-position: 0;
     // 停留时长（秒）
     in-out property <int> notify-duration-secs: 3;
+    in-out property <int> poll-interval-ms: 250;
     // 通知位置下拉选项
     property <[string]> language-options: [root.t("settings.languages.zh_cn"), root.t("settings.languages.en")];
     property <[string]> mode-options: [root.t("mode.auto"), root.t("mode.manual")];
@@ -165,10 +163,6 @@ export component AppWindow inherits Window {
     property <string> detected-label: root.t("region.detected");
     property <string> not-detected-label: root.t("region.not_detected");
     property <bool> current-config-ready: root.manual-config-region == 0 ? root.config-ready-cn : root.config-ready-intl;
-    property <int> current-config-count: root.manual-config-region == 0 ? root.config-count-cn : root.config-count-intl;
-    property <string> config-root-placeholder: root.config-region == 0
-        ? root.t("advanced.path_placeholder_cn")
-        : root.t("advanced.path_placeholder_intl");
     property <string> missing-config-hint: root.t("advanced.missing_config_hint");
     // 应用设置变化时请求 Rust 持久化
     callback persist-settings();
@@ -209,6 +203,7 @@ export component AppWindow inherits Window {
     changed notify-enabled => { root.persist-settings(); }
     changed notify-position => { root.persist-settings(); }
     changed notify-duration-secs => { root.persist-settings(); }
+    changed poll-interval-ms => { root.persist-settings(); }
 
     // ---- 关于页面内容 ----
     // 只面向用户介绍特性，不暴露技术栈与实现细节。
@@ -386,8 +381,6 @@ export component AppWindow inherits Window {
                     not-detected-label: root.not-detected-label;
                     cn-ready: root.config-ready-cn;
                     intl-ready: root.config-ready-intl;
-                    cn-count: root.config-count-cn;
-                    intl-count: root.config-count-intl;
                     changed(i) => { root.manual-config-region = i; }
                 }
 
@@ -655,6 +648,27 @@ export component AppWindow inherits Window {
                             padding: 12px;
                             spacing: 14px;
 
+                            // 语言
+                            VerticalLayout {
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    FieldLabel {
+                                        text: root.t("advanced.language");
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    ThemedSelect {
+                                        width: 138px;
+                                        options: root.language-options;
+                                        current <=> root.language;
+                                    }
+                                }
+                            }
+
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
+
                             // ① VALORANT 安装或配置目录
                             VerticalLayout {
                                 spacing: 9px;
@@ -667,10 +681,6 @@ export component AppWindow inherits Window {
                                     options: root.config-region-options;
                                     current: root.config-region;
                                     changed(i) => { root.config-region = i; }
-                                }
-                                LineEdit {
-                                    placeholder-text: root.config-root-placeholder;
-                                    text <=> root.config-root;
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
@@ -691,13 +701,6 @@ export component AppWindow inherits Window {
                                         clicked => { root.auto-configure(); }
                                     }
                                 }
-                                Text {
-                                    text: root.ta("advanced.detected_ini_count", ["\{root.ini-files.length}"]);
-                                    color: Theme.text-secondary;
-                                    font-size: Theme.fs-tiny;
-                                    font-family: Theme.font-family;
-                                }
-
                                 if root.ini-files.length == 0: Rectangle {
                                     height: 38px;
                                     border-radius: Theme.radius-md;
@@ -705,7 +708,7 @@ export component AppWindow inherits Window {
                                     border-width: 1px;
                                     border-color: Theme.border-strong;
                                     Text {
-                                        text: root.t("advanced.detect_after_path");
+                                        text: root.t("advanced.config_not_detected");
                                         color: Theme.text-muted;
                                         font-size: Theme.fs-tiny;
                                         font-family: Theme.font-family;
@@ -714,42 +717,19 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                for f in root.ini-files: Rectangle {
+                                if root.ini-files.length > 0: Rectangle {
+                                    height: 38px;
                                     border-radius: Theme.radius-md;
-                                    background: row-touch.has-hover ? Theme.hover-bg : Theme.surface;
+                                    background: Theme.surface-raised;
                                     border-width: 1px;
-                                    border-color: row-touch.has-hover ? Theme.border-strong : Theme.border;
-                                    animate background, border-color { duration: Theme.motion-120; easing: ease-out; }
-
-                                    row-touch := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.preview-file(f); }
-                                    }
-                                    HorizontalLayout {
-                                        padding: 7px;
-                                        spacing: 7px;
-                                        Text {
-                                            text: "\u{E7C3}";
-                                            font-family: Theme.icon-font;
-                                            font-size: 13px;
-                                            color: Theme.accent;
-                                            vertical-alignment: center;
-                                        }
-                                        Text {
-                                            text: f;
-                                            color: Theme.text-secondary;
-                                            font-size: Theme.fs-tiny;
-                                            font-family: Theme.font-family;
-                                            wrap: word-wrap;
-                                            horizontal-stretch: 1;
-                                        }
-                                        Text {
-                                            text: "\u{E7B3}";
-                                            font-family: Theme.icon-font;
-                                            font-size: 12px;
-                                            color: row-touch.has-hover ? Theme.accent : Theme.text-muted;
-                                            vertical-alignment: center;
-                                        }
+                                    border-color: Theme.success;
+                                    Text {
+                                        text: root.t("advanced.config_detected");
+                                        color: Theme.success;
+                                        font-size: Theme.fs-tiny;
+                                        font-family: Theme.font-family;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
                                     }
                                 }
                             }
@@ -861,6 +841,46 @@ export component AppWindow inherits Window {
                             // 分隔线
                             Rectangle { height: 1px; background: Theme.border; }
 
+                            // 监控频率（自动模式进程轮询间隔；下次启动自动模式时生效）
+                            VerticalLayout {
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    FieldLabel {
+                                        text: root.t("advanced.monitor_frequency");
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    CompactSpinBox {
+                                        width: 90px;
+                                        minimum: 50;
+                                        maximum: 10000;
+                                        step: 50;
+                                        value <=> root.poll-interval-ms;
+                                    }
+                                    Text {
+                                        height: 30px;
+                                        text: root.t("advanced.ms");
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                    }
+                                    ActionButton {
+                                        text: root.t("advanced.reset");
+                                        icon: "\u{E72C}";
+                                        clicked => {
+                                            // 与 settings.rs DEFAULT_POLL_INTERVAL_MS 保持一致
+                                            root.poll-interval-ms = 250;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
+
                             // 启动 / 托盘
                             VerticalLayout {
                                 spacing: 8px;
@@ -914,27 +934,6 @@ export component AppWindow inherits Window {
                                     }
                                     ToggleSwitch {
                                         checked <=> root.close-to-tray;
-                                    }
-                                }
-                            }
-
-                            // 分隔线
-                            Rectangle { height: 1px; background: Theme.border; }
-
-                            // 语言
-                            VerticalLayout {
-                                spacing: 8px;
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    FieldLabel {
-                                        text: root.t("advanced.language");
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                    }
-                                    ThemedSelect {
-                                        width: 138px;
-                                        options: root.language-options;
-                                        current <=> root.language;
                                     }
                                 }
                             }
