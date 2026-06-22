@@ -78,17 +78,18 @@ export component ActionButton inherits Rectangle {
             : (root.pressed ? Theme.surface-pressed : (root.hovered ? Theme.surface-raised : Theme.surface));
     drop-shadow-blur: root.hovered ? 4px : 0px;
     drop-shadow-color: Theme.shadow-soft;
-    y: root.pressed ? 1px : 0px;
 
     animate background { duration: Theme.motion-120; easing: ease-out; }
     animate border-color { duration: Theme.motion-120; easing: ease-out; }
-    animate y { duration: Theme.motion-120; easing: ease-out; }
 
     HorizontalLayout {
+        y: root.pressed ? 1px : 0px;
         padding-left: root.icon != "" ? 13px : 16px;
         padding-right: 16px;
         spacing: 7px;
         alignment: center;
+        animate y { duration: Theme.motion-120; easing: ease-out; }
+
         if root.icon != "": Text {
             text: root.icon;
             font-family: Theme.icon-font;
@@ -133,15 +134,16 @@ export component PresetChip inherits Rectangle {
         : (touch.pressed ? Theme.surface-pressed : (touch.has-hover ? Theme.hover-bg : Theme.surface-raised));
     drop-shadow-blur: 0px;
     drop-shadow-color: Theme.shadow-soft;
-    y: touch.pressed ? 1px : 0px;
 
     animate background, border-color { duration: Theme.motion-120; easing: ease-out; }
-    animate y { duration: Theme.motion-120; easing: ease-out; }
 
     HorizontalLayout {
+        y: touch.pressed ? 1px : 0px;
         padding-left: 12px;
         padding-right: 12px;
         alignment: center;
+        animate y { duration: Theme.motion-120; easing: ease-out; }
+
         Text {
             text: root.text;
             color: root.selected ? Theme.accent : Theme.text-secondary;
@@ -610,6 +612,7 @@ export component ToggleSwitch inherits Rectangle {
 // 紧凑方形图标按钮（用于小面板标题栏：主题 / 关于 / 最小化 / 关闭）。
 export component IconButton inherits Rectangle {
     in property <string> icon;
+    in property <string> label: "";
     in property <bool> danger: false;     // 关闭按钮：悬停变红
     in property <bool> active: false;     // 选中态：主色软底
     in property <bool> force-idle: false;
@@ -649,6 +652,7 @@ export component IconButton inherits Rectangle {
     }
 
     accessible-role: button;
+    accessible-label: root.label != "" ? root.label : root.icon;
 }
 
 // 通知类型：决定图标字形与强调色（info=品牌色 / success=绿 / warning=橙 / error=红）。
@@ -1002,14 +1006,13 @@ export component SquareButton inherits Rectangle {
             : (root.pressed ? Theme.surface-pressed : (root.hovered ? Theme.surface-raised : Theme.surface)));
     drop-shadow-blur: root.ghost ? 0px : (root.hovered ? 3px : 0px);
     drop-shadow-color: Theme.shadow-soft;
-    y: root.pressed ? 1px : 0px;
     animate background { duration: Theme.motion-120; easing: ease-out; }
     animate border-color { duration: Theme.motion-120; easing: ease-out; }
-    animate y { duration: Theme.motion-120; easing: ease-out; }
 
     Text {
         width: 100%;
         height: 100%;
+        y: root.pressed ? 1px : 0px;
         text: root.icon;
         font-family: Theme.icon-font;
         font-size: root.icon-size;
@@ -1017,6 +1020,7 @@ export component SquareButton inherits Rectangle {
         color: root.enabled ? ((root.accent-on-hover && root.hovered) ? Theme.accent : Theme.text-secondary) : Theme.text-muted;
         horizontal-alignment: center;
         vertical-alignment: center;
+        animate y { duration: Theme.motion-120; easing: ease-out; }
     }
 
     touch := TouchArea {

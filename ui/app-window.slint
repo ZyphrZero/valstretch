@@ -8,6 +8,49 @@ struct Preset {
     h: int,
 }
 
+component DisclaimerBodyText inherits Text {
+    in property <string> body-text;
+
+    width: 100%;
+    text: body-text;
+    color: Theme.text-secondary;
+    font-size: Theme.fs-small;
+    font-family: Theme.font-family;
+    wrap: word-wrap;
+}
+
+component DisclaimerLinkRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> hovered: false;
+
+    width: 100%;
+    height: 28px;
+
+    Text {
+        x: 0px;
+        y: 0px;
+        width: 16px;
+        height: 100%;
+        text: "\u{E71B}";
+        font-family: Theme.icon-font;
+        font-size: 13px;
+        color: root.hovered ? Theme.accent : Theme.text-secondary;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 24px;
+        y: 0px;
+        width: parent.width - 24px;
+        height: 100%;
+        text: root.label;
+        color: root.hovered ? Theme.accent : Theme.text-secondary;
+        font-size: Theme.fs-small;
+        font-family: Theme.font-family;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
 export component AppWindow inherits Window {
     title: "ValStretch";
     no-frame: true;
@@ -16,7 +59,7 @@ export component AppWindow inherits Window {
 
     // 小面板：固定窄宽；主页保持紧凑，进入「高级设置」二级页面 / 弹窗时切到稍高的紧凑尺寸（非长条）。
     // 注意：Window 的 height 绑定无法驱动 OS 窗口缩放，实际缩放由 Rust 经 resize-panel 回调 set_size 完成。
-    property <bool> expanded: root.advanced-page || root.preview-visible || root.about-visible;
+    property <bool> expanded: root.advanced-page || root.preview-visible || root.about-visible || root.disclaimer-visible;
     preferred-width: 380px;
     min-width: 380px;
     max-width: 380px;
@@ -93,6 +136,67 @@ export component AppWindow inherits Window {
     // ---- 关于页面 ----
     in property <string> app-version: "0.1.0";
     in-out property <bool> about-visible: false;
+    // ---- 使用须知 / 免责声明：首次启动展示一次（disclaimer-seen 为 false 时），可在「关于」再次打开 ----
+    in-out property <bool> disclaimer-seen: false;
+    in-out property <bool> disclaimer-visible: false;
+    property <int> disclaimer-countdown: 5;
+    property <int> disclaimer-close-countdown: 0;
+    property <string> disclaimer-ack-input: "";
+    property <string> disclaimer-confirm-phrase: root.t("disclaimer.confirm_phrase");
+    property <bool> disclaimer-input-ready: root.disclaimer-countdown <= 0;
+    property <bool> disclaimer-ack-valid: root.disclaimer-input-ready && root.disclaimer-ack-input == root.disclaimer-confirm-phrase;
+    property <bool> disclaimer-closing: root.disclaimer-close-countdown > 0;
+
+    function reset-disclaimer-ack() {
+        root.disclaimer-countdown = 5;
+        root.disclaimer-close-countdown = 0;
+        root.disclaimer-ack-input = "";
+    }
+
+    function disclaimer-countdown-text() -> string {
+        if (root.disclaimer-countdown >= 5) {
+            return root.t("disclaimer.wait_5");
+        }
+        if (root.disclaimer-countdown == 4) {
+            return root.t("disclaimer.wait_4");
+        }
+        if (root.disclaimer-countdown == 3) {
+            return root.t("disclaimer.wait_3");
+        }
+        if (root.disclaimer-countdown == 2) {
+            return root.t("disclaimer.wait_2");
+        }
+        if (root.disclaimer-countdown == 1) {
+            return root.t("disclaimer.wait_1");
+        }
+        return "";
+    }
+
+    function disclaimer-close-countdown-text() -> string {
+        if (root.disclaimer-close-countdown >= 3) {
+            return root.t("disclaimer.closing_3");
+        }
+        if (root.disclaimer-close-countdown == 2) {
+            return root.t("disclaimer.closing_2");
+        }
+        if (root.disclaimer-close-countdown == 1) {
+            return root.t("disclaimer.closing_1");
+        }
+        return root.t("disclaimer.confirm_hint");
+    }
+
+    function start-disclaimer-close-countdown() {
+        if (root.disclaimer-ack-valid && root.disclaimer-close-countdown == 0) {
+            root.disclaimer-close-countdown = 3;
+        }
+    }
+
+    function finish-disclaimer-ack() {
+        if (root.disclaimer-ack-valid) {
+            root.disclaimer-seen = true;
+            root.disclaimer-visible = false;
+        }
+    }
 
     // ---- 引导提示：开启自动拉伸但未设置 / 未检测到游戏目录时弹出，引导用户去「高级设置」 ----
     in-out property <bool> need-dir-hint: false;
@@ -204,6 +308,40 @@ export component AppWindow inherits Window {
     changed notify-position => { root.persist-settings(); }
     changed notify-duration-secs => { root.persist-settings(); }
     changed poll-interval-ms => { root.persist-settings(); }
+    changed disclaimer-seen => { root.persist-settings(); }
+    changed disclaimer-ack-input => {
+        root.start-disclaimer-close-countdown();
+    }
+    changed disclaimer-visible => {
+        if (root.disclaimer-visible) {
+            root.reset-disclaimer-ack();
+        }
+    }
+
+    disclaimer-countdown-timer := Timer {
+        interval: 1s;
+        running: root.disclaimer-visible && root.disclaimer-countdown > 0;
+
+        triggered => {
+            if (root.disclaimer-countdown > 0) {
+                root.disclaimer-countdown = root.disclaimer-countdown - 1;
+            }
+        }
+    }
+
+    disclaimer-close-countdown-timer := Timer {
+        interval: 1s;
+        running: root.disclaimer-visible && root.disclaimer-close-countdown > 0;
+
+        triggered => {
+            if (root.disclaimer-close-countdown > 1) {
+                root.disclaimer-close-countdown = root.disclaimer-close-countdown - 1;
+            } else if (root.disclaimer-close-countdown == 1) {
+                root.disclaimer-close-countdown = 0;
+                root.finish-disclaimer-ack();
+            }
+        }
+    }
 
     // ---- 关于页面内容 ----
     // 只面向用户介绍特性，不暴露技术栈与实现细节。
@@ -1084,6 +1222,149 @@ export component AppWindow inherits Window {
         }
     }
 
+    // —— 使用须知 / 免责声明弹窗（首次启动展示；可在「关于」再次打开）——
+    if root.disclaimer-visible: Dialog {
+        card-width: root.width - 40px;
+        card-height: root.height - 40px;
+        dismissed => {
+            if (root.disclaimer-seen) {
+                root.disclaimer-visible = false;
+            }
+        }
+
+        VerticalLayout {
+            padding: 0px;
+
+            // 标题栏
+            HorizontalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Text {
+                    text: "\u{E7BA}";
+                    font-family: Theme.icon-font;
+                    font-size: 18px;
+                    color: Theme.warning;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.t("disclaimer.title");
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-h2;
+                    font-weight: 700;
+                    font-family: Theme.font-family;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+            }
+
+            // 可滚动正文
+            ScrollView {
+                VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-bottom: 8px;
+                    spacing: 12px;
+
+                    Text { text: root.t("disclaimer.prereq_title"); color: Theme.accent; font-size: Theme.fs-body; font-weight: 700; font-family: Theme.font-family; }
+                    DisclaimerBodyText { body-text: root.t("disclaimer.prereq_body1"); }
+                    DisclaimerBodyText { body-text: root.t("disclaimer.prereq_body2"); }
+
+                    Rectangle { height: 1px; background: Theme.border; }
+
+                    Text { text: root.t("disclaimer.risk_title"); color: Theme.accent; font-size: Theme.fs-body; font-weight: 700; font-family: Theme.font-family; }
+                    DisclaimerBodyText { body-text: root.t("disclaimer.risk_body1"); }
+                    DisclaimerBodyText { body-text: root.t("disclaimer.risk_body2"); }
+
+                    disclaimer-video := Rectangle {
+                        width: 100%;
+                        height: 28px;
+                        DisclaimerLinkRow { label: root.t("disclaimer.risk_video_label"); hovered: disclaimer-video-touch.has-hover; }
+                        disclaimer-video-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-url("https://www.bilibili.com/video/BV17aXHBxEQS"); }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border; }
+
+                    Text { text: root.t("disclaimer.why_title"); color: Theme.accent; font-size: Theme.fs-body; font-weight: 700; font-family: Theme.font-family; }
+                    DisclaimerBodyText { body-text: root.t("disclaimer.why_body"); }
+
+                    Rectangle { height: 1px; background: Theme.border; }
+
+                    Text { text: root.t("disclaimer.promise_title"); color: Theme.accent; font-size: Theme.fs-body; font-weight: 700; font-family: Theme.font-family; }
+                    DisclaimerBodyText { body-text: root.t("disclaimer.promise_body"); }
+
+                    disclaimer-ace := Rectangle {
+                        width: 100%;
+                        height: 28px;
+                        DisclaimerLinkRow { label: root.t("disclaimer.ace_killer_label"); hovered: disclaimer-ace-touch.has-hover; }
+                        disclaimer-ace-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-url("https://github.com/ZyphrZero/ACE-KILLER"); }
+                        }
+                    }
+                }
+            }
+
+            // 底部确认区：先倒计时，结束后输入匹配文本即自动确认。
+            Rectangle {
+                height: root.disclaimer-input-ready ? 82px : 34px;
+                clip: true;
+
+                if root.disclaimer-input-ready: Text {
+                    x: 12px;
+                    y: 4px;
+                    width: parent.width - 24px;
+                    height: 16px;
+                    text: root.disclaimer-closing ? root.disclaimer-close-countdown-text() : root.t("disclaimer.confirm_prompt");
+                    color: root.disclaimer-closing ? Theme.success : Theme.text-secondary;
+                    font-size: Theme.fs-small;
+                    font-family: Theme.font-family;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if root.disclaimer-input-ready: ThemedTextInput {
+                    x: 12px;
+                    y: 25px;
+                    width: parent.width - 24px;
+                    enabled: !root.disclaimer-closing;
+                    text <=> root.disclaimer-ack-input;
+                    placeholder-text: root.disclaimer-confirm-phrase;
+                }
+
+                if root.disclaimer-input-ready: Text {
+                    visible: !root.disclaimer-closing;
+                    x: 12px;
+                    y: 60px;
+                    width: parent.width - 24px;
+                    height: 14px;
+                    text: root.t("disclaimer.confirm_hint");
+                    color: Theme.text-muted;
+                    font-size: Theme.fs-tiny;
+                    font-family: Theme.font-family;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if !root.disclaimer-input-ready: Text {
+                    x: 12px;
+                    y: 7px;
+                    width: parent.width - 24px;
+                    height: 20px;
+                    text: root.disclaimer-countdown-text();
+                    color: Theme.text-muted;
+                    font-size: Theme.fs-small;
+                    font-family: Theme.font-family;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+
     // —— 关于本工具弹窗 ——
     if root.about-visible: Dialog {
         // 显式锁定卡片高度；about-visible 会触发 expanded，把主窗口切到 500px，
@@ -1141,6 +1422,15 @@ export component AppWindow inherits Window {
                     }
 
                     Rectangle { horizontal-stretch: 1; }
+
+                    IconButton {
+                        icon: "\u{E7BA}";
+                        label: root.t("about.view_disclaimer");
+                        clicked => {
+                            root.about-visible = false;
+                            root.disclaimer-visible = true;
+                        }
+                    }
 
                     VerticalLayout {
                         alignment: start;
@@ -1226,7 +1516,7 @@ export component AppWindow inherits Window {
                                 width: 100%;
                                 height: 100%;
                                 image-fit: cover;
-                                source: @image-url("../assets/img/20260617175723.jpg");
+                                source: @image-url("../assets/img/133507172.png");
                             }
                         }
 

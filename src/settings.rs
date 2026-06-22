@@ -49,6 +49,8 @@ pub struct Settings {
     pub notify_duration_secs: u32,
     /// 自动模式进程轮询间隔（毫秒）。
     pub poll_interval_ms: u32,
+    /// 是否已阅读并确认使用须知（首次启动展示一次）。
+    pub disclaimer_seen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +131,7 @@ impl Default for Settings {
             mode: 0,
             show_log: false,
             dark_mode: true,
-            language: 0,
+            language: default_language(),
             launch_at_startup: false,
             startup_minimized_to_tray: false,
             close_to_tray: false,
@@ -137,6 +139,7 @@ impl Default for Settings {
             notify_position: 0,
             notify_duration_secs: 3,
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+            disclaimer_seen: false,
         }
     }
 }
@@ -175,11 +178,16 @@ mod tests {
         assert_eq!(settings.launch_at_startup, false);
         assert_eq!(settings.startup_minimized_to_tray, false);
         assert_eq!(settings.close_to_tray, false);
-        assert_eq!(settings.language, 0);
+        assert_eq!(settings.language, default_language());
 
         let repaired = std::fs::read_to_string(&path).unwrap();
         let saved: Settings = serde_json::from_str(&repaired).unwrap();
         assert_eq!(saved, settings);
+    }
+
+    #[test]
+    fn default_language_is_supported() {
+        assert!(matches!(default_language(), 0 | 1));
     }
 
     #[test]
@@ -388,7 +396,7 @@ impl Settings {
             mode: load_field(obj, "mode", 0, &mut repaired)?,
             show_log: load_field(obj, "show_log", false, &mut repaired)?,
             dark_mode: load_field(obj, "dark_mode", true, &mut repaired)?,
-            language: load_field(obj, "language", 0, &mut repaired)?,
+            language: load_field(obj, "language", default_language(), &mut repaired)?,
             launch_at_startup: load_field(obj, "launch_at_startup", false, &mut repaired)?,
             startup_minimized_to_tray: load_field(
                 obj,
@@ -406,6 +414,7 @@ impl Settings {
                 DEFAULT_POLL_INTERVAL_MS,
                 &mut repaired,
             )?,
+            disclaimer_seen: load_field(obj, "disclaimer_seen", false, &mut repaired)?,
         };
         settings
             .validate()
@@ -529,6 +538,7 @@ fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Re
         "notify_position",
         "notify_duration_secs",
         "poll_interval_ms",
+        "disclaimer_seen",
     ];
 
     for key in obj.keys() {
@@ -588,4 +598,29 @@ fn validate_resolution(name: &'static str, value: u32) -> Result<()> {
         return Err(SettingsValidationError::ResolutionRange { name, value }.into());
     }
     Ok(())
+}
+
+fn default_language() -> i32 {
+    if system_language_is_chinese() {
+        0
+    } else {
+        1
+    }
+}
+
+#[cfg(windows)]
+fn system_language_is_chinese() -> bool {
+    use windows::Win32::Globalization::GetUserDefaultUILanguage;
+
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    (lang_id & 0x03ff) == 0x0004
+}
+
+#[cfg(not(windows))]
+fn system_language_is_chinese() -> bool {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().any(|key| {
+        std::env::var(key)
+            .map(|value| value.to_ascii_lowercase().starts_with("zh"))
+            .unwrap_or(false)
+    })
 }

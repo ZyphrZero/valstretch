@@ -125,6 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter_map(|name| collection.family_id(name))
         .collect();
         collection.append_fallbacks(hani, chain.into_iter());
+
     }
 
     let ui = AppWindow::new()?;
@@ -177,6 +178,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_notify_position(saved.notify_position);
     ui.set_notify_duration_secs(saved.notify_duration_secs as i32);
     ui.set_poll_interval_ms(saved.poll_interval_ms as i32);
+    ui.set_disclaimer_seen(saved.disclaimer_seen);
+    if !saved.disclaimer_seen {
+        ui.set_disclaimer_visible(true);
+    }
 
     // 显示当前桌面分辨率（启动时当前即为原始分辨率）。
     match display::get_current_resolution() {
@@ -1674,6 +1679,7 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         notify_position: ui.get_notify_position(),
         notify_duration_secs: ui.get_notify_duration_secs() as u32,
         poll_interval_ms: ui.get_poll_interval_ms() as u32,
+        disclaimer_seen: ui.get_disclaimer_seen(),
     };
     settings.validate()?;
     Ok(settings)
