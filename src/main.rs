@@ -35,6 +35,10 @@ const THEME_RIPPLE_DURATION: Duration = Duration::from_millis(420);
 const THEME_RIPPLE_FRAME: Duration = Duration::from_millis(33);
 const THEME_RIPPLE_INITIAL_RADIUS: f32 = 24.0;
 const PICK_FOLDER_HELPER_ARG: &str = "--valstretch-internal-pick-folder";
+#[cfg(windows)]
+const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ValStretch.SingleInstance.Mutex";
+#[cfg(windows)]
+const SINGLE_INSTANCE_SHOW_EVENT_NAME: &str = "Local\\ValStretch.ShowMainWindow.Event";
 
 fn ui_language(ui: &AppWindow) -> Language {
     Language::from_index(ui.get_language())
@@ -65,6 +69,119 @@ struct TrayState {
 #[cfg(not(windows))]
 struct TrayState;
 
+#[cfg(windows)]
+struct SingleInstance {
+    mutex: windows::Win32::Foundation::HANDLE,
+    show_event: windows::Win32::Foundation::HANDLE,
+    _show_timer: Option<slint::Timer>,
+}
+
+#[cfg(windows)]
+enum SingleInstanceAcquire {
+    Primary(SingleInstance),
+    AlreadyRunning,
+}
+
+#[cfg(windows)]
+impl SingleInstance {
+    fn acquire() -> anyhow::Result<SingleInstanceAcquire> {
+        use anyhow::Context;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{
+            CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS,
+        };
+        use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent};
+        use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+
+        let event_name = wide_null(SINGLE_INSTANCE_SHOW_EVENT_NAME);
+        let show_event = unsafe {
+            CreateEventW(None, false, false, PCWSTR(event_name.as_ptr()))
+                .context("创建单实例唤醒事件失败")?
+        };
+
+        let mutex_name = wide_null(SINGLE_INSTANCE_MUTEX_NAME);
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+        }
+        let mutex = match unsafe { CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr())) } {
+            Ok(handle) => handle,
+            Err(e) => {
+                unsafe {
+                    let _ = CloseHandle(show_event);
+                }
+                return Err(e).context("创建单实例互斥量失败");
+            }
+        };
+
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+            let signal_result = unsafe { SetEvent(show_event) };
+            unsafe {
+                let _ = CloseHandle(mutex);
+                let _ = CloseHandle(show_event);
+            }
+            signal_result.context("通知已有实例显示窗口失败")?;
+            return Ok(SingleInstanceAcquire::AlreadyRunning);
+        }
+
+        Ok(SingleInstanceAcquire::Primary(Self {
+            mutex,
+            show_event,
+            _show_timer: None,
+        }))
+    }
+
+    fn listen_for_show_requests(&mut self, ui: &AppWindow) {
+        use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+
+        let show_event = self.show_event;
+        let ui_weak = ui.as_weak();
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(100),
+            move || loop {
+                let result = unsafe { WaitForSingleObject(show_event, 0) };
+                if result == WAIT_OBJECT_0 {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        show_from_tray(&ui);
+                    }
+                } else if result == WAIT_TIMEOUT {
+                    break;
+                } else if result == WAIT_FAILED {
+                    log::warn!(
+                        "等待单实例唤醒事件失败: {}",
+                        windows::core::Error::from_thread()
+                    );
+                    break;
+                } else {
+                    log::warn!("等待单实例唤醒事件返回未知状态: {:?}", result);
+                    break;
+                }
+            },
+        );
+        self._show_timer = Some(timer);
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::ReleaseMutex;
+
+        let _ = self._show_timer.take();
+        unsafe {
+            let _ = ReleaseMutex(self.mutex);
+            let _ = CloseHandle(self.mutex);
+            let _ = CloseHandle(self.show_event);
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
@@ -75,6 +192,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
+
+    #[cfg(windows)]
+    let mut single_instance = match SingleInstance::acquire()? {
+        SingleInstanceAcquire::Primary(instance) => instance,
+        SingleInstanceAcquire::AlreadyRunning => return Ok(()),
+    };
 
     // 当前 UI 不依赖 GPU 渲染能力；固定使用软件渲染可显著降低空载内存占用。
     slint::BackendSelector::new()
@@ -811,6 +934,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !start_hidden_to_tray {
         ui.show()?;
     }
+
+    #[cfg(windows)]
+    single_instance.listen_for_show_requests(&ui);
 
     if startup_auto_mode {
         let ui_weak = ui.as_weak();
