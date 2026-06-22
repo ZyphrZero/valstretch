@@ -71,6 +71,7 @@ close = "Close"
 [about]
 version_prefix = "Version v"
 description = "A small tool for setting true stretched resolution in VALORANT. It updates game config and switches desktop resolution automatically when the game starts or exits."
+free_warning = "Free software. Beware fake paid copies."
 features_title = "Highlights"
 feature_apply_restore = "Apply or restore true stretched resolution"
 feature_auto_mode = "Auto mode applies on launch and restores on exit"

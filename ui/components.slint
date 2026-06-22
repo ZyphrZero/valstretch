@@ -615,6 +615,7 @@ export component IconButton inherits Rectangle {
     in property <string> label: "";
     in property <bool> danger: false;     // 关闭按钮：悬停变红
     in property <bool> active: false;     // 选中态：主色软底
+    in property <bool> accent: false;     // 强调按钮：常态使用品牌红
     in property <bool> force-idle: false;
     in property <length> icon-size: 14px;
     callback clicked();
@@ -639,7 +640,7 @@ export component IconButton inherits Rectangle {
         font-family: Theme.icon-font;
         font-size: root.icon-size;
         color: (root.danger && root.hovered) ? #ffffff
-            : (root.active ? Theme.accent : Theme.text-secondary);
+            : (root.active || root.accent ? Theme.accent : Theme.text-secondary);
         horizontal-alignment: center;
         vertical-alignment: center;
     }

@@ -71,6 +71,7 @@ close = "关闭"
 [about]
 version_prefix = "版本 v"
 description = "为 VALORANT 设置真实拉伸分辨率的小工具。自动改写游戏配置，并在游戏启动 / 退出时自动切换桌面分辨率与配置，带来更专注的游戏视野。"
+free_warning = "本软件完全免费，谨防假冒套壳收费版本"
 features_title = "主要功能"
 feature_apply_restore = "一键应用 / 恢复真实拉伸分辨率"
 feature_auto_mode = "自动模式：游戏启动自动应用、退出自动还原"

@@ -139,6 +139,7 @@ export component AppWindow inherits Window {
     // ---- 使用须知 / 免责声明：首次启动展示一次（disclaimer-seen 为 false 时），可在「关于」再次打开 ----
     in-out property <bool> disclaimer-seen: false;
     in-out property <bool> disclaimer-visible: false;
+    property <bool> disclaimer-review-mode: false;
     property <int> disclaimer-countdown: 5;
     property <int> disclaimer-close-countdown: 0;
     property <string> disclaimer-ack-input: "";
@@ -151,6 +152,11 @@ export component AppWindow inherits Window {
         root.disclaimer-countdown = 5;
         root.disclaimer-close-countdown = 0;
         root.disclaimer-ack-input = "";
+    }
+
+    function open-disclaimer-for-review() {
+        root.disclaimer-review-mode = true;
+        root.disclaimer-visible = true;
     }
 
     function disclaimer-countdown-text() -> string {
@@ -195,6 +201,7 @@ export component AppWindow inherits Window {
         if (root.disclaimer-ack-valid) {
             root.disclaimer-seen = true;
             root.disclaimer-visible = false;
+            root.disclaimer-review-mode = false;
         }
     }
 
@@ -314,7 +321,11 @@ export component AppWindow inherits Window {
     }
     changed disclaimer-visible => {
         if (root.disclaimer-visible) {
-            root.reset-disclaimer-ack();
+            if (!root.disclaimer-review-mode) {
+                root.reset-disclaimer-ack();
+            }
+        } else {
+            root.disclaimer-review-mode = false;
         }
     }
 
@@ -1227,7 +1238,7 @@ export component AppWindow inherits Window {
         card-width: root.width - 40px;
         card-height: root.height - 40px;
         dismissed => {
-            if (root.disclaimer-seen) {
+            if (root.disclaimer-seen || root.disclaimer-review-mode) {
                 root.disclaimer-visible = false;
             }
         }
@@ -1254,6 +1265,11 @@ export component AppWindow inherits Window {
                     font-family: Theme.font-family;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                }
+                if root.disclaimer-seen || root.disclaimer-review-mode: IconButton {
+                    icon: "\u{E8BB}";
+                    danger: true;
+                    clicked => { root.disclaimer-visible = false; }
                 }
             }
 
@@ -1308,49 +1324,44 @@ export component AppWindow inherits Window {
             }
 
             // 底部确认区：先倒计时，结束后输入匹配文本即自动确认。
-            Rectangle {
-                height: root.disclaimer-input-ready ? 82px : 34px;
+            if !root.disclaimer-review-mode: Rectangle {
+                height: root.disclaimer-input-ready && !root.disclaimer-closing ? 44px : 34px;
                 clip: true;
 
-                if root.disclaimer-input-ready: Text {
+                Rectangle {
+                    x: 16px;
+                    y: 0px;
+                    width: parent.width - 32px;
+                    height: 1px;
+                    background: Theme.border-strong;
+                }
+
+                if root.disclaimer-input-ready && root.disclaimer-closing: Text {
                     x: 12px;
-                    y: 4px;
+                    y: 8px;
                     width: parent.width - 24px;
-                    height: 16px;
-                    text: root.disclaimer-closing ? root.disclaimer-close-countdown-text() : root.t("disclaimer.confirm_prompt");
-                    color: root.disclaimer-closing ? Theme.success : Theme.text-secondary;
+                    height: 20px;
+                    text: root.disclaimer-close-countdown-text();
+                    color: Theme.success;
                     font-size: Theme.fs-small;
                     font-family: Theme.font-family;
+                    horizontal-alignment: center;
                     vertical-alignment: center;
                     overflow: elide;
                 }
 
-                if root.disclaimer-input-ready: ThemedTextInput {
+                if root.disclaimer-input-ready && !root.disclaimer-closing: ThemedTextInput {
                     x: 12px;
-                    y: 25px;
+                    y: 8px;
                     width: parent.width - 24px;
                     enabled: !root.disclaimer-closing;
                     text <=> root.disclaimer-ack-input;
                     placeholder-text: root.disclaimer-confirm-phrase;
                 }
 
-                if root.disclaimer-input-ready: Text {
-                    visible: !root.disclaimer-closing;
-                    x: 12px;
-                    y: 60px;
-                    width: parent.width - 24px;
-                    height: 14px;
-                    text: root.t("disclaimer.confirm_hint");
-                    color: Theme.text-muted;
-                    font-size: Theme.fs-tiny;
-                    font-family: Theme.font-family;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
                 if !root.disclaimer-input-ready: Text {
                     x: 12px;
-                    y: 7px;
+                    y: 8px;
                     width: parent.width - 24px;
                     height: 20px;
                     text: root.disclaimer-countdown-text();
@@ -1369,8 +1380,8 @@ export component AppWindow inherits Window {
     if root.about-visible: Dialog {
         // 显式锁定卡片高度；about-visible 会触发 expanded，把主窗口切到 500px，
         // 保证卡片居中时上下都有留白，不被外层窗口圆角裁切。
-        // 360px = 横幅 86 + 内容区 210 + 作者信息底栏 64。
-        card-height: 360px;
+        // 392px = 横幅 86 + 内容区 242 + 作者信息底栏 64。
+        card-height: 392px;
         dismissed => { root.about-visible = false; }
 
         VerticalLayout {
@@ -1423,12 +1434,15 @@ export component AppWindow inherits Window {
 
                     Rectangle { horizontal-stretch: 1; }
 
-                    IconButton {
+                    ActionButton {
+                        width: 94px;
+                        btn-height: 28px;
+                        kind: "primary";
                         icon: "\u{E7BA}";
-                        label: root.t("about.view_disclaimer");
+                        text: root.t("disclaimer.title");
                         clicked => {
                             root.about-visible = false;
-                            root.disclaimer-visible = true;
+                            root.open-disclaimer-for-review();
                         }
                     }
 
@@ -1458,6 +1472,39 @@ export component AppWindow inherits Window {
                         font-size: Theme.fs-small;
                         font-family: Theme.font-family;
                         wrap: word-wrap;
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.accent-soft;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 7px;
+                            alignment: center;
+
+                            Text {
+                                text: "\u{E7BA}";
+                                color: Theme.accent;
+                                font-size: 13px;
+                                font-family: Theme.icon-font;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.t("about.free_warning");
+                                color: Theme.accent;
+                                font-size: Theme.fs-tiny;
+                                font-weight: 700;
+                                font-family: Theme.font-family;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
                     }
 
                     VerticalLayout {
