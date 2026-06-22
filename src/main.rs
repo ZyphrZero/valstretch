@@ -178,6 +178,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_notify_position(saved.notify_position);
     ui.set_notify_duration_secs(saved.notify_duration_secs as i32);
     ui.set_poll_interval_ms(saved.poll_interval_ms as i32);
+    ui.set_donation_url(
+        option_env!("VALSTRETCH_DONATION_URL")
+            .unwrap_or("https://ko-fi.com/zyphrzero")
+            .into(),
+    );
     ui.set_disclaimer_seen(saved.disclaimer_seen);
     if !saved.disclaimer_seen {
         ui.set_disclaimer_visible(true);

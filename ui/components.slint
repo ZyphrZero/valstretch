@@ -799,6 +799,8 @@ export component SegmentedTabs inherits Rectangle {
                 clicked => { root.changed(i); }
             }
             Text {
+                width: 100%;
+                height: 100%;
                 text: opt;
                 color: i == root.current ? Theme.accent : Theme.text-secondary;
                 font-size: Theme.fs-body;

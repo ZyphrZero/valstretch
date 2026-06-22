@@ -135,7 +135,11 @@ export component AppWindow inherits Window {
 
     // ---- 关于页面 ----
     in property <string> app-version: "0.1.0";
+    in property <string> donation-url: "";
     in-out property <bool> about-visible: false;
+    in-out property <bool> donation-visible: false;
+    property <int> donation-method: 0;
+    property <[string]> donation-options: [root.t("about.wechat_pay"), root.t("about.alipay"), root.t("about.kofi")];
     // ---- 使用须知 / 免责声明：首次启动展示一次（disclaimer-seen 为 false 时），可在「关于」再次打开 ----
     in-out property <bool> disclaimer-seen: false;
     in-out property <bool> disclaimer-visible: false;
@@ -1380,8 +1384,8 @@ export component AppWindow inherits Window {
     if root.about-visible: Dialog {
         // 显式锁定卡片高度；about-visible 会触发 expanded，把主窗口切到 500px，
         // 保证卡片居中时上下都有留白，不被外层窗口圆角裁切。
-        // 392px = 横幅 86 + 内容区 242 + 作者信息底栏 64。
-        card-height: 392px;
+        // 424px = 横幅 86 + 内容区 274 + 作者信息底栏 64。
+        card-height: 424px;
         dismissed => { root.about-visible = false; }
 
         VerticalLayout {
@@ -1504,6 +1508,34 @@ export component AppWindow inherits Window {
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        height: 30px;
+                        spacing: 8px;
+                        alignment: center;
+
+                        ActionButton {
+                            width: 106px;
+                            btn-height: 30px;
+                            kind: "primary";
+                            icon: "\u{E8C7}";
+                            text: root.t("about.donate");
+                            clicked => {
+                                root.donation-method = 0;
+                                root.donation-visible = true;
+                            }
+                        }
+
+                        Text {
+                            text: root.t("about.donate_hint");
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-tiny;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
                         }
                     }
 
@@ -1665,6 +1697,208 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // —— 捐款支付弹窗 ——
+    if root.donation-visible: Dialog {
+        card-width: root.width - 40px;
+        card-height: 390px;
+        dismissed => { }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: "\u{E8C7}";
+                    font-family: Theme.icon-font;
+                    font-size: 18px;
+                    color: Theme.accent;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.t("about.donate");
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-h2;
+                    font-weight: 700;
+                    font-family: Theme.font-family;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: "\u{E8BB}";
+                    danger: true;
+                    clicked => { root.donation-visible = false; }
+                }
+            }
+
+            Text {
+                text: root.t("about.donate_note");
+                color: Theme.text-secondary;
+                font-size: Theme.fs-small;
+                font-family: Theme.font-family;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                height: 38px;
+
+                SegmentedTabs {
+                    x: (parent.width - self.width) / 2;
+                    width: 320px;
+                    height: 38px;
+                    options: root.donation-options;
+                    current: root.donation-method;
+                    changed(i) => { root.donation-method = i; }
+                }
+            }
+
+            Rectangle {
+                height: 190px;
+                clip: true;
+
+                if root.donation-method == 0: Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 150px;
+                    height: 176px;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 150px;
+                        height: 150px;
+                        border-radius: Theme.radius-sm;
+                        background: #ffffff;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        clip: true;
+
+                        Image {
+                            x: 8px;
+                            y: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height - 16px;
+                            image-fit: contain;
+                            source: @image-url("../assets/pay/wechatpay.png");
+                        }
+                    }
+                    Text {
+                        x: 39px;
+                        y: 158px;
+                        width: 72px;
+                        height: 18px;
+                        text: root.t("about.wechat_pay");
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-small;
+                        font-weight: 700;
+                        font-family: Theme.font-family;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.donation-method == 1: Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 150px;
+                    height: 176px;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 150px;
+                        height: 150px;
+                        border-radius: Theme.radius-sm;
+                        background: #ffffff;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        clip: true;
+
+                        Image {
+                            x: 8px;
+                            y: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height - 16px;
+                            image-fit: contain;
+                            source: @image-url("../assets/pay/alipay.png");
+                        }
+                    }
+                    Text {
+                        x: 39px;
+                        y: 158px;
+                        width: 72px;
+                        height: 18px;
+                        text: root.t("about.alipay");
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-small;
+                        font-weight: 700;
+                        font-family: Theme.font-family;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.donation-method == 2: Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 260px;
+                    height: 86px;
+
+                    Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: 0px;
+                        width: 230px;
+                        height: 58px;
+                        border-radius: Theme.radius-sm;
+                        border-width: 1px;
+                        border-color: kofi-touch.has-hover ? Theme.accent : Theme.border-strong;
+                        background: kofi-touch.pressed ? Theme.surface-pressed : (kofi-touch.has-hover ? Theme.accent-soft : Theme.surface);
+                        clip: true;
+                        animate background { duration: Theme.motion-100; }
+                        animate border-color { duration: Theme.motion-100; }
+
+                        Image {
+                            x: 10px;
+                            y: 8px;
+                            width: parent.width - 20px;
+                            height: parent.height - 16px;
+                            image-fit: contain;
+                            source: @image-url("../assets/pay/support_me_on_kofi_blue.png");
+                        }
+
+                        kofi-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-url(root.donation-url); }
+                        }
+                    }
+
+                    Text {
+                        x: 0px;
+                        y: 70px;
+                        width: 100%;
+                        height: 16px;
+                        text: root.donation-url;
+                        color: Theme.text-muted;
+                        font-size: Theme.fs-tiny;
+                        font-family: Theme.font-family;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            Text {
+                text: root.t("about.free_warning");
+                color: Theme.text-muted;
+                font-size: Theme.fs-tiny;
+                font-family: Theme.font-family;
+                horizontal-alignment: center;
+                overflow: elide;
             }
         }
     }
