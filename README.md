@@ -54,6 +54,33 @@ cargo run
 # 发布构建（无控制台窗口，体积更小）
 cargo build --release
 # 产物：target\release\valstretch.exe
+
+# 官方发布包（zip + SHA256SUMS.txt）
+powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1
+
+# 加壳发布包（需要 UPX）
+powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Pack
+```
+
+### 发布与防篡改
+
+本软件完全免费。防止假冒套壳收费版本，优先依靠官方发布包和 SHA256 校验。如需加壳，发布脚本支持可选 UPX 压缩：
+
+- 官方发布使用 `scripts\release.ps1` 生成 `dist\valstretch-<version>-windows-x64.zip` 与 `dist\SHA256SUMS.txt`。
+- `scripts\release.ps1 -Pack` 会生成 `dist\valstretch-<version>-windows-x64-packed.zip`，并用 UPX 加壳。
+- 发布时随包公开 `SHA256SUMS.txt`，用户可用 `Get-FileHash` 校验文件是否被篡改。
+
+可选加壳环境变量：
+
+```powershell
+$env:UPX_PATH = "D:\tools\upx\upx.exe"
+$env:UPX_OPTIONS = "--best --lzma"
+```
+
+用户校验示例：
+
+```powershell
+Get-FileHash .\valstretch.exe -Algorithm SHA256
 ```
 
 ## 界面
