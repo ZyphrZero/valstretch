@@ -2,7 +2,9 @@ param(
     [switch]$SkipTests,
     [switch]$Pack,
     [string]$UpxPath = $env:UPX_PATH,
-    [string]$UpxOptions = $(if ($env:UPX_OPTIONS) { $env:UPX_OPTIONS } else { "--best --lzma" })
+    [string]$UpxOptions = $(if ($env:UPX_OPTIONS) { $env:UPX_OPTIONS } else { "--best --lzma" }),
+    [string]$UpxVersion = $(if ($env:UPX_VERSION) { $env:UPX_VERSION } else { "5.2.0" }),
+    [switch]$UpxSkipVerify
 )
 
 Set-StrictMode -Version Latest
@@ -44,8 +46,127 @@ function Assert-ChildPath {
     }
 }
 
+function Get-UpxCacheDir {
+    param([string]$Version)
+
+    # 缓存到项目 target 目录下（已被 .gitignore 忽略），与其它构建产物放在一起；
+    # cargo clean 会一并清理，下次 -Pack 时自动重新下载。
+    return (Join-Path $repoRoot "target\upx\$Version")
+}
+
+function Invoke-WebDownload {
+    # 统一下载入口：兼容 Windows PowerShell 5.1 与 PowerShell 7+，
+    # 临时关闭进度条以避免 PS 5.1 下 Invoke-WebRequest 进度条拖慢下载。
+    param(
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [Parameter(Mandatory = $true)][string]$OutFile
+    )
+
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    } catch {
+        # PowerShell 7+ 无此 API，忽略；5.1 设置失败也不阻断后续请求。
+    }
+
+    $previousProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing
+    } finally {
+        $ProgressPreference = $previousProgress
+    }
+}
+
+function Install-Upx {
+    param(
+        [string]$Version,
+        [switch]$SkipVerify
+    )
+
+    $cacheDir = Get-UpxCacheDir -Version $Version
+    $exePath = Join-Path $cacheDir "upx.exe"
+    if (Test-Path -LiteralPath $exePath) {
+        return $exePath
+    }
+
+    $archiveName = "upx-$Version-win64.zip"
+
+    Write-Host "UPX not found locally. Resolving UPX $Version from GitHub ..."
+
+    # 用 GitHub API 取该版本 release 的 win64 资产：拿到官方下载地址，
+    # 以及 GitHub 服务端计算的 sha256 digest（比独立 checksums 文件更可信，
+    # 且 5.x 的 release 不再附带 checksums 资产）。
+    $apiUrl = "https://api.github.com/repos/upx/upx/releases/tags/v$Version"
+    $previousProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        $release = Invoke-RestMethod -Uri $apiUrl -UseBasicParsing -Headers @{ 'User-Agent' = 'valstretch-release' } -ErrorAction Stop
+    } catch {
+        throw "Could not query UPX release info from GitHub ($apiUrl). Verify -UpxVersion '$Version' exists, or set UPX_PATH to a local upx.exe. Details: $($_.Exception.Message)"
+    } finally {
+        $ProgressPreference = $previousProgress
+    }
+
+    $asset = $release.assets | Where-Object { $_.name -eq $archiveName } | Select-Object -First 1
+    if (-not $asset) {
+        throw "UPX $Version release has no asset named '$archiveName'. Check -UpxVersion or set UPX_PATH."
+    }
+    $downloadUrl = $asset.browser_download_url
+
+    $expectedHash = $null
+    if (-not $SkipVerify) {
+        $digestValue = $null
+        if ($asset.PSObject.Properties.Name -contains 'digest') {
+            $digestValue = [string]$asset.digest
+        }
+        if ($digestValue -match '^sha256:([0-9a-fA-F]{64})$') {
+            $expectedHash = $matches[1].ToLowerInvariant()
+        } else {
+            throw "UPX $Version asset has no SHA256 digest from GitHub. Re-run with -UpxSkipVerify to bypass, or set UPX_PATH to a trusted local upx.exe."
+        }
+    }
+
+    Write-Host "  Downloading $downloadUrl"
+
+    $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) "valstretch-upx-$([guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
+    $tmpZip = Join-Path $tmpRoot $archiveName
+    try {
+        Invoke-WebDownload -Uri $downloadUrl -OutFile $tmpZip
+        if (-not (Test-Path -LiteralPath $tmpZip)) {
+            throw "UPX download produced no file: $tmpZip"
+        }
+
+        if ($expectedHash) {
+            $actualHash = (Get-FileHash -LiteralPath $tmpZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) {
+                throw "UPX checksum mismatch for $archiveName (expected $expectedHash, got $actualHash). Aborting; set UPX_PATH to a trusted local upx.exe to bypass."
+            }
+            Write-Host "  Verified SHA256: $actualHash"
+        } else {
+            Write-Warning "UPX checksum verification skipped (-UpxSkipVerify)."
+        }
+
+        Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpRoot -Force
+        $foundExe = Get-ChildItem -LiteralPath $tmpRoot -Recurse -Filter "upx.exe" | Select-Object -First 1
+        if (-not $foundExe) {
+            throw "upx.exe not found inside downloaded UPX archive"
+        }
+
+        New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+        Copy-Item -LiteralPath $foundExe.FullName -Destination $exePath -Force
+        Write-Host "  Installed UPX $Version to $exePath"
+        return $exePath
+    } finally {
+        Remove-PathWithRetry -Path $tmpRoot -Recurse
+    }
+}
+
 function Find-Upx {
-    param([string]$ExplicitPath)
+    param(
+        [string]$ExplicitPath,
+        [string]$Version
+    )
 
     if ($ExplicitPath) {
         if (-not (Test-Path -LiteralPath $ExplicitPath)) {
@@ -59,7 +180,12 @@ function Find-Upx {
         return $cmd.Source
     }
 
-    return $null
+    $cachedExe = Join-Path (Get-UpxCacheDir -Version $Version) "upx.exe"
+    if (Test-Path -LiteralPath $cachedExe) {
+        return $cachedExe
+    }
+
+    return (Install-Upx -Version $Version -SkipVerify:$UpxSkipVerify)
 }
 
 function Remove-PathWithRetry {
@@ -110,10 +236,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $repoRoot "README.md") -Destination (Join-Path $workDir "README.md")
 
     if ($Pack) {
-        $upx = Find-Upx -ExplicitPath $UpxPath
-        if (-not $upx) {
-            throw "upx.exe not found. Install UPX or set UPX_PATH, then run scripts\release.ps1 -Pack."
-        }
+        $upx = Find-Upx -ExplicitPath $UpxPath -Version $UpxVersion
 
         $optionList = @()
         if ($UpxOptions.Trim()) {
