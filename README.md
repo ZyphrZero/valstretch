@@ -58,7 +58,7 @@ cargo build --release
 # 官方发布包（zip + SHA256SUMS.txt）
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1
 
-# 加壳发布包（需要 UPX）
+# 加壳发布包（首次运行自动下载 UPX）
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Pack
 ```
 
@@ -68,13 +68,15 @@ powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Pack
 
 - 官方发布使用 `scripts\release.ps1` 生成 `dist\valstretch-<version>-windows-x64.zip` 与 `dist\SHA256SUMS.txt`。
 - `scripts\release.ps1 -Pack` 会生成 `dist\valstretch-<version>-windows-x64-packed.zip`，并用 UPX 加壳。
+- `-Pack` 时若本地找不到 upx，脚本会自动从 UPX 官方 GitHub Release 下载并校验 SHA256，缓存到 `target\upx\<version>\`（已被 .gitignore 忽略）；也可用 `UPX_PATH` 指定本地 upx.exe。
 - 发布时随包公开 `SHA256SUMS.txt`，用户可用 `Get-FileHash` 校验文件是否被篡改。
 
 可选加壳环境变量：
 
 ```powershell
-$env:UPX_PATH = "D:\tools\upx\upx.exe"
+$env:UPX_PATH = "D:\tools\upx\upx.exe"   # 指定本地 upx；不设则自动下载
 $env:UPX_OPTIONS = "--best --lzma"
+$env:UPX_VERSION = "5.2.0"               # 自动下载时使用的 UPX 版本
 ```
 
 用户校验示例：
@@ -137,7 +139,7 @@ The system library `fontconfig` required by crate `yeslogic-fontconfig-sys` was 
 
 ## 拉伸原理（为什么不需要在显卡面板新增自定义分辨率）
 
-参考 `Valt-4-3`（NirCmd `setdisplay`）方案：真实拉伸 = **把桌面切到一个 4:3 标准分辨率**
+- 真实拉伸 = **把桌面切到一个 4:3 标准分辨率**
 （如 `1440×1080`）+ **游戏内关闭信箱黑边**（`bShouldLetterbox=False` 等）。
 
 - `1440×1080`、`1280×960`、`1280×1024` 这些是 **VESA 标准模式**，本就在显卡 / 显示器的模式列表里，
