@@ -4,6 +4,7 @@ param(
     [string]$UpxPath = $env:UPX_PATH,
     [string]$UpxOptions = $(if ($env:UPX_OPTIONS) { $env:UPX_OPTIONS } else { "--best --lzma" }),
     [string]$UpxVersion = $(if ($env:UPX_VERSION) { $env:UPX_VERSION } else { "5.2.0" }),
+    [string]$UpxSha256 = $env:UPX_SHA256,
     [switch]$UpxSkipVerify
 )
 
@@ -20,9 +21,6 @@ if (-not $versionMatch.Success) {
 
 $version = $versionMatch.Groups[1].Value
 $packageName = "valstretch-$version-windows-x64"
-if ($Pack) {
-    $packageName = "$packageName-packed"
-}
 $distDir = Join-Path $repoRoot "dist"
 $stagingRoot = Join-Path $distDir ".staging"
 $stagingDir = Join-Path $stagingRoot "$packageName-$([guid]::NewGuid().ToString('N'))"
@@ -77,9 +75,16 @@ function Invoke-WebDownload {
     }
 }
 
+# UPX 版本 → 官方 win64 资产的 SHA256（取自 GitHub 服务端 release digest，等价可信）。
+# 升级 UPX 默认版本时在此追加一行，或用 -UpxSha256 / -UpxSkipVerify 显式指定。
+$script:UpxKnownHashes = @{
+    '5.2.0' = 'b471ebf1b7f20f4a89150264ed9a008a2a5bfd247f3c6d1184a75bb59ca08f5d'
+}
+
 function Install-Upx {
     param(
         [string]$Version,
+        [string]$Sha256,
         [switch]$SkipVerify
     )
 
@@ -91,42 +96,28 @@ function Install-Upx {
 
     $archiveName = "upx-$Version-win64.zip"
 
-    Write-Host "UPX not found locally. Resolving UPX $Version from GitHub ..."
+    # 官方 release 的 win64 资产地址是确定性的：直接拼出，不走 api.github.com
+    # （未认证 API 60 次/小时极易被限流 403；下载端点 releases/download 不受该限制）。
+    $downloadUrl = "https://github.com/upx/upx/releases/download/v$Version/$archiveName"
 
-    # 用 GitHub API 取该版本 release 的 win64 资产：拿到官方下载地址，
-    # 以及 GitHub 服务端计算的 sha256 digest（比独立 checksums 文件更可信，
-    # 且 5.x 的 release 不再附带 checksums 资产）。
-    $apiUrl = "https://api.github.com/repos/upx/upx/releases/tags/v$Version"
-    $previousProgress = $ProgressPreference
-    $ProgressPreference = 'SilentlyContinue'
-    try {
-        $release = Invoke-RestMethod -Uri $apiUrl -UseBasicParsing -Headers @{ 'User-Agent' = 'valstretch-release' } -ErrorAction Stop
-    } catch {
-        throw "Could not query UPX release info from GitHub ($apiUrl). Verify -UpxVersion '$Version' exists, or set UPX_PATH to a local upx.exe. Details: $($_.Exception.Message)"
-    } finally {
-        $ProgressPreference = $previousProgress
-    }
-
-    $asset = $release.assets | Where-Object { $_.name -eq $archiveName } | Select-Object -First 1
-    if (-not $asset) {
-        throw "UPX $Version release has no asset named '$archiveName'. Check -UpxVersion or set UPX_PATH."
-    }
-    $downloadUrl = $asset.browser_download_url
-
+    # 期望哈希：显式 -UpxSha256 优先，否则查内置版本注册表；都没有则要求显式指定或跳过校验。
     $expectedHash = $null
     if (-not $SkipVerify) {
-        $digestValue = $null
-        if ($asset.PSObject.Properties.Name -contains 'digest') {
-            $digestValue = [string]$asset.digest
-        }
-        if ($digestValue -match '^sha256:([0-9a-fA-F]{64})$') {
-            $expectedHash = $matches[1].ToLowerInvariant()
+        if ($Sha256) {
+            if ($Sha256 -match '^[0-9a-fA-F]{64}$') {
+                $expectedHash = $Sha256.ToLowerInvariant()
+            } else {
+                throw "-UpxSha256 / UPX_SHA256 must be 64 hex chars (sha256). Got: $Sha256"
+            }
+        } elseif ($script:UpxKnownHashes.ContainsKey($Version)) {
+            $expectedHash = $script:UpxKnownHashes[$Version]
         } else {
-            throw "UPX $Version asset has no SHA256 digest from GitHub. Re-run with -UpxSkipVerify to bypass, or set UPX_PATH to a trusted local upx.exe."
+            throw "No known SHA256 for UPX $Version. Pass -UpxSha256 <hash> (from the GitHub release digest), or -UpxSkipVerify to bypass. Set UPX_PATH to a trusted local upx.exe to skip download entirely."
         }
     }
 
-    Write-Host "  Downloading $downloadUrl"
+    Write-Host "UPX not found locally. Downloading UPX $Version from GitHub ..."
+    Write-Host "  $downloadUrl"
 
     $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) "valstretch-upx-$([guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
@@ -185,7 +176,7 @@ function Find-Upx {
         return $cachedExe
     }
 
-    return (Install-Upx -Version $Version -SkipVerify:$UpxSkipVerify)
+    return (Install-Upx -Version $Version -Sha256 $UpxSha256 -SkipVerify:$UpxSkipVerify)
 }
 
 function Remove-PathWithRetry {
