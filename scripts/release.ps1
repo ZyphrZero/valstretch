@@ -93,7 +93,6 @@ try {
 
     New-Item -ItemType Directory -Force -Path $workDir | Out-Null
     Copy-Item -LiteralPath $exeSource -Destination $exeDest
-    Copy-Item -LiteralPath (Join-Path $repoRoot "README.md") -Destination (Join-Path $workDir "README.md")
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($workDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
