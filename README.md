@@ -58,26 +58,18 @@ cargo build --release
 # 官方发布包（zip + SHA256SUMS.txt）
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1
 
-# 加壳发布包（首次运行自动下载 UPX）
+# 加壳发布包（使用 target\release\valstretch.vmp.exe）
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Pack
 ```
 
 ### 发布与防篡改
 
-本软件完全免费。防止假冒套壳收费版本，优先依靠官方发布包和 SHA256 校验。如需加壳，发布脚本支持可选 UPX 压缩：
+本软件完全免费。防止假冒套壳收费版本，优先依靠官方发布包和 SHA256 校验。如需加壳，先用 VMProtect 生成 `target\release\valstretch.vmp.exe`，再用发布脚本打包：
 
 - 官方发布使用 `scripts\release.ps1` 生成 `dist\valstretch-<version>-windows-x64.zip` 与 `dist\SHA256SUMS.txt`。
-- `scripts\release.ps1 -Pack` 会生成 `dist\valstretch-<version>-windows-x64-packed.zip`，并用 UPX 加壳。
-- `-Pack` 时若本地找不到 upx，脚本会自动从 UPX 官方 GitHub Release 下载并校验 SHA256，缓存到 `target\upx\<version>\`（已被 .gitignore 忽略）；也可用 `UPX_PATH` 指定本地 upx.exe。
+- `scripts\release.ps1 -Pack` 会把 `target\release\valstretch.vmp.exe` 复制进发布包，包内文件名仍为 `valstretch.exe`。
+- 发布脚本不再执行 UPX 压缩；若 VMProtect 已启用“压缩输出的文件”，不要再套第二层压缩壳。
 - 发布时随包公开 `SHA256SUMS.txt`，用户可用 `Get-FileHash` 校验文件是否被篡改。
-
-可选加壳环境变量：
-
-```powershell
-$env:UPX_PATH = "D:\tools\upx\upx.exe"   # 指定本地 upx；不设则自动下载
-$env:UPX_OPTIONS = "--best --lzma"
-$env:UPX_VERSION = "5.2.0"               # 自动下载时使用的 UPX 版本
-```
 
 用户校验示例：
 
