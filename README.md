@@ -1,148 +1,82 @@
-# ValStretch — VALORANT 真实拉伸分辨率工具
+# ValStretch
 
-一个用 **Rust + Slint** 编写的 Windows 小工具，用于把 VALORANT 设置为「真实拉伸」分辨率，并在游戏启动 / 退出时自动切换桌面分辨率与游戏配置。
+VALORANT 真实拉伸分辨率工具。
 
-> ⚠️ 本工具针对 **Windows** 平台（VALORANT 仅运行于 Windows）。采用「切换桌面到标准分辨率」的方案（等价于 NirCmd `setdisplay`）实现真实拉伸，**无需在显卡控制面板新增自定义分辨率**。原理见下文「拉伸原理」。
+本工具用于在游戏启动和退出时自动应用 / 恢复拉伸相关设置，减少手动切换分辨率和反复调整配置的麻烦。
 
-## 功能
+> 本软件完全免费，谨防假冒套壳收费版本。
 
-1. **定位配置文件**：只需输入 VALORANT **安装根目录**（如 `F:\Riot Games\VALORANT`），
-   程序自动补全 `live\ShooterGame\Saved\Config` 并查找其下所有
-   `<UUID>\WindowsClient\GameUserSettings.ini`（可能有多个）。
+## 主要功能
 
-2. **改写为拉伸配置**（改写前自动备份为 `GameUserSettings.ini.valbak`）：
-   - `ResolutionSizeX/Y`、`LastUserConfirmedResolutionSizeX/Y` → 目标分辨率
-   - `WindowPosX/Y` → `0`（窗口对齐左上角，桌面切到目标分辨率后正好铺满）
-   - `bShouldLetterbox`、`bLastConfirmedShouldLetterbox` → `False`
-   - `bUseDynamicResolution` → `False`
-   - `LastConfirmedFullscreenMode`、`PreferredFullscreenMode` → `2`
-   - 在 `HDRDisplayOutputNits=1000` 之后补一行 `FullscreenMode=2`
+- 一键应用 / 恢复真实拉伸分辨率。
+- 自动模式：游戏启动后自动应用，游戏退出后自动还原。
+- 支持常用 4:3 分辨率预设和自定义目标分辨率。
+- 支持 16:9 到 4:3 的鼠标灵敏度换算。
+- 支持屏幕通知、托盘运行、开机自启动和最小化到托盘。
+- 支持国服 / 国际服配置路径分别保存。
 
-   改写是**幂等**的，并保留原文件的换行风格（CRLF）。
+## 下载与运行
 
-3. **自动化流程**：开启「自动模式」后，后台轮询 `VALORANT-Win64-Shipping.exe`：
-   - 检测到游戏**启动** → 备份并改写所有 ini，记录当前桌面分辨率并切换到目标分辨率；
-   - 检测到游戏**退出** → 从备份还原所有 ini，恢复原桌面分辨率；
-   - 关闭程序 / 关闭自动模式时，若仍处于已应用状态会自动还原，避免残留。
+1. 从官方发布渠道下载 `valstretch-<version>-windows-x64.zip`。
+2. 解压后运行其中的 `valstretch.exe`。
+3. 首次启动请先阅读并确认「使用须知」。
+4. 按照界面提示选择 VALORANT 安装或配置目录，也可以使用「自动检测」。
 
-## 目录结构
-
-```
-valstretch/
-├── Cargo.toml
-├── build.rs                # 编译 Slint 界面
-├── ui/
-│   └── app-window.slint    # 界面
-└── src/
-    ├── lib.rs              # 核心逻辑库（与界面无关，可单测）
-    ├── main.rs             # 界面与逻辑的连接
-    ├── config.rs           # ini 查找 / 备份 / 还原 / 拉伸改写（含单元测试）
-    ├── display.rs          # 桌面分辨率读取 / 切换（Win32 GDI）
-    ├── process.rs          # VALORANT 进程检测（sysinfo）
-    ├── monitor.rs          # 自动监控线程
-    └── settings.rs         # 设置持久化
-```
-
-## 构建与运行（Windows）
-
-需要安装 [Rust](https://rustup.rs/)（MSVC 工具链）。
-
-```powershell
-# 调试运行
-cargo run
-
-# 发布构建（无控制台窗口，体积更小）
-cargo build --release
-# 产物：target\release\valstretch.exe
-
-# 官方发布包（zip + SHA256SUMS.txt）
-powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1
-
-# 加壳发布包（使用 target\release\valstretch.vmp.exe）
-powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Pack
-```
-
-### 发布与防篡改
-
-本软件完全免费。防止假冒套壳收费版本，优先依靠官方发布包和 SHA256 校验。如需加壳，先用 VMProtect 生成 `target\release\valstretch.vmp.exe`，再用发布脚本打包：
-
-- 官方发布使用 `scripts\release.ps1` 生成 `dist\valstretch-<version>-windows-x64.zip` 与 `dist\SHA256SUMS.txt`。
-- `scripts\release.ps1 -Pack` 会把 `target\release\valstretch.vmp.exe` 复制进发布包，包内文件名仍为 `valstretch.exe`。
-- 发布脚本不再执行 UPX 压缩；若 VMProtect 已启用“压缩输出的文件”，不要再套第二层压缩壳。
-- 发布时随包公开 `SHA256SUMS.txt`，用户可用 `Get-FileHash` 校验文件是否被篡改。
-
-用户校验示例：
+发布包会同时提供 `SHA256SUMS.txt`。如需校验文件完整性，可在 PowerShell 中执行：
 
 ```powershell
 Get-FileHash .\valstretch.exe -Algorithm SHA256
 ```
 
-## 界面
-
-采用 **Cap 风格的紧凑小面板**：默认只显示核心控制（自动拉伸总开关、分辨率预设、应用 / 恢复），
-点击「**高级设置**」可向下展开抽屉，配置安装目录、自定义分辨率、灵敏度换算、**屏幕通知（开关 / 位置 / 停留时长）** 与运行日志开关；再次点击收起。
-
-> 重要操作会以**屏幕通知**形式弹出在桌面角落（默认右下角、停留 3 秒），不抢占游戏焦点；可在「高级设置」里关闭或调整位置与时长。运行日志默认关闭。
-窗口随展开 / 收起自动缩放，始终保持小巧。
-
 ## 使用步骤
 
-1. 首次使用：点击「**高级设置**」展开抽屉，在 **VALORANT 安装目录** 填入（或「浏览…」选择）
-   安装根目录（如 `F:\Riot Games\VALORANT`），点击「检测配置」（其下的 Config 会自动定位）。
-   目录会被记住，**下次启动自动检测**，无需重复操作。
-2. 在主面板选择**目标分辨率**预设。推荐使用**标准 4:3 分辨率**（如 `1440×1080`、`1280×960`），
-   这类分辨率本就在驱动模式列表里，**无需**新增自定义分辨率；需要其它分辨率可在「高级设置」里自定义宽高。
-3. 二选一：
-   - **自动（推荐）**：打开主面板的「**自动拉伸**」开关，之后启动 / 退出游戏会自动应用与还原。
-   - **手动**：点「**应用**」改写 ini 并切换分辨率；需要时点「**恢复**」。
+1. 打开工具后，在「高级设置」里选择当前区服，并填写 VALORANT 安装或配置目录。
+2. 点击「自动检测」或「检测配置」，确认工具已找到配置文件。
+3. 在主界面选择目标分辨率。
+4. 推荐开启「自动拉伸」：之后启动游戏会自动应用，退出游戏会自动恢复。
+5. 如需临时使用，也可以点击「手动应用」，结束后点击「恢复」。
 
-设置（目录、目标分辨率）会保存到 `%APPDATA%\valstretch\settings.json`。
+## 使用须知
 
-## 开发 / 测试
+### 前置须知
 
-核心逻辑放在 `lib.rs`，与界面解耦，可在任意平台编译测试（无需 GUI 系统库）：
+16:9 和 4:3 之争，B 站各个视频里已经讨论得很明白了。拉伸比例会伴随 UI 瞄点错位、画面裁切等问题，此处不再赘述。非 CS 转过来的玩家不建议使用。
 
-```bash
-# 1) 仅编译/测试核心逻辑（不含界面，无需任何系统库）
-cargo test --no-default-features --lib
+习惯 16:9 原生比例、在意账号安全的，继续使用原生设置即可。没人逼你换比例，也没人求你用工具。不想再看到「这不就是改文件吗？隔壁都封 10 年了」「改比例不如练枪」这种不经过大脑的车轱辘话，爱用不用。
 
-# 2) 完整 Windows 构建的类型检查（在 Linux/WSL 上也能跑，仅检查不链接）
-rustup target add x86_64-pc-windows-gnu   # 首次需要
-cargo check --target x86_64-pc-windows-gnu
-```
+### 风险说明
 
-### 在 Linux / WSL 上直接 `cargo build` 会失败（已知现象）
+关于改配置文件的风险：怕别用，用别怕。被封也不需要来找我，权当误封等误解吧。
 
-本工具是 **Windows GUI 程序**。在 Linux 上构建带界面的版本时，slint 会依赖系统库
-`fontconfig`（经 `yeslogic-fontconfig-sys` / `fontique`）。若系统未安装会报：
+工具的操作逻辑和你手动改配置文件、调 N 卡控制面板完全一致。我只能保证：手动是怎么改的，工具就是怎么改的。
 
-```
-The system library `fontconfig` required by crate `yeslogic-fontconfig-sys` was not found.
-```
+### 关于项目
 
-解决办法（任选其一）：
+这个项目纯粹出于个人需求。个人喜欢 4:3 游戏比例，顺手就把工具做了出来。觉得逻辑简单的完全可以自己写一个，没必要非用我这个小项目。
 
-- **在 Windows 上构建**（推荐，真正的目标平台）：`cargo build --release`。
-- 在能用 `apt` 的 Linux 上安装依赖后再构建：
-  `sudo apt install -y libfontconfig1-dev pkg-config`（运行 GUI 还需 OpenGL/字体等运行库）。
-- 只想验证代码：用上面的 `--no-default-features --lib` 或 `--target x86_64-pc-windows-gnu`。
+### 工具承诺
 
-> 注：`RUST_FONTCONFIG_DLOPEN=1` 对当前 slint 版本无效（会改为卡在 `fontique`），不要用它绕过。
+承诺工具免费、无云端、无账号、无遥测、纯本地。
 
-## 拉伸原理（为什么不需要在显卡面板新增自定义分辨率）
+项目暂时不开源，后续是否开源视情况而定。
 
-- 真实拉伸 = **把桌面切到一个 4:3 标准分辨率**
-（如 `1440×1080`）+ **游戏内关闭信箱黑边**（`bShouldLetterbox=False` 等）。
+## 常见问题
 
-- `1440×1080`、`1280×960`、`1280×1024` 这些是 **VESA 标准模式**，本就在显卡 / 显示器的模式列表里，
-  用 `ChangeDisplaySettingsEx`（等价于 NirCmd `setdisplay W H 32`）即可直接切换，**不必**像非标准分辨率那样去面板新增。
-- 画面铺满（而非两侧黑边）由**缩放**决定：大多数显示器默认就是「铺满 / Full」。若仍有黑边，
-  只需**一次性**把缩放设为全屏即可（与「新增自定义分辨率」是两回事）：
-  - 显示器 OSD：把画面比例 / Scaling 设为「全屏 / Full」；或
-  - NVIDIA 控制面板 → 调整桌面尺寸和位置 → 缩放模式选「全屏」、执行缩放的设备选「GPU」。
+### 仍然有黑边怎么办？
 
-## 注意事项
+先确认目标分辨率是显示器和显卡支持的常见 4:3 分辨率，例如 `1440x1080`、`1280x960`、`1280x1024`。
 
-- 切换分辨率使用 `ChangeDisplaySettingsEx`（动态切换当前会话），与 NirCmd `setdisplay` 同源；重启 / 注销后失效，较为安全。
-- 若切换分辨率失败（返回码非 0），通常是该分辨率不被显示器 / 驱动支持，改用标准 4:3 分辨率即可。
-- 备份文件为同目录下的 `GameUserSettings.ini.valbak`，仅在首次应用时创建，作为「原始配置」的快照。
+如果仍然有黑边，请在显卡控制面板或显示器 OSD 中把缩放方式设为「全屏 / Full」。
+
+### 自动模式没反应怎么办？
+
+确认这几件事：
+
+- 当前区服选择正确。
+- 已经检测到配置文件。
+- 游戏进程已经真正启动。
+- 工具没有被安全软件拦截。
+
+### 关闭工具前需要手动恢复吗？
+
+如果工具处于已应用状态，关闭程序或关闭自动模式时会尝试自动恢复。为了稳妥，手动模式下建议结束游戏后点击一次「恢复」。
