@@ -24,7 +24,7 @@ valstretch/
 ├── docs/
 │   └── technical.md
 ├── scripts/
-│   └── release.ps1
+│   └── release.cmd
 ├── ui/
 │   └── app-window.slint
 └── src/
@@ -46,7 +46,7 @@ valstretch/
 - `src/display.rs`：读取和切换桌面分辨率。
 - `src/process.rs`：检测 VALORANT 进程，并根据进程路径判断区服。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
-- `src/scaling.rs`：尝试应用 GPU 全屏缩放设置。
+- `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式覆盖状态。
 - `src/settings.rs`：设置文件读写、默认值补齐和校验。
 - `src/i18n.rs`：加载中英文文案资源。
 - `src/main.rs`：Slint 界面绑定、事件处理、托盘、通知和设置持久化。
@@ -81,8 +81,21 @@ valstretch/
 
 Windows MSVC 工具链：
 
-```powershell
+```cmd
 cargo build --release
+```
+
+日常 `release` 关闭 LTO、使用 8 个 codegen unit 并启用增量编译，用于快速验证优化构建。最终分发构建使用保留 fat LTO、单 codegen unit 并关闭增量编译的 `dist` profile：
+
+```cmd
+cargo build --profile dist
+```
+
+需要降低编译并行压力时，可为两种 profile 显式限制 Cargo 作业数：
+
+```cmd
+cargo build --release --jobs 1
+cargo build --profile dist --jobs 1
 ```
 
 普通 release 产物：
@@ -91,15 +104,21 @@ cargo build --release
 target\release\valstretch.exe
 ```
 
+最终分发产物：
+
+```text
+target\dist\valstretch.exe
+```
+
 仅测试核心逻辑：
 
-```powershell
+```cmd
 cargo test --no-default-features --lib
 ```
 
 完整 Windows 目标类型检查：
 
-```powershell
+```cmd
 rustup target add x86_64-pc-windows-gnu
 cargo check --target x86_64-pc-windows-gnu
 ```
@@ -109,31 +128,37 @@ cargo check --target x86_64-pc-windows-gnu
 发布脚本位于：
 
 ```text
-scripts\release.ps1
+scripts\release.cmd
 ```
 
 普通发布包：
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1
+```cmd
+scripts\release.cmd
+```
+
+脚本使用 `dist` profile。在需要降低构建并行压力的机器上，可显式限制 Cargo 作业数（`0` 或省略表示使用 Cargo 默认值）：
+
+```cmd
+scripts\release.cmd -Jobs 1
 ```
 
 普通发布使用：
 
 ```text
-target\release\valstretch.exe
+target\dist\valstretch.exe
 ```
 
 加壳发布包：
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Pack
+```cmd
+scripts\release.cmd -Pack
 ```
 
 加壳发布使用：
 
 ```text
-target\release\valstretch.vmp.exe
+target\dist\valstretch.vmp.exe
 ```
 
 包内文件名始终为：
@@ -155,15 +180,15 @@ dist\SHA256SUMS.txt
 
 ## VMProtect 发布注意事项
 
-`-Pack` 不会调用 VMProtect，也不会调用 UPX。它只负责把已经生成好的 `target\release\valstretch.vmp.exe` 复制进发布包，并在包内命名为 `valstretch.exe`。
+`-Pack` 不会调用 VMProtect，也不会调用 UPX。它只负责把已经生成好的 `target\dist\valstretch.vmp.exe` 复制进发布包，并在包内命名为 `valstretch.exe`。
 
 建议流程：
 
 ```text
-cargo build --release
-  -> VMProtect 生成 target\release\valstretch.vmp.exe
-  -> 测试 target\release\valstretch.vmp.exe
-  -> release.ps1 -Pack
+cargo build --profile dist
+  -> VMProtect 生成 target\dist\valstretch.vmp.exe
+  -> 测试 target\dist\valstretch.vmp.exe
+  -> release.cmd -Pack
   -> 解压 dist zip 并测试包内 valstretch.exe
 ```
 
@@ -181,6 +206,8 @@ cargo build --release
 `1440x1080`、`1280x960`、`1280x1024` 等常见 4:3 分辨率通常已在显示器 / 驱动模式列表中。切换失败时，多数情况是目标分辨率不被当前显示器或驱动支持。
 
 若仍有黑边，需要用户在显卡控制面板或显示器 OSD 中把缩放方式设为全屏。
+
+高级设置中的 NVIDIA 缩放模式覆盖开关直接读取并写入 NVIDIA App 的对应设置。启动程序和进入高级设置页时会同步当前状态；游戏启动、游戏退出和 ValStretch 退出均不自动修改该开关。游戏退出时只恢复配置文件与桌面分辨率，避免为关闭覆盖额外提交一次显示模式。
 
 ## 设置文件
 

@@ -1,7 +1,7 @@
 // 发布版（Windows）不弹出控制台窗口。
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -200,6 +200,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // 当前 UI 不依赖 GPU 渲染能力；固定使用软件渲染可显著降低空载内存占用。
+    // Toast 必须在 HWND 创建时就带上“不进任务栏”的属性，否则首次 show() 会先让
+    // Windows 外壳创建一个 VS-Toast 任务栏按钮，再由后续 Win32 调整移除。
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::WindowAttributesExtWindows;
+
+        let backend = i_slint_backend_winit::Backend::builder()
+            .with_renderer_name("software")
+            .with_window_attributes_hook(|attributes| {
+                if attributes.title == "VS-Toast" {
+                    attributes.with_active(false).with_skip_taskbar(true)
+                } else {
+                    attributes
+                }
+            })
+            .build()?;
+        slint::platform::set_platform(Box::new(backend))?;
+    }
+    #[cfg(not(windows))]
     slint::BackendSelector::new()
         .backend_name("winit-software".into())
         .select()?;
@@ -257,14 +276,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         i18n::tr(Language::from_index(language), key.as_str(), &args).into()
     });
 
-    // 独立的屏幕通知窗口（懒显示；首次显示后设为 NOACTIVATE，避免抢占游戏焦点）。
+    // 独立的屏幕通知窗口（懒显示；创建时已设为不激活、不进入任务栏）。
     let toast = ToastWindow::new()?;
 
     // 关于页面：注入编译期版本号。
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
 
     // 载入已保存的设置。
-    let saved = Settings::load()?;
+    let mut saved = Settings::load()?;
     let mut config_root_cn = saved.config_root_cn.clone();
     let mut config_root_intl = saved.config_root_intl.clone();
     if saved.config_region == 0 && config_root_cn.is_empty() && !saved.config_root.is_empty() {
@@ -301,6 +320,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_notify_position(saved.notify_position);
     ui.set_notify_duration_secs(saved.notify_duration_secs as i32);
     ui.set_poll_interval_ms(saved.poll_interval_ms as i32);
+    let scaling_override = match scaling::get_primary_scaling_override() {
+        Ok(enabled) => {
+            if saved.scaling_override != enabled {
+                saved.scaling_override = enabled;
+                if let Err(e) = saved.save() {
+                    log::warn!("保存 NVIDIA 缩放模式覆盖状态失败: {e:#}");
+                }
+            }
+            enabled
+        }
+        Err(e) => {
+            log::warn!("读取 NVIDIA 缩放模式覆盖状态失败: {e:#}");
+            saved.scaling_override
+        }
+    };
+    ui.set_scaling_override(scaling_override);
     ui.set_donation_url(
         option_env!("VALSTRETCH_DONATION_URL")
             .unwrap_or("https://ko-fi.com/zyphrzero")
@@ -705,33 +740,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             toast
                 .window()
                 .set_size(slint::LogicalSize::new(TOAST_WIDTH, TOAST_HEIGHT));
-            let scale = toast.window().scale_factor();
-            if scale <= 0.1 {
-                log::error!("通知窗口 scale_factor 非法: {scale}");
-                return;
-            }
-            let w = (TOAST_WIDTH * scale).round() as i32;
-            let h = (TOAST_HEIGHT * scale).round() as i32;
-            let m = (TOAST_MARGIN * scale).round() as i32;
             let Ok((screen_w, screen_h)) = display::get_current_resolution() else {
                 return;
             };
-            let (x, y) = toast_position(pos, screen_w as i32, screen_h as i32, w, h, m);
             // 实体化窗口（触发 winit 在事件循环里创建原生窗口）。内容暂隐，等定位后再显。
             let _ = toast.show();
 
             // winit 异步创建窗口，show() 返回时原生窗口未必已就绪，且该后端按 Slint 句柄取
             // 二级窗口的 HWND 不可靠。改由独立线程轮询「VS-Toast」标题拿 HWND（与 hide_toast_win
             // 一致、对该窗口可靠），就绪后一次性完成「定位 + 置顶 + NOACTIVATE/TOOLWINDOW 样式」，
-            // 再回到 UI 线程显示内容。内容显隐与定位解耦，杜绝空窗口；代次变化则跳过本次显隐。
+            // 再回到 UI 线程显示内容。首次 HWND 未就绪时绝不揭示内容，避免默认位置窗口闪现。
             let toast_weak = toast.as_weak();
             let gen_reveal = gen.clone();
             std::thread::spawn(move || {
-                for _ in 0..20 {
-                    if show_toast_win(x, y, w, h) {
+                let mut ready = false;
+                for _ in 0..400 {
+                    if gen_reveal.load(Ordering::SeqCst) != myg {
+                        return;
+                    }
+                    if show_toast_win(pos, screen_w as i32, screen_h as i32) {
+                        ready = true;
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(5));
+                }
+                if !ready {
+                    log::warn!("通知窗口在 2 秒内未完成原生初始化，取消本次通知");
+                    hide_toast_win();
+                    return;
                 }
                 if gen_reveal.load(Ordering::SeqCst) != myg {
                     return;
@@ -763,6 +799,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hide_toast_win();
             if let Some(t) = toast_weak.upgrade() {
                 t.set_shown(false);
+            }
+        });
+    }
+
+    // ---- NVIDIA 缩放覆盖：高级设置开关直接读写 NVIDIA App，游戏生命周期不再改动 ----
+    let syncing_scaling_override = Rc::new(Cell::new(false));
+    {
+        let ui_weak = ui.as_weak();
+        let syncing = syncing_scaling_override.clone();
+        ui.on_scaling_override_changed(move |enabled| {
+            if syncing.get() {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+
+            match scaling::set_primary_scaling_override(enabled) {
+                Ok(()) => {
+                    let key = if enabled {
+                        "monitor.scaling_override_enabled"
+                    } else {
+                        "monitor.scaling_override_disabled"
+                    };
+                    let message = t(&ui, key);
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(e) => {
+                    syncing.set(true);
+                    ui.set_scaling_override(!enabled);
+                    syncing.set(false);
+
+                    let key = if enabled {
+                        "monitor.scaling_override_enable_failed"
+                    } else {
+                        "monitor.scaling_override_disable_failed"
+                    };
+                    let message = tr(&ui, key, [e.to_string()]);
+                    push_log(&ui, &format_error_line(&ui, &message));
+                    set_status(&ui, &message, ToastKind::Error);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let syncing = syncing_scaling_override.clone();
+        ui.on_sync_scaling_override(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            match scaling::get_primary_scaling_override() {
+                Ok(enabled) if enabled != ui.get_scaling_override() => {
+                    syncing.set(true);
+                    ui.set_scaling_override(enabled);
+                    syncing.set(false);
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("同步 NVIDIA 缩放模式覆盖状态失败: {e:#}"),
             }
         });
     }
@@ -1803,6 +1899,7 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         notify_position: ui.get_notify_position(),
         notify_duration_secs: ui.get_notify_duration_secs() as u32,
         poll_interval_ms: ui.get_poll_interval_ms() as u32,
+        scaling_override: ui.get_scaling_override(),
         disclaimer_seen: ui.get_disclaimer_seen(),
     };
     settings.validate()?;
@@ -1995,8 +2092,19 @@ fn toast_position(pos: i32, screen_w: i32, screen_h: i32, w: i32, h: i32, m: i32
 }
 
 #[cfg(windows)]
-fn show_toast_win(x: i32, y: i32, w: i32, h: i32) -> bool {
+fn toast_physical_metrics(dpi: u32) -> (i32, i32, i32) {
+    let scale = dpi as f32 / 96.0;
+    (
+        (TOAST_WIDTH * scale).round() as i32,
+        (TOAST_HEIGHT * scale).round() as i32,
+        (TOAST_MARGIN * scale).round() as i32,
+    )
+}
+
+#[cfg(windows)]
+fn show_toast_win(pos: i32, screen_w: i32, screen_h: i32) -> bool {
     use windows::core::PCWSTR;
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
         HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_APPWINDOW,
@@ -2015,6 +2123,15 @@ fn show_toast_win(x: i32, y: i32, w: i32, h: i32) -> bool {
     };
 
     unsafe {
+        // 首次 show() 前 Slint 还没有原生窗口，只会返回默认 scale_factor=1.0。
+        // 必须等 HWND 就绪后读取实际显示器 DPI，否则 125% 缩放下会把内容裁进 380x64 物理像素。
+        let dpi = GetDpiForWindow(hwnd);
+        if dpi == 0 {
+            return false;
+        }
+        let (w, h, m) = toast_physical_metrics(dpi);
+        let (x, y) = toast_position(pos, screen_w, screen_h, w, h, m);
+
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         // 清掉 WS_EX_APPWINDOW（winit 若设置了它，会强制保留任务栏按钮，盖过 NOACTIVATE/
         // TOOLWINDOW），再叠加 NOACTIVATE（不抢焦点）+ TOOLWINDOW（不进任务栏）。
@@ -2058,12 +2175,31 @@ fn hide_toast_win() {
 }
 
 #[cfg(not(windows))]
-fn show_toast_win(_x: i32, _y: i32, _w: i32, _h: i32) -> bool {
+fn show_toast_win(_pos: i32, _screen_w: i32, _screen_h: i32) -> bool {
     true
 }
 
 #[cfg(not(windows))]
 fn hide_toast_win() {}
+
+#[cfg(all(test, windows))]
+mod toast_tests {
+    use super::{toast_physical_metrics, toast_position};
+
+    #[test]
+    fn first_toast_uses_native_window_dpi() {
+        assert_eq!(toast_physical_metrics(120), (475, 80, 30));
+    }
+
+    #[test]
+    fn top_center_position_uses_scaled_toast_size() {
+        let (w, h, margin) = toast_physical_metrics(120);
+        assert_eq!(
+            toast_position(4, 2560, 1440, w, h, margin),
+            (1042, 30)
+        );
+    }
+}
 
 /// 为无边框主窗口应用 Windows 11 原生圆角（DWM Window Corner Preference）。
 ///

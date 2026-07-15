@@ -81,11 +81,10 @@ pub fn config_dirs(valorant_root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// 通过 NTFS 主文件表快速发现国服游戏目录，并检查国际服本地配置数据目录。
+/// 扫描本地磁盘发现国服游戏目录，并检查国际服本地配置数据目录。
 ///
-/// Windows 上按 Everything 的思路枚举 NTFS 目录记录，并匹配国服路径后缀：
-/// `Tencent Games\VALORANT\live`。国际服配置通常固定在当前用户的
-/// `%LOCALAPPDATA%\VALORANT`。
+/// 国服匹配本地盘根目录五层范围内的 `Tencent Games\VALORANT\live`；
+/// 国际服配置通常固定在当前用户的 `%LOCALAPPDATA%\VALORANT`。
 pub fn discover_install_roots() -> DiscoveredInstallRoots {
     DiscoveredInstallRoots {
         cn: discover_cn_install_root(),
@@ -93,328 +92,124 @@ pub fn discover_install_roots() -> DiscoveredInstallRoots {
     }
 }
 
-#[cfg(windows)]
-pub fn discover_cn_install_root() -> Option<PathBuf> {
-    use std::collections::HashMap;
-    use std::ffi::{c_void, OsString};
-    use std::mem::size_of;
-    use std::os::windows::ffi::OsStringExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE};
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, GetDriveTypeW, GetLogicalDrives, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+const CN_PUBLISHER_DIR: &str = "Tencent Games";
+const CN_LIVE_SUBPATH: &[&str] = &["VALORANT", "live"];
+const CN_SEARCH_MAX_DEPTH: usize = 5;
+
+fn is_traversable_dir(entry: &fs::DirEntry) -> bool {
+    let Ok(file_type) = entry.file_type() else {
+        return false;
     };
-    use windows::Win32::System::Ioctl::{
-        FSCTL_ENUM_USN_DATA, MFT_ENUM_DATA_V0, USN_RECORD_COMMON_HEADER, USN_RECORD_V2,
-    };
-    use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
-    use windows::Win32::System::IO::DeviceIoControl;
-
-    #[derive(Debug)]
-    struct VolumeHandle(HANDLE);
-
-    impl Drop for VolumeHandle {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
+    if !file_type.is_dir() || file_type.is_symlink() {
+        return false;
     }
 
-    #[derive(Debug, Clone)]
-    struct DirectoryRecord {
-        parent: u64,
-        name_start: usize,
-        name_len: usize,
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+        fs::symlink_metadata(entry.path())
+            .map(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+            .unwrap_or(false)
     }
 
-    #[derive(Debug, Default)]
-    struct DirectoryTable {
-        dirs: HashMap<u64, DirectoryRecord>,
-        names: Vec<u16>,
-    }
+    #[cfg(not(windows))]
+    true
+}
 
-    impl DirectoryTable {
-        fn insert(&mut self, reference: u64, parent: u64, name: &[u16]) {
-            let name_start = self.names.len();
-            self.names.extend_from_slice(name);
-            self.dirs.insert(
-                reference,
-                DirectoryRecord {
-                    parent,
-                    name_start,
-                    name_len: name.len(),
-                },
-            );
+fn scan_cn_install_root(root: &Path, stopped: &std::sync::atomic::AtomicBool) -> Option<PathBuf> {
+    use std::collections::VecDeque;
+    use std::sync::atomic::Ordering;
+
+    let mut pending = VecDeque::from([(root.to_path_buf(), 0usize)]);
+    while let Some((dir, depth)) = pending.pop_front() {
+        if stopped.load(Ordering::Relaxed) {
+            return None;
         }
 
-        fn get(&self, reference: u64) -> Option<&DirectoryRecord> {
-            self.dirs.get(&reference)
-        }
-
-        fn contains_key(&self, reference: u64) -> bool {
-            self.dirs.contains_key(&reference)
-        }
-
-        fn name<'a>(&'a self, record: &DirectoryRecord) -> &'a [u16] {
-            &self.names[record.name_start..record.name_start + record.name_len]
-        }
-
-        fn iter(&self) -> impl Iterator<Item = (&u64, &DirectoryRecord)> {
-            self.dirs.iter()
-        }
-    }
-
-    #[derive(Debug, Clone)]
-    struct DriveRoot {
-        letter: char,
-        root: PathBuf,
-    }
-
-    fn wide_null(value: &str) -> Vec<u16> {
-        value.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    fn scan_drives() -> Vec<DriveRoot> {
-        let mask = unsafe { GetLogicalDrives() };
-        let mut drives = Vec::new();
-
-        for idx in 0..26 {
-            if mask & (1 << idx) == 0 {
-                continue;
-            }
-
-            let letter = (b'A' + idx as u8) as char;
-            let root = format!("{letter}:\\");
-            let root_w = wide_null(&root);
-            let drive_type = unsafe { GetDriveTypeW(PCWSTR(root_w.as_ptr())) };
-            if drive_type != DRIVE_FIXED && drive_type != DRIVE_REMOVABLE {
-                continue;
-            }
-
-            drives.push(DriveRoot {
-                letter,
-                root: PathBuf::from(root),
-            });
-        }
-
-        drives
-    }
-
-    fn open_volume(letter: char) -> windows::core::Result<VolumeHandle> {
-        let device_path = format!("\\\\.\\{letter}:");
-        let device_path_w = wide_null(&device_path);
-        let handle = unsafe {
-            CreateFileW(
-                PCWSTR(device_path_w.as_ptr()),
-                GENERIC_READ.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                None,
-            )?
-        };
-        Ok(VolumeHandle(handle))
-    }
-
-    unsafe fn parse_usn_record_v2(
-        record_ptr: *const u8,
-        record_len: usize,
-        dirs: &mut DirectoryTable,
-    ) {
-        if record_len < size_of::<USN_RECORD_V2>() {
-            return;
-        }
-
-        let record = std::ptr::read_unaligned(record_ptr.cast::<USN_RECORD_V2>());
-        if record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
-            return;
-        }
-
-        let name_offset = record.FileNameOffset as usize;
-        let name_bytes = record.FileNameLength as usize;
-        if name_bytes % 2 != 0 || name_offset + name_bytes > record_len {
-            return;
-        }
-
-        let name_ptr = record_ptr.add(name_offset).cast::<u16>();
-        let name_slice = std::slice::from_raw_parts(name_ptr, name_bytes / 2);
-        dirs.insert(
-            record.FileReferenceNumber,
-            record.ParentFileReferenceNumber,
-            name_slice,
-        );
-    }
-
-    fn parse_usn_records(buffer: &[u8], dirs: &mut DirectoryTable) {
-        let mut offset = 0usize;
-
-        while offset + size_of::<USN_RECORD_COMMON_HEADER>() <= buffer.len() {
-            let header = unsafe {
-                std::ptr::read_unaligned(
-                    buffer
-                        .as_ptr()
-                        .add(offset)
-                        .cast::<USN_RECORD_COMMON_HEADER>(),
-                )
-            };
-            let record_len = header.RecordLength as usize;
-            if record_len == 0 || offset + record_len > buffer.len() {
-                break;
-            }
-
-            if header.MajorVersion == 2 {
-                unsafe {
-                    parse_usn_record_v2(buffer.as_ptr().add(offset), record_len, dirs);
-                }
-            }
-
-            offset += record_len;
-        }
-    }
-
-    fn enumerate_ntfs_directories(letter: char) -> windows::core::Result<DirectoryTable> {
-        const BUFFER_SIZE: usize = 1024 * 1024;
-        const NEXT_REFERENCE_BYTES: usize = size_of::<u64>();
-
-        let volume = open_volume(letter)?;
-        let mut dirs = DirectoryTable::default();
-        let mut enum_data = MFT_ENUM_DATA_V0 {
-            StartFileReferenceNumber: 0,
-            LowUsn: 0,
-            HighUsn: i64::MAX,
-        };
-        let mut buffer = vec![0u8; BUFFER_SIZE];
-
-        loop {
-            let mut bytes_returned = 0u32;
-            let result = unsafe {
-                DeviceIoControl(
-                    volume.0,
-                    FSCTL_ENUM_USN_DATA,
-                    Some((&enum_data as *const MFT_ENUM_DATA_V0).cast::<c_void>()),
-                    size_of::<MFT_ENUM_DATA_V0>() as u32,
-                    Some(buffer.as_mut_ptr().cast::<c_void>()),
-                    buffer.len() as u32,
-                    Some(&mut bytes_returned as *mut u32),
-                    None,
-                )
-            };
-
-            if result.is_err() || bytes_returned as usize <= NEXT_REFERENCE_BYTES {
-                break;
-            }
-
-            let current_start = enum_data.StartFileReferenceNumber;
-            let next_start = u64::from_ne_bytes(
-                buffer[..NEXT_REFERENCE_BYTES]
-                    .try_into()
-                    .expect("u64 slice length is fixed"),
-            );
-            let records_len = bytes_returned as usize;
-            parse_usn_records(&buffer[NEXT_REFERENCE_BYTES..records_len], &mut dirs);
-
-            if next_start <= current_start {
-                break;
-            }
-            enum_data.StartFileReferenceNumber = next_start;
-        }
-
-        Ok(dirs)
-    }
-
-    fn ascii_u16_eq_ignore_case(actual: u16, expected: u8) -> bool {
-        if actual > u8::MAX as u16 {
-            return false;
-        }
-
-        (actual as u8).eq_ignore_ascii_case(&expected)
-    }
-
-    fn is_name(name: &[u16], expected: &str) -> bool {
-        let expected = expected.as_bytes();
-        name.len() == expected.len()
-            && name
-                .iter()
-                .zip(expected)
-                .all(|(&actual, &expected)| ascii_u16_eq_ignore_case(actual, expected))
-    }
-
-    fn is_dot_name(name: &[u16]) -> bool {
-        name.len() == 1 && name[0] == b'.' as u16
-    }
-
-    fn reconstruct_dir_path(root: &Path, dirs: &DirectoryTable, reference: u64) -> Option<PathBuf> {
-        let mut parts = Vec::new();
-        let mut current = reference;
-
-        for _ in 0..256 {
-            let entry = dirs.get(current)?;
-            let name = dirs.name(entry);
-            if !name.is_empty() && !is_dot_name(name) {
-                parts.push(name);
-            }
-            if entry.parent == current || !dirs.contains_key(entry.parent) {
-                break;
-            }
-            current = entry.parent;
-        }
-
-        parts.reverse();
-        let mut path = root.to_path_buf();
-        for part in parts {
-            path.push(OsString::from_wide(part));
-        }
-        Some(path)
-    }
-
-    fn collect_cn_install_roots(root: &Path, dirs: &DirectoryTable) -> Vec<PathBuf> {
-        let mut cn = Vec::new();
-
-        for (reference, entry) in dirs.iter() {
-            if !is_name(dirs.name(entry), "live") {
-                continue;
-            }
-
-            let Some(valorant) = dirs.get(entry.parent) else {
-                continue;
-            };
-            if !is_name(dirs.name(valorant), "VALORANT") {
-                continue;
-            }
-
-            let Some(publisher) = dirs.get(valorant.parent) else {
-                continue;
-            };
-            if !is_name(dirs.name(publisher), "Tencent Games") {
-                continue;
-            }
-
-            if let Some(path) = reconstruct_dir_path(root, dirs, *reference) {
-                if path.is_dir() {
-                    cn.push(path);
-                }
-            }
-        }
-
-        cn.sort();
-        cn.dedup();
-        cn
-    }
-
-    for drive in scan_drives() {
-        let Ok(dirs) = enumerate_ntfs_directories(drive.letter) else {
+        let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
-        let cn = collect_cn_install_roots(&drive.root, &dirs);
-        if let Some(root) = cn.into_iter().next() {
-            return Some(root);
+        for entry in entries.flatten() {
+            if stopped.load(Ordering::Relaxed) {
+                return None;
+            }
+            if !is_traversable_dir(&entry) {
+                continue;
+            }
+
+            let path = entry.path();
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(CN_PUBLISHER_DIR)
+            {
+                let live = join_path(&path, CN_LIVE_SUBPATH);
+                if live.is_dir() {
+                    return Some(live);
+                }
+            }
+            let child_depth = depth + 1;
+            if child_depth < CN_SEARCH_MAX_DEPTH {
+                pending.push_back((path, child_depth));
+            }
         }
     }
 
     None
+}
+
+fn find_cn_install_root_in(scan_roots: &[PathBuf]) -> Option<PathBuf> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+
+    if scan_roots.len() == 1 {
+        return scan_cn_install_root(&scan_roots[0], &AtomicBool::new(false));
+    }
+
+    let stopped = Arc::new(AtomicBool::new(false));
+    let (sender, receiver) = mpsc::channel();
+    std::thread::scope(|scope| {
+        for root in scan_roots {
+            let stopped = stopped.clone();
+            let sender = sender.clone();
+            scope.spawn(move || {
+                if let Some(found) = scan_cn_install_root(root, &stopped) {
+                    if !stopped.swap(true, Ordering::Relaxed) {
+                        let _ = sender.send(found);
+                    }
+                }
+            });
+        }
+        drop(sender);
+        receiver.recv().ok()
+    })
+}
+
+#[cfg(windows)]
+pub fn discover_cn_install_root() -> Option<PathBuf> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
+
+    let mask = unsafe { GetLogicalDrives() };
+    let mut roots = Vec::new();
+    for index in 0..26 {
+        if mask & (1 << index) == 0 {
+            continue;
+        }
+
+        let letter = (b'A' + index as u8) as char;
+        let root = format!("{letter}:\\");
+        let root_w: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+        let drive_type = unsafe { GetDriveTypeW(PCWSTR(root_w.as_ptr())) };
+        if drive_type == DRIVE_FIXED || drive_type == DRIVE_REMOVABLE {
+            roots.push(PathBuf::from(root));
+        }
+    }
+
+    find_cn_install_root_in(&roots)
 }
 
 #[cfg(not(windows))]
@@ -815,6 +610,132 @@ mod tests {
         let p = std::env::temp_dir().join(format!("vsg_{}_{}", tag, std::process::id()));
         let _ = fs::remove_dir_all(&p);
         p
+    }
+
+    const CN_SEARCH_PERF_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+    struct FakeInstallTree {
+        root: PathBuf,
+    }
+
+    impl FakeInstallTree {
+        fn new(tag: &str) -> Self {
+            let root = temp_dir(tag);
+            fs::create_dir_all(&root).unwrap();
+            Self { root }
+        }
+
+        fn cn_live_root(&self, prefix: &[&str]) -> PathBuf {
+            let mut publisher = self.root.clone();
+            for segment in prefix {
+                publisher.push(segment);
+            }
+            publisher.push(CN_PUBLISHER_DIR);
+
+            let live = join_path(&publisher, CN_LIVE_SUBPATH);
+            fs::create_dir_all(&live).unwrap();
+            live
+        }
+    }
+
+    impl Drop for FakeInstallTree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn assert_fake_cn_install_is_found(tag: &str, prefix: &[&str]) {
+        let tree = FakeInstallTree::new(tag);
+        let expected = tree.cn_live_root(prefix);
+        let started = std::time::Instant::now();
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+        let elapsed = started.elapsed();
+
+        eprintln!("{tag}: depth={}, elapsed={elapsed:?}", prefix.len() + 1);
+        assert_eq!(found, Some(expected));
+        assert!(
+            elapsed < CN_SEARCH_PERF_BUDGET,
+            "{tag} 查询耗时 {elapsed:?}，超过预算 {CN_SEARCH_PERF_BUDGET:?}"
+        );
+    }
+
+    #[test]
+    fn discovers_cn_live_root_directly_below_scan_root() {
+        assert_fake_cn_install_is_found("cn_direct_install", &[]);
+    }
+
+    #[test]
+    fn discovers_cn_live_root_below_nested_unicode_directories() {
+        assert_fake_cn_install_is_found("cn_nested_unicode_install", &["素材", "ACLOS"]);
+    }
+
+    #[test]
+    fn discovers_cn_live_root_at_maximum_search_depth() {
+        assert_fake_cn_install_is_found(
+            "cn_max_depth_install",
+            &["游戏收藏", "射击游戏", "国服", "客户端"],
+        );
+    }
+
+    #[test]
+    fn ignores_cn_live_root_beyond_maximum_search_depth() {
+        let tree = FakeInstallTree::new("cn_beyond_max_depth");
+        tree.cn_live_root(&["一", "二", "三", "四", "五"]);
+        let started = std::time::Instant::now();
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+        let elapsed = started.elapsed();
+
+        eprintln!("cn_beyond_max_depth: elapsed={elapsed:?}");
+        assert_eq!(found, None);
+        assert!(
+            elapsed < CN_SEARCH_PERF_BUDGET,
+            "超深目录查询耗时 {elapsed:?}，超过预算 {CN_SEARCH_PERF_BUDGET:?}"
+        );
+    }
+
+    #[test]
+    fn cn_install_search_performance_with_wide_nested_decoy_tree() {
+        const BRANCHES: usize = 32;
+        const LEAVES_PER_BRANCH: usize = 12;
+        const DECOY_DIRECTORIES: usize = BRANCHES + BRANCHES * LEAVES_PER_BRANCH * 5;
+
+        let tree = FakeInstallTree::new("cn_search_performance");
+        for branch in 0..BRANCHES {
+            for leaf in 0..LEAVES_PER_BRANCH {
+                let decoy = tree
+                    .root
+                    .join(format!("library_{branch:02}"))
+                    .join(format!("shelf_{leaf:02}"))
+                    .join("archive")
+                    .join(CN_PUBLISHER_DIR)
+                    .join("VALORANT Preview")
+                    .join("live");
+                fs::create_dir_all(decoy).unwrap();
+            }
+        }
+
+        let started = std::time::Instant::now();
+        let missing = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+        let miss_elapsed = started.elapsed();
+        assert_eq!(missing, None);
+
+        let expected = tree.cn_live_root(&["zz_target", "素材", "ACLOS", "current"]);
+        let started = std::time::Instant::now();
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+        let hit_elapsed = started.elapsed();
+
+        eprintln!(
+            "cn_search_performance: decoy_directories={DECOY_DIRECTORIES}, miss={miss_elapsed:?}, max_depth_hit={hit_elapsed:?}"
+        );
+        assert_eq!(found, Some(expected));
+        assert!(
+            miss_elapsed < CN_SEARCH_PERF_BUDGET,
+            "未命中查询耗时 {miss_elapsed:?}，超过预算 {CN_SEARCH_PERF_BUDGET:?}"
+        );
+        assert!(
+            hit_elapsed < CN_SEARCH_PERF_BUDGET,
+            "命中查询耗时 {hit_elapsed:?}，超过预算 {CN_SEARCH_PERF_BUDGET:?}"
+        );
     }
 
     /// 国际服：在 UE4 标准顶层位置 `WindowsClient/GameUserSettings.ini` 写入占位 ini。

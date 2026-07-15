@@ -143,12 +143,12 @@ where
                     .map(|(files, from, to)| (selected, files, from, to, exit_watch))
             }) {
                 Ok((selected, files, from, to, exit_watch)) => {
-                    applied = Some(AppliedState {
+                    let applied_state = AppliedState {
                         config_root: selected.root.clone(),
                         region: selected.region,
                         saved_res: from,
                         exit_watch,
-                    });
+                    };
                     cb(MonitorEvent::Applied {
                         files,
                         from_res: from,
@@ -167,6 +167,8 @@ where
                             &e,
                         ))),
                     }
+
+                    applied = Some(applied_state);
                 }
                 Err(e) => cb(MonitorEvent::Error(format_apply_failed(
                     monitor_language(&cfg),
@@ -264,12 +266,7 @@ fn select_config_root(
     };
 
     root.map(|root| SelectedConfigRoot { region, root })
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "{}",
-                format_missing_config_root(lang, region)
-            )
-        })
+        .ok_or_else(|| anyhow::anyhow!("{}", format_missing_config_root(lang, region)))
 }
 
 fn valid_config_root(root: &Path, region: GameRegion) -> Option<PathBuf> {
@@ -313,7 +310,11 @@ fn format_unknown_region(lang: Language) -> String {
 }
 
 fn format_missing_config_root(lang: Language, region: GameRegion) -> String {
-    i18n::tr(lang, "monitor.missing_config_root", &[region_name(lang, region)])
+    i18n::tr(
+        lang,
+        "monitor.missing_config_root",
+        &[region_name(lang, region)],
+    )
 }
 
 fn format_apply_failed(lang: Language, err: &anyhow::Error) -> String {
@@ -366,17 +367,45 @@ fn restore_all(
     saved_res: Option<Res>,
 ) -> anyhow::Result<Res> {
     let files = config::find_ini_files(config_root, region);
-    for f in &files {
-        config::restore_backup(f)?;
+    restore_components(
+        &files,
+        saved_res,
+        |file| config::restore_backup(file).map(|_| ()).map_err(Into::into),
+        display::set_resolution,
+    )
+}
+
+fn restore_components<RestoreFile, SetResolution>(
+    files: &[PathBuf],
+    saved_res: Option<Res>,
+    mut restore_file: RestoreFile,
+    mut set_resolution: SetResolution,
+) -> anyhow::Result<Res>
+where
+    RestoreFile: FnMut(&Path) -> anyhow::Result<()>,
+    SetResolution: FnMut(u32, u32) -> anyhow::Result<()>,
+{
+    let mut errors = Vec::new();
+
+    for file in files {
+        if let Err(e) = restore_file(file) {
+            errors.push(format!("恢复 {} 失败: {e}", file.display()));
+        }
     }
 
     if let Some((w, h)) = saved_res {
         if w > 0 && h > 0 {
-            display::set_resolution(w, h)?;
+            if let Err(e) = set_resolution(w, h) {
+                errors.push(format!("恢复桌面分辨率到 {w}x{h} 失败: {e}"));
+            }
         }
     }
 
-    Ok(saved_res.unwrap_or((0, 0)))
+    if errors.is_empty() {
+        Ok(saved_res.unwrap_or((0, 0)))
+    } else {
+        anyhow::bail!(errors.join("; "))
+    }
 }
 
 #[cfg(test)]
@@ -423,6 +452,25 @@ mod tests {
             poll_interval: Duration::from_millis(250),
             language: Arc::new(AtomicI32::new(0)),
         }
+    }
+
+    #[test]
+    fn resolution_restore_is_attempted_when_config_restore_fails() {
+        let files = vec![PathBuf::from("locked/GameUserSettings.ini")];
+        let mut restored_resolution = None;
+
+        let result = restore_components(
+            &files,
+            Some((2560, 1440)),
+            |_| anyhow::bail!("配置文件仍被占用"),
+            |width, height| {
+                restored_resolution = Some((width, height));
+                Ok(())
+            },
+        );
+
+        assert!(result.is_err());
+        assert_eq!(restored_resolution, Some((2560, 1440)));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 详细的开发、构建、发布与实现细节放在 `docs/`（本文件只收录开发约束与关键坑，展开内容查那里）：
 
-- [`docs/technical.md`](docs/technical.md) — 完整技术文档，涵盖：项目定位 / 目录结构 / 核心模块职责（`config`·`display`·`process`·`monitor`·`scaling`·`settings`·`i18n`·`main`·`tray_win`）/ 配置处理（`.valbak` 备份与幂等改写）/ 自动模式监控流程 / 构建（含跨平台 `cargo check`）/ 发布脚本 `scripts\release.ps1`（含 `-Pack`）/ VMProtect 发布注意事项 / 拉伸实现说明 / `%APPDATA%\valstretch\settings.json` 设置文件。
+- [`docs/technical.md`](docs/technical.md) — 完整技术文档，涵盖：项目定位 / 目录结构 / 核心模块职责（`config`·`display`·`process`·`monitor`·`scaling`·`settings`·`i18n`·`main`·`tray_win`）/ 配置处理（`.valbak` 备份与幂等改写）/ 自动模式监控流程 / NVIDIA 缩放模式覆盖 / 日常 `release` 与最终 `dist` 构建 / 跨平台 `cargo check` / 发布脚本 `scripts\release.cmd`（含 `-Pack` / `-Jobs`）/ VMProtect 发布注意事项 / `%APPDATA%\valstretch\settings.json` 设置文件。
 - 根目录 `README.md` 面向普通用户，与上述文档分工不同：改用户向文案看 README，改实现细节看 `docs/`。
 
 ## 项目规则（最高优先级）
@@ -21,31 +21,38 @@
 
 仅 Windows 是真正的目标平台（VALORANT 仅运行于 Windows）。
 
-```powershell
+```cmd
 cargo run                                  # debug 运行（Windows，需 MSVC 工具链）
-cargo build --release                      # release 构建 → target/release/valstretch.exe
+cargo build --release                      # 日常优化构建 → target/release/valstretch.exe
+cargo build --profile dist                 # 最终分发构建 → target/dist/valstretch.exe
 cargo test --no-default-features --lib     # 核心逻辑单测，跨平台，无 GUI/系统库依赖
 cargo check --target x86_64-pc-windows-gnu # Linux/WSL 类型检查（需先 rustup target add）
 ```
 
+- `[profile.release]` 为日常验证优化：关闭 LTO、8 个 codegen unit、开启增量编译；`[profile.dist]` 才是发布配置：fat LTO、单 codegen unit、关闭增量编译。需降低编译并行压力时给 Cargo 加 `--jobs 1`。
+- `scripts\release.cmd` 始终构建 `dist` profile，并从 `target\dist` 打包；`-Jobs N` 同时传给测试和构建，`0` / 省略表示 Cargo 默认并行度。`-Pack` 期待 `target\dist\valstretch.vmp.exe`。CMD 入口检查 Cargo、ZIP 和 SHA-256 工具的退出码，不得失败后继续打包旧 exe。
 - 在 Linux/WSL 上直接 `cargo build`（带 GUI）会因 `fontconfig`（slint 依赖）失败。用 `--no-default-features --lib` 或交叉 `check` 绕过；`RUST_FONTCONFIG_DLOPEN=1` 对当前 slint 版本无效，不要用它。
-- `cargo test --no-default-features --lib` 同时跑 `config.rs` 的 ini 单测和 `i18n.rs` 的 key 对齐/插值单测。
+- `cargo test --no-default-features --lib` 覆盖 `config.rs` 的 ini/区服定位/国服目录搜索、`process.rs` 的区服判定、`monitor.rs` 的选路与恢复、`settings.rs` 的补齐/校验、`i18n.rs` 的 key 对齐/插值。
 
 ## 架构
 
 - **两个 crate**：lib crate 名为 `vs`（不是 `valstretch`），由 `src/lib.rs` 重新导出全部模块；bin crate 名为 `valstretch`，需要 feature `gui`（默认启用）。
-- **UI 真相来源是 `.slint` 文件**：`build.rs` 用 `slint_build::compile("ui/app-window.slint")` 编译；`app-window.slint`（66KB，主界面）/ `components.slint`（共享组件）/ `theme.slint`（主题常量）。改 UI 即改这些文件。
-- **逻辑/UI 解耦**：`src/lib.rs` 下 config / display / monitor / process / scaling / settings / i18n 全部与界面无关，可在任意平台编译测试。`src/main.rs`（~75KB）是 Slint↔logic 桥接层：UI 回调、Win32 toast 窗口、DWM 圆角、字体注册、托盘图标、原生文件夹选择对话框（rfd）。
-- **核心流程**：定位 `GameUserSettings.ini` → 备份（`.valbak`）→ 改写为拉伸配置（`ResolutionSize*`、`WindowPos*`、`bShouldLetterbox`、`FullscreenMode=2` 等，**幂等且保留 CRLF**）→ 切换桌面分辨率（`ChangeDisplaySettingsEx`）。自动模式下 `monitor.rs` 后台轮询 `VALORANT-Win64-Shipping.exe`，启动即应用、退出即还原。
-- **`src/scaling.rs`**：通过 `LoadLibraryA("nvapi64.dll")` 原始 NVAPI FFI 调用，仅限 NVIDIA，所有错误非致命（失败不影响主流程）。
+- **UI 真相来源是 `.slint` 文件**：`build.rs` 用 `slint_build::compile("ui/app-window.slint")` 编译；`app-window.slint`（~91KB，主界面）/ `components.slint`（~40KB，共享组件）/ `theme.slint`（~5KB，主题常量）。改 UI 即改这些文件。
+- **逻辑/UI 解耦**：`src/lib.rs` 下 config / display / monitor / process / scaling / settings / i18n 全部与界面无关，可在任意平台编译测试。`src/main.rs`（~81KB）是 Slint↔logic 桥接层：显式初始化 winit 软件后端、UI 回调、Win32 toast 窗口、DWM 圆角、字体注册、托盘图标、原生文件夹选择对话框（rfd）。
+- **核心流程**：定位 `GameUserSettings.ini` → 备份（`.valbak`）→ 改写为拉伸配置（`ResolutionSize*`、`WindowPos*`、`bShouldLetterbox`、`FullscreenMode=2` 等，**幂等且保留 CRLF**）→ 切换桌面分辨率（`ChangeDisplaySettingsEx`）→ 尝试将 NVIDIA 缩放设为“全屏幕 + GPU”。自动模式下 `monitor.rs` 后台轮询 `VALORANT-Win64-Shipping.exe`，启动即应用、退出即恢复 ini 与桌面分辨率。
+- **`src/scaling.rs`**：两组 NVIDIA 驱动 FFI。`LoadLibraryA("nvapi64.dll")` 的 NVAPI display-config 路径负责所有显示目标的 GPU 全屏缩放；`%ProgramFiles%\NVIDIA Corporation\NVIDIA App\NvCpl\nvcpl.dll` 路径负责 NVIDIA App 主 GPU/主显示器的“全屏幕 + GPU”与缩放模式覆盖。仅限 NVIDIA，所有错误非致命（记录日志/回滚 UI，不中断主流程）。
 
 ## 关键约束与坑
 
-- Slint 锁定为 `renderer-software` + `backend-winit`（对应顶部「禁止 GPU 渲染」），改 Slint feature 时不要启用任何 GPU renderer。
+- Slint 锁定为 `renderer-software` + `backend-winit`（对应顶部「禁止 GPU 渲染」），改 Slint feature 时不要启用任何 GPU renderer。Windows 上的 `i-slint-backend-winit` / `winit` 直接依赖是有意的：`main.rs` 需要用 backend builder 的 window-attributes hook 在 toast HWND 创建时设置 `with_active(false)` + `with_skip_taskbar(true)`，不要当作可删的重复依赖。
 - 托盘由 `src/tray_win.rs` 原生 Win32 自实现（专用线程 + message-only 窗口 + `Shell_NotifyIconW` + `CreatePopupMenu`），**不依赖 `tray-icon` crate**。`NOTIFYICONDATAW.cbSize` 必须显式设为 `sizeof`（上游 tray-icon 至今用 `..mem::zeroed()` 致 cbSize=0，图标加不上——这正是当初本地 vendor 那份补丁的内容，现已内化）。改托盘行为看 `src/tray_win.rs`。
 - 字体注册用 `slint::fontique_08::shared_collection()`（Slint 1.16+ 移除了旧 `register_font_from_memory`），对应 `unstable-fontique-08` feature。
-- DWM 窗口圆角通过 `raw-window-handle` 取 HWND 实现，**不**用 `FindWindowW`；toast 窗口则用 `FindWindowW` 按标题 `"VS-Toast"` 定位。
+- DWM 主窗口圆角通过 `raw-window-handle` 取 HWND 实现，**不**用 `FindWindowW`；toast 窗口则按固定标题 `"VS-Toast"` 用 `FindWindowW` 轮询 HWND（最长 2 秒）。Toast 必须在 HWND 就绪后用 `GetDpiForWindow` 计算物理像素尺寸/边距，并保持 `NOACTIVATE + TOOLWINDOW - APPWINDOW`；不要改回首次 `show()` 前的 Slint `scale_factor()`，否则 125% 等 DPI 下会裁切且可能闪现任务栏按钮。
+- `components.slint::Tips` 故意把提示卡绘制在同一 Slint 窗口内，避免原生 `PopupWindow` 抢走问号图标的 hover 状态。新增使用点要确保父栏有足够的 `z` 且正确传 `popup-x` / `popup-width`，不要换回原生 popup。
+- 国服自动检测**不再**读 NTFS MFT/USN：`config.rs` 对所有固定盘/可移动盘根目录并发广度优先扫描，在根目录五层范围内匹配 `Tencent Games\VALORANT\live`，任一磁盘命中即停止其他线程。必须跳过符号链接和 Windows reparse point，避免循环/跨挂载扩张；搜索深度与 2 秒性能预算由 `config.rs` 测试锁定。
 - **生效的 `GameUserSettings.ini` 按区服相反**（实测，勿改回单一目标）：国服（Tencent）走账户快照 `Config\<GUID>\WindowsClient\GameUserSettings.ini`，`<GUID>` 由 `WindowsClient/RiotLocalMachine.ini` 的 `LastKnownUser` 前缀匹配（覆盖 `-ap`/`-alpha1` 等后缀）；国际服（Riot）走 UE4 标准顶层 `Config\WindowsClient\GameUserSettings.ini`。因此 `config::find_ini_files(root, region)` 按 `GameRegion` 分流——区服来自进程路径（自动模式，`process.rs`）或 UI 序号 `0=国服/1=国际服`（手动模式，`main.rs::game_region`）。该约束由 `config.rs` 的 `cn_*` / `intl_*` 测试锁定。
+- 自动模式恢复必须做“尽力完成”：任一 ini 恢复失败时仍继续恢复其他 ini，并且**始终尝试恢复桌面分辨率**，最后合并上报所有错误。`monitor.rs::resolution_restore_is_attempted_when_config_restore_fails` 锁定此行为。
+- NVIDIA 的 advanced scaling（setting `0x66`：“全屏幕 + GPU”）与 override（setting `0x67`：“覆盖由游戏和程序设置的缩放模式”）是独立状态。手动/自动应用拉伸时会设置 `0x66`，**不会改 `0x67`**；`0x67` 只由高级设置开关直接读写，游戏启动/退出、关闭自动模式、ValStretch 退出都不自动切换它。启动和进入高级设置时以驱动读取值同步 UI；写入失败必须回滚 UI。`nvcpl.dll` 必须以 `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)` 从 NVIDIA App 固定路径加载，地址固定为 `gpu_index=0/display_index=0`，写入后必须执行 commit。
 - ini 改写中，`FullscreenMode` 行插入在 `HDRDisplayOutputNits` 之后。
-- 设置持久化到 `%APPDATA%/valstretch/settings.json`，默认目标分辨率 1440×1080。
+- 设置持久化到 `%APPDATA%/valstretch/settings.json`，默认目标分辨率 1440×1080。`scaling_override` 是最后已知的 NVIDIA App 覆盖状态，默认 `false`：启动读驱动成功时驱动值覆盖并回写设置，读取失败时才显示保存值。新增设置字段要同步 `Settings`、`Default`、`load_from_path`、`reject_unknown_fields`、UI 属性与 `current_settings()`。
 - 资源图标仅 MSVC 目标通过 `embed-resource` 嵌入（gnu 目标跳过，避免破坏交叉 check）。

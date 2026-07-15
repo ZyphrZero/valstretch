@@ -1,6 +1,6 @@
 import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
+import { ActionButton, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, Tips, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
 
 // 分辨率预设：宽 / 高。
 struct Preset {
@@ -329,6 +329,7 @@ export component AppWindow inherits Window {
     // 停留时长（秒）
     in-out property <int> notify-duration-secs: 3;
     in-out property <int> poll-interval-ms: 250;
+    in-out property <bool> scaling-override: false;
     // 通知位置下拉选项
     property <[string]> language-options: [root.t("settings.languages.zh_cn"), root.t("settings.languages.en")];
     property <[string]> mode-options: [root.t("mode.auto"), root.t("mode.manual")];
@@ -348,6 +349,8 @@ export component AppWindow inherits Window {
     property <string> missing-config-hint: root.t("advanced.missing_config_hint");
     // 应用设置变化时请求 Rust 持久化
     callback persist-settings();
+    callback scaling-override-changed(bool);
+    callback sync-scaling-override();
 
     changed config-root => {
         if (root.config-region == 0) {
@@ -386,6 +389,15 @@ export component AppWindow inherits Window {
     changed notify-position => { root.persist-settings(); }
     changed notify-duration-secs => { root.persist-settings(); }
     changed poll-interval-ms => { root.persist-settings(); }
+    changed scaling-override => {
+        root.scaling-override-changed(root.scaling-override);
+        root.persist-settings();
+    }
+    changed advanced-page => {
+        if (root.advanced-page) {
+            root.sync-scaling-override();
+        }
+    }
     changed disclaimer-seen => { root.persist-settings(); }
     changed disclaimer-ack-input => {
         root.start-disclaimer-close-countdown();
@@ -918,9 +930,22 @@ export component AppWindow inherits Window {
                             // ① VALORANT 安装或配置目录
                             VerticalLayout {
                                 spacing: 9px;
-                                AdvancedSectionLabel {
-                                    text: root.t("advanced.config_path_label");
-                                    vertical-alignment: center;
+                                config-path-title-row := HorizontalLayout {
+                                    z: 100;
+                                    spacing: 6px;
+                                    AdvancedSectionLabel {
+                                        text: root.t("advanced.config_path_label");
+                                        vertical-alignment: center;
+                                    }
+                                    config-path-tips := Tips {
+                                        title: root.t("advanced.config_path_example_title");
+                                        text: root.config-region == 0
+                                            ? root.t("advanced.config_path_example_cn")
+                                            : root.t("advanced.config_path_example_intl");
+                                        popup-x: -config-path-tips.x;
+                                        popup-width: config-path-title-row.width;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
                                 RegionSwitch {
                                     width: 100%;
@@ -1124,6 +1149,41 @@ export component AppWindow inherits Window {
                                             root.poll-interval-ms = 250;
                                         }
                                     }
+                                }
+                            }
+
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
+
+                            // NVIDIA 游戏缩放模式覆盖
+                            HorizontalLayout {
+                                // Tips 向下越出本设置块，需要在高级设置列表这一层压住后续兄弟节点。
+                                z: 100;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    scaling-override-title-row := HorizontalLayout {
+                                        z: 100;
+                                        spacing: 6px;
+                                        AdvancedSectionLabel {
+                                            text: root.t("advanced.scaling_override");
+                                            vertical-alignment: center;
+                                        }
+                                        scaling-override-tips := Tips {
+                                            title: root.t("advanced.scaling_override");
+                                            text: root.t("advanced.scaling_override_tip");
+                                            popup-x: -scaling-override-tips.x;
+                                            popup-width: scaling-override-title-row.width;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    AdvancedHintText {
+                                        text: root.t("advanced.scaling_override_hint");
+                                    }
+                                }
+                                ToggleSwitch {
+                                    checked <=> root.scaling-override;
                                 }
                             }
 

@@ -5037,13 +5037,14 @@ dependencies = [
 
 [[package]]
 name = "valstretch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
  "dirs",
  "embed-resource",
  "env_logger",
+ "i-slint-backend-winit",
  "icu_provider",
  "log",
  "raw-window-handle",
@@ -5055,6 +5056,7 @@ dependencies = [
  "sysinfo",
  "toml 0.9.12+spec-1.1.0",
  "windows",
+ "winit",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-//! 通过 NVAPI 把 GPU 缩放设为「全屏」（GPU scaling to native），消除 4:3 拉伸时的两侧黑边。
+//! 通过 NVIDIA 驱动接口设置 GPU 全屏缩放与游戏缩放模式覆盖。
 //!
 //! 仅 NVIDIA 显卡有效。整个过程出错（找不到 nvapi64.dll / 非 NVIDIA / 接口为空 / 结构体
 //! 版本不符）都会返回 `Err`，由调用方记录日志即可，不会影响主流程。
@@ -9,9 +9,14 @@
 mod imp {
     use anyhow::{anyhow, bail, Result};
     use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
 
-    use windows::core::s;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+    use windows::core::{s, PCWSTR};
+    use windows::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryA, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+        LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
 
     // —— NVAPI 函数 ID（用于 nvapi_QueryInterface）——
     const NVAPI_INITIALIZE: u32 = 0x0150_E828;
@@ -21,6 +26,172 @@ mod imp {
     const NVAPI_OK: i32 = 0;
     /// NV_SCALING_GPU_SCALING_TO_NATIVE —— 强制 GPU 全屏拉伸到原生面板。
     const NV_SCALING_GPU_SCALING_TO_NATIVE: i32 = 2;
+
+    // NVIDIA App 的 NvCpl 插件使用这些值切换“覆盖由游戏和程序设置的缩放模式”。
+    const NVCPL_SCOPE_DISPLAY: u32 = 1;
+    const NVCPL_SETTING_TIMING_SCALING_ADVANCED: u32 = 0x66;
+    const NVCPL_SETTING_TIMING_SCALING_OVERRIDE: u32 = 0x67;
+    const NVCPL_EXECUTE_COMMIT: u32 = 0x1_0000;
+    const NVCPL_OK: i32 = 0;
+    const NVCPL_SCALING_METHOD_FULLSCREEN: u32 = 1;
+    const NVCPL_SCALING_MODE_GPU: u32 = 1;
+
+    #[repr(C)]
+    struct NvCplDisplayAddress {
+        gpu_index: u32,
+        display_index: u32,
+    }
+
+    #[repr(C)]
+    struct NvCplScalingSettings {
+        scaling_method: u32,
+        scaling_mode: u32,
+    }
+
+    type NvCplApiInitFn = unsafe extern "C" fn(u32, *mut c_void) -> i32;
+    type NvCplApiGetSettingFn =
+        unsafe extern "C" fn(u32, *mut NvCplDisplayAddress, u32, *mut c_void, usize) -> i32;
+    type NvCplApiSetSettingFn =
+        unsafe extern "C" fn(u32, *mut NvCplDisplayAddress, u32, *mut c_void, usize) -> i32;
+    type NvCplApiExecuteFn = unsafe extern "C" fn(u32, u32, i32) -> i32;
+    type NvCplApiCloseFn = unsafe extern "C" fn() -> i32;
+
+    struct NvCplModule(HMODULE);
+
+    impl Drop for NvCplModule {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = FreeLibrary(self.0);
+            }
+        }
+    }
+
+    struct NvCplSession {
+        _module: NvCplModule,
+        get_setting: NvCplApiGetSettingFn,
+        set_setting: NvCplApiSetSettingFn,
+        execute: NvCplApiExecuteFn,
+        close: NvCplApiCloseFn,
+    }
+
+    impl NvCplSession {
+        unsafe fn open() -> Result<Self> {
+            let program_files = std::env::var_os("ProgramFiles")
+                .ok_or_else(|| anyhow!("ProgramFiles 环境变量不存在"))?;
+            let dll_path = std::path::PathBuf::from(program_files)
+                .join("NVIDIA Corporation")
+                .join("NVIDIA App")
+                .join("NvCpl")
+                .join("nvcpl.dll");
+            let wide_path: Vec<u16> = dll_path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let module = NvCplModule(
+                LoadLibraryExW(
+                    PCWSTR(wide_path.as_ptr()),
+                    None,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+                .map_err(|e| anyhow!("加载 {} 失败: {e}", dll_path.display()))?,
+            );
+
+            let init: NvCplApiInitFn = std::mem::transmute(
+                GetProcAddress(module.0, s!("NvCplApiInit"))
+                    .ok_or_else(|| anyhow!("nvcpl.dll 缺少 NvCplApiInit"))?,
+            );
+            let get_setting: NvCplApiGetSettingFn = std::mem::transmute(
+                GetProcAddress(module.0, s!("NvCplApiGetSetting"))
+                    .ok_or_else(|| anyhow!("nvcpl.dll 缺少 NvCplApiGetSetting"))?,
+            );
+            let set_setting: NvCplApiSetSettingFn = std::mem::transmute(
+                GetProcAddress(module.0, s!("NvCplApiSetSetting"))
+                    .ok_or_else(|| anyhow!("nvcpl.dll 缺少 NvCplApiSetSetting"))?,
+            );
+            let execute: NvCplApiExecuteFn = std::mem::transmute(
+                GetProcAddress(module.0, s!("NvCplApiExecute"))
+                    .ok_or_else(|| anyhow!("nvcpl.dll 缺少 NvCplApiExecute"))?,
+            );
+            let close: NvCplApiCloseFn = std::mem::transmute(
+                GetProcAddress(module.0, s!("NvCplApiClose"))
+                    .ok_or_else(|| anyhow!("nvcpl.dll 缺少 NvCplApiClose"))?,
+            );
+
+            let status = init(0, std::ptr::null_mut());
+            if status != NVCPL_OK {
+                bail!("NvCplApiInit 返回错误码 {status}");
+            }
+
+            Ok(Self {
+                _module: module,
+                get_setting,
+                set_setting,
+                execute,
+                close,
+            })
+        }
+
+        fn primary_bool_setting(&self, setting_id: u32) -> Result<bool> {
+            unsafe {
+                let mut address = NvCplDisplayAddress {
+                    gpu_index: 0,
+                    display_index: 0,
+                };
+                let mut value = 0u8;
+                let status = (self.get_setting)(
+                    NVCPL_SCOPE_DISPLAY,
+                    &mut address,
+                    setting_id,
+                    (&mut value as *mut u8).cast(),
+                    std::mem::size_of::<u8>(),
+                );
+                if status != NVCPL_OK {
+                    bail!("NvCplApiGetSetting({setting_id:#x}) 返回错误码 {status}");
+                }
+
+                match value {
+                    0 => Ok(false),
+                    1 => Ok(true),
+                    _ => bail!("NvCplApiGetSetting({setting_id:#x}) 返回无效布尔值 {value}"),
+                }
+            }
+        }
+
+        fn apply_primary_setting<T>(&self, setting_id: u32, value: &mut T) -> Result<()> {
+            unsafe {
+                let mut address = NvCplDisplayAddress {
+                    gpu_index: 0,
+                    display_index: 0,
+                };
+                let status = (self.set_setting)(
+                    NVCPL_SCOPE_DISPLAY,
+                    &mut address,
+                    setting_id,
+                    (value as *mut T).cast(),
+                    std::mem::size_of::<T>(),
+                );
+                if status != NVCPL_OK {
+                    bail!("NvCplApiSetSetting({setting_id:#x}) 返回错误码 {status}");
+                }
+
+                let status = (self.execute)(NVCPL_EXECUTE_COMMIT, 0, -1);
+                if status != NVCPL_OK {
+                    bail!("NvCplApiExecute 返回错误码 {status}");
+                }
+
+                Ok(())
+            }
+        }
+    }
+
+    impl Drop for NvCplSession {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = (self.close)();
+            }
+        }
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -230,7 +401,39 @@ mod imp {
                 bail!("SetDisplayConfig 应用失败（{st}）");
             }
 
+            // NVIDIA App 把“全屏幕”和“GPU”作为独立的 advanced scaling setting 保存。
+            set_primary_fullscreen_gpu_scaling()?;
+
             Ok(changed)
+        }
+    }
+
+    /// 把 NVIDIA App 主显示器缩放设置明确设为“全屏幕 + GPU”。
+    fn set_primary_fullscreen_gpu_scaling() -> Result<()> {
+        unsafe {
+            let session = NvCplSession::open()?;
+            let mut settings = NvCplScalingSettings {
+                scaling_method: NVCPL_SCALING_METHOD_FULLSCREEN,
+                scaling_mode: NVCPL_SCALING_MODE_GPU,
+            };
+            session.apply_primary_setting(NVCPL_SETTING_TIMING_SCALING_ADVANCED, &mut settings)
+        }
+    }
+
+    /// 切换主 NVIDIA GPU、主显示器的“覆盖由游戏和程序设置的缩放模式”。
+    pub fn set_primary_scaling_override(enabled: bool) -> Result<()> {
+        unsafe {
+            let session = NvCplSession::open()?;
+            let mut value = u8::from(enabled);
+            session.apply_primary_setting(NVCPL_SETTING_TIMING_SCALING_OVERRIDE, &mut value)
+        }
+    }
+
+    /// 读取 NVIDIA App 主显示器的“覆盖由游戏和程序设置的缩放模式”。
+    pub fn get_primary_scaling_override() -> Result<bool> {
+        unsafe {
+            let session = NvCplSession::open()?;
+            session.primary_bool_setting(NVCPL_SETTING_TIMING_SCALING_OVERRIDE)
         }
     }
 }
@@ -242,9 +445,18 @@ mod imp {
     pub fn set_fullscreen_scaling() -> Result<usize> {
         Ok(0)
     }
+
+    /// 非 Windows 目标仅用于核心逻辑测试，不执行 NVIDIA 驱动操作。
+    pub fn set_primary_scaling_override(_enabled: bool) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn get_primary_scaling_override() -> Result<bool> {
+        Ok(false)
+    }
 }
 
-pub use imp::set_fullscreen_scaling;
+pub use imp::{get_primary_scaling_override, set_fullscreen_scaling, set_primary_scaling_override};
 
 /// GPU 全屏缩放设置的结果，供调用方各自决定如何上报（日志 / 事件）。
 ///

@@ -49,6 +49,8 @@ pub struct Settings {
     pub notify_duration_secs: u32,
     /// 自动模式进程轮询间隔（毫秒）。
     pub poll_interval_ms: u32,
+    /// NVIDIA App 的游戏/程序缩放模式覆盖状态。
+    pub scaling_override: bool,
     /// 是否已阅读并确认使用须知（首次启动展示一次）。
     pub disclaimer_seen: bool,
 }
@@ -139,6 +141,7 @@ impl Default for Settings {
             notify_position: 0,
             notify_duration_secs: 3,
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+            scaling_override: false,
             disclaimer_seen: false,
         }
     }
@@ -179,6 +182,7 @@ mod tests {
         assert_eq!(settings.startup_minimized_to_tray, false);
         assert_eq!(settings.close_to_tray, false);
         assert_eq!(settings.language, default_language());
+        assert!(!settings.scaling_override);
 
         let repaired = std::fs::read_to_string(&path).unwrap();
         let saved: Settings = serde_json::from_str(&repaired).unwrap();
@@ -414,6 +418,7 @@ impl Settings {
                 DEFAULT_POLL_INTERVAL_MS,
                 &mut repaired,
             )?,
+            scaling_override: load_field(obj, "scaling_override", false, &mut repaired)?,
             disclaimer_seen: load_field(obj, "disclaimer_seen", false, &mut repaired)?,
         };
         settings
@@ -538,6 +543,7 @@ fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Re
         "notify_position",
         "notify_duration_secs",
         "poll_interval_ms",
+        "scaling_override",
         "disclaimer_seen",
     ];
 
