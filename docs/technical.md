@@ -22,7 +22,8 @@ valstretch/
 │   ├── pay/
 │   └── svg/
 ├── docs/
-│   └── technical.md
+│   ├── technical.md
+│   └── monitor-disable-route-analysis.md
 ├── scripts/
 │   └── release.cmd
 ├── ui/
@@ -30,10 +31,18 @@ valstretch/
 └── src/
     ├── lib.rs
     ├── main.rs
+    ├── bin/
+    │   └── display-probe.rs
     ├── config.rs
     ├── display.rs
+    ├── display_target.rs
     ├── process.rs
     ├── monitor.rs
+    ├── monitor_disable_auto.rs
+    ├── monitor_disable_route.rs
+    ├── monitor_device.rs
+    ├── custom_resolution.rs
+    ├── nvapi.rs
     ├── scaling.rs
     ├── settings.rs
     ├── i18n.rs
@@ -44,8 +53,11 @@ valstretch/
 
 - `src/config.rs`：查找、备份、恢复和改写 `GameUserSettings.ini`。
 - `src/display.rs`：读取和切换桌面分辨率。
+- `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备与 NVIDIA display ID。
 - `src/process.rs`：检测 VALORANT 进程，并根据进程路径判断区服。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
+- `src/monitor_disable_auto.rs` / `src/monitor_disable_route.rs`：独立的禁用 Monitor 自动监控与持久化显示事务，不改写游戏 cfg/ini。
+- `src/monitor_device.rs` / `src/custom_resolution.rs`：精确禁用/启用 Monitor devnode，并通过公开 NVAPI 管理 custom display。
 - `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式覆盖状态。
 - `src/settings.rs`：设置文件读写、默认值补齐和校验。
 - `src/i18n.rs`：加载中英文文案资源。
@@ -218,6 +230,14 @@ cargo build --profile dist
 ```
 
 新增字段时，`Settings::load` 会补齐默认值并回写。
+
+`resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线（默认），`1` 为实验性的禁用 Monitor + NVIDIA custom display 路线。两条路线并列存在，不互相 fallback。新路线的未完成事务另存为：
+
+```text
+%APPDATA%\valstretch\monitor-disable-transaction.json
+```
+
+恢复完成前禁止开始下一次禁用 Monitor 事务。
 
 ## 注意事项
 
