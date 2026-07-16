@@ -148,6 +148,9 @@ export component AppWindow inherits Window {
     in-out property <bool> auto-configuring: false;
     in-out property <int> target-width: 1440;
     in-out property <int> target-height: 1080;
+    // 0=原有 cfg/已有模式路线，1=禁用 Monitor + NVIDIA custom display 路线
+    in-out property <int> resolution-route: 0;
+    in-out property <bool> monitor-route-active: false;
     in-out property <bool> auto-mode: false;
     in-out property <int> language: 0;
 
@@ -333,6 +336,10 @@ export component AppWindow inherits Window {
     // 通知位置下拉选项
     property <[string]> language-options: [root.t("settings.languages.zh_cn"), root.t("settings.languages.en")];
     property <[string]> mode-options: [root.t("mode.auto"), root.t("mode.manual")];
+    property <[string]> resolution-route-options: [
+        root.t("advanced.resolution_route_existing"),
+        root.t("advanced.resolution_route_monitor_disabled"),
+    ];
     property <[string]> notify-pos-options: [
         root.t("notify.position.bottom_right"),
         root.t("notify.position.top_right"),
@@ -346,6 +353,8 @@ export component AppWindow inherits Window {
     property <string> detected-label: root.t("region.detected");
     property <string> not-detected-label: root.t("region.not_detected");
     property <bool> current-config-ready: root.manual-config-region == 0 ? root.config-ready-cn : root.config-ready-intl;
+    property <bool> current-apply-ready: root.resolution-route == 1 ? (!root.monitor-route-active && !root.auto-mode) : root.current-config-ready;
+    property <bool> current-restore-ready: root.monitor-route-active || (root.resolution-route == 0 && root.current-config-ready);
     property <string> missing-config-hint: root.t("advanced.missing_config_hint");
     // 应用设置变化时请求 Rust 持久化
     callback persist-settings();
@@ -370,6 +379,7 @@ export component AppWindow inherits Window {
     }
     changed target-width => { root.persist-settings(); }
     changed target-height => { root.persist-settings(); }
+    changed resolution-route => { root.persist-settings(); }
     changed auto-mode => { root.persist-settings(); }
     changed mode => { root.persist-settings(); }
     changed language => {
@@ -806,10 +816,10 @@ export component AppWindow inherits Window {
                             icon: "\u{E73E}";
                             kind: "primary";
                             btn-height: 40px;
-                            enabled: root.current-config-ready;
-                            force-touch-enabled: !root.current-config-ready;
+                            enabled: root.current-apply-ready;
+                            force-touch-enabled: root.resolution-route == 0 && !root.current-config-ready;
                             clicked => {
-                                if (root.current-config-ready) {
+                                if (root.current-apply-ready) {
                                     root.apply-config();
                                 } else {
                                     root.hint-text = root.missing-config-hint;
@@ -822,13 +832,13 @@ export component AppWindow inherits Window {
                             icon-size: 22px;
                             size: 40px;
                             hit-size: 34px;
-                            enabled: root.current-config-ready;
-                            force-touch-enabled: !root.current-config-ready;
+                            enabled: root.current-restore-ready;
+                            force-touch-enabled: root.resolution-route == 0 && !root.current-config-ready;
                             ghost: true;
                             accent-on-hover: true;
                             icon-weight: 800;
                             clicked => {
-                                if (root.current-config-ready) {
+                                if (root.current-restore-ready) {
                                     root.restore-config();
                                 } else {
                                     root.hint-text = root.missing-config-hint;
@@ -1008,7 +1018,27 @@ export component AppWindow inherits Window {
                             // 分隔线
                             Rectangle { height: 1px; background: Theme.border; }
 
-                            // ② 自定义目标分辨率
+                            // ② 分辨率实现路线
+                            VerticalLayout {
+                                spacing: 8px;
+                                AdvancedSectionLabel { text: root.t("advanced.resolution_route"); }
+                                ThemedSelect {
+                                    width: 100%;
+                                    options: root.resolution-route-options;
+                                    current <=> root.resolution-route;
+                                    enabled: !root.monitor-route-active && !root.auto-mode;
+                                }
+                                AdvancedHintText {
+                                    text: root.resolution-route == 0
+                                        ? root.t("advanced.resolution_route_existing_hint")
+                                        : root.t("advanced.resolution_route_monitor_disabled_hint");
+                                }
+                            }
+
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
+
+                            // ③ 自定义目标分辨率
                             VerticalLayout {
                                 spacing: 8px;
                                 AdvancedSectionLabel { text: root.t("advanced.custom_resolution"); }
@@ -1035,7 +1065,7 @@ export component AppWindow inherits Window {
                             // 分隔线
                             Rectangle { height: 1px; background: Theme.border; }
 
-                            // ③ 鼠标灵敏度换算
+                            // ④ 鼠标灵敏度换算
                             VerticalLayout {
                                 spacing: 8px;
                                 AdvancedSectionLabel { text: root.t("advanced.sensitivity"); }

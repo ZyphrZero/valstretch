@@ -25,6 +25,8 @@ pub struct Settings {
     pub width: u32,
     /// 目标分辨率高。
     pub height: u32,
+    /// 分辨率路线：0=原有 cfg/已有模式路线，1=禁用 Monitor + custom display 路线。
+    pub resolution_route: i32,
     /// 是否在启动时恢复自动模式。
     pub auto_mode: bool,
     /// 首页视图：0=自动 1=手动。
@@ -58,6 +60,7 @@ pub struct Settings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsValidationError {
     ResolutionRange { name: &'static str, value: u32 },
+    ResolutionRoute { value: i32 },
     Mode { value: i32 },
     Language { value: i32 },
     ConfigRegion { value: i32 },
@@ -74,6 +77,7 @@ impl SettingsValidationError {
     pub fn i18n_key(&self) -> &'static str {
         match self {
             Self::ResolutionRange { .. } => "validation.resolution_range",
+            Self::ResolutionRoute { .. } => "validation.resolution_route",
             Self::Mode { .. } => "validation.mode",
             Self::Language { .. } => "validation.language",
             Self::ConfigRegion { .. } => "validation.config_region",
@@ -92,7 +96,8 @@ impl SettingsValidationError {
     pub fn i18n_args(&self) -> Vec<String> {
         match self {
             Self::ResolutionRange { name, value } => vec![name.to_string(), value.to_string()],
-            Self::Mode { value }
+            Self::ResolutionRoute { value }
+            | Self::Mode { value }
             | Self::Language { value }
             | Self::ConfigRegion { value }
             | Self::ManualConfigRegion { value }
@@ -129,6 +134,7 @@ impl Default for Settings {
             // 默认 1440x1080：经典 4:3 拉伸，属标准模式，无需新增自定义分辨率。
             width: 1440,
             height: 1080,
+            resolution_route: 0,
             auto_mode: false,
             mode: 0,
             show_log: false,
@@ -183,6 +189,7 @@ mod tests {
         assert_eq!(settings.close_to_tray, false);
         assert_eq!(settings.language, default_language());
         assert!(!settings.scaling_override);
+        assert_eq!(settings.resolution_route, 0);
 
         let repaired = std::fs::read_to_string(&path).unwrap();
         let saved: Settings = serde_json::from_str(&repaired).unwrap();
@@ -275,6 +282,12 @@ mod tests {
         .validate()
         .is_err());
         assert!(Settings {
+            resolution_route: 2,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
             mode: 2,
             ..Settings::default()
         }
@@ -352,6 +365,17 @@ mod tests {
         .validate()
         .is_ok());
     }
+
+    #[test]
+    fn monitor_disabled_auto_route_does_not_require_config_path() {
+        assert!(Settings {
+            resolution_route: 1,
+            auto_mode: true,
+            ..Settings::default()
+        }
+        .validate()
+        .is_ok());
+    }
 }
 
 impl Settings {
@@ -396,6 +420,7 @@ impl Settings {
             manual_config_region: load_field(obj, "manual_config_region", 0, &mut repaired)?,
             width: load_field(obj, "width", 1440, &mut repaired)?,
             height: load_field(obj, "height", 1080, &mut repaired)?,
+            resolution_route: load_field(obj, "resolution_route", 0, &mut repaired)?,
             auto_mode: load_field(obj, "auto_mode", false, &mut repaired)?,
             mode: load_field(obj, "mode", 0, &mut repaired)?,
             show_log: load_field(obj, "show_log", false, &mut repaired)?,
@@ -438,6 +463,13 @@ impl Settings {
     pub fn validate(&self) -> Result<()> {
         validate_resolution("width", self.width)?;
         validate_resolution("height", self.height)?;
+
+        if self.resolution_route != 0 && self.resolution_route != 1 {
+            return Err(SettingsValidationError::ResolutionRoute {
+                value: self.resolution_route,
+            }
+            .into());
+        }
 
         if self.mode != 0 && self.mode != 1 {
             return Err(SettingsValidationError::Mode { value: self.mode }.into());
@@ -490,6 +522,7 @@ impl Settings {
         validate_optional_absolute_path("config_root_intl", &self.config_root_intl)?;
 
         if self.auto_mode
+            && self.resolution_route == 0
             && self.config_root.is_empty()
             && self.config_root_cn.is_empty()
             && self.config_root_intl.is_empty()
@@ -531,6 +564,7 @@ fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Re
         "manual_config_region",
         "width",
         "height",
+        "resolution_route",
         "auto_mode",
         "mode",
         "show_log",

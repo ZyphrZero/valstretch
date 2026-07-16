@@ -57,6 +57,8 @@ icu_provider = { version = "2", features = ["logging"] }
 i-slint-backend-winit = { version = "1", optional = true, default-features = false, features = ["renderer-software"] }
 winit = { version = "0.30", optional = true, default-features = false, features = ["rwh_06"] }
 windows = { version = "0.62", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",

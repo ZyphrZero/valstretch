@@ -21,6 +21,10 @@ use vs::config::{self, ResolutionConfig};
 use vs::display;
 use vs::i18n::{self, Language};
 use vs::monitor::{Monitor, MonitorConfig, MonitorEvent};
+use vs::monitor_disable_auto::{
+    MonitorDisableAutoConfig, MonitorDisableAutoEvent, MonitorDisableAutoMonitor,
+};
+use vs::monitor_disable_route::{self, ActiveMonitorDisableRoute};
 use vs::scaling::{self, ScalingReport};
 use vs::settings::{Settings, SettingsValidationError};
 
@@ -35,6 +39,20 @@ const THEME_RIPPLE_DURATION: Duration = Duration::from_millis(420);
 const THEME_RIPPLE_FRAME: Duration = Duration::from_millis(33);
 const THEME_RIPPLE_INITIAL_RADIUS: f32 = 24.0;
 const PICK_FOLDER_HELPER_ARG: &str = "--valstretch-internal-pick-folder";
+
+enum AutoMonitorHandle {
+    Existing(Monitor),
+    MonitorDisabled(MonitorDisableAutoMonitor),
+}
+
+impl AutoMonitorHandle {
+    fn stop(&mut self) {
+        match self {
+            Self::Existing(monitor) => monitor.stop(),
+            Self::MonitorDisabled(monitor) => monitor.stop(),
+        }
+    }
+}
 #[cfg(windows)]
 const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ValStretch.SingleInstance.Mutex";
 #[cfg(windows)]
@@ -187,9 +205,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let mut args = std::env::args_os();
         let _exe = args.next();
-        if args.next().as_deref() == Some(OsStr::new(PICK_FOLDER_HELPER_ARG)) {
-            run_folder_picker_helper(args.next())?;
-            return Ok(());
+        match args.next() {
+            Some(arg) if arg == OsStr::new(PICK_FOLDER_HELPER_ARG) => {
+                run_folder_picker_helper(args.next())?;
+                return Ok(());
+            }
+            Some(arg) if arg == OsStr::new(monitor_disable_route::WATCHDOG_HELPER_ARG) => {
+                let parent_pid = args
+                    .next()
+                    .and_then(|value| value.to_string_lossy().parse::<u32>().ok())
+                    .ok_or("Monitor 看门狗缺少有效的父进程 PID")?;
+                let transaction_id = args
+                    .next()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .filter(|value| !value.is_empty())
+                    .ok_or("Monitor 看门狗缺少事务 ID")?;
+                monitor_disable_route::run_recovery_watchdog(parent_pid, &transaction_id)?;
+                return Ok(());
+            }
+            _ => {}
         }
     }
 
@@ -267,7 +301,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter_map(|name| collection.family_id(name))
         .collect();
         collection.append_fallbacks(hani, chain.into_iter());
-
     }
 
     let ui = AppWindow::new()?;
@@ -307,6 +340,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_config_root(active_config_root.clone().into());
     ui.set_target_width(saved.width as i32);
     ui.set_target_height(saved.height as i32);
+    ui.set_resolution_route(saved.resolution_route);
     ui.set_auto_mode(saved.auto_mode);
     ui.set_mode(saved.mode);
     ui.set_show_log(saved.show_log);
@@ -368,13 +402,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 自动监控句柄（仅在 UI 线程访问）。
-    let monitor_slot: Rc<RefCell<Option<Monitor>>> = Rc::new(RefCell::new(None));
+    let monitor_slot: Rc<RefCell<Option<AutoMonitorHandle>>> = Rc::new(RefCell::new(None));
+
+    // 禁用 Monitor + custom display 路线的手动会话；与原有 cfg/ini 路线完全独立。
+    let monitor_disable_slot: Rc<RefCell<Option<ActiveMonitorDisableRoute>>> =
+        Rc::new(RefCell::new(None));
+    ui.set_monitor_route_active(false);
 
     // 手动模式下，记录“应用前”的桌面分辨率，供「恢复原始配置」切回。
     let saved_res_slot: Rc<RefCell<Option<(u32, u32)>>> = Rc::new(RefCell::new(None));
     let startup_auto_mode = saved.auto_mode;
     let tray_state: Rc<RefCell<Option<TrayState>>> = Rc::new(RefCell::new(None));
     let language_state = Arc::new(AtomicI32::new(saved.language));
+
+    // 新路线发生异常退出时会留下恢复 journal。启动后先恢复，恢复失败则保留 journal，
+    // 后续新事务会被核心层拒绝，避免覆盖现场。
+    match monitor_disable_route::restore_pending_transaction() {
+        Ok(true) => push_log(&ui, &t(&ui, "runtime.monitor_route_pending_restored")),
+        Ok(false) => {}
+        Err(error) => {
+            push_log(
+                &ui,
+                &tr(
+                    &ui,
+                    "runtime.monitor_route_pending_restore_failed",
+                    [error.to_string()],
+                ),
+            );
+            set_status_silent(
+                &ui,
+                &t(&ui, "runtime.monitor_route_restore_status_failed"),
+                ToastKind::Error,
+            );
+        }
+    }
 
     push_log(&ui, &t(&ui, "runtime.app_started"));
 
@@ -491,6 +552,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let saved_res = saved_res_slot.clone();
+        let monitor_disable_slot = monitor_disable_slot.clone();
         ui.on_apply_config(move || {
             let ui = ui_weak.unwrap();
             let settings = match current_settings(&ui) {
@@ -505,6 +567,64 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
             };
+            if settings.resolution_route == 1 {
+                if monitor_disable_slot.borrow().is_some() {
+                    push_log(
+                        &ui,
+                        &tr(
+                            &ui,
+                            "runtime.monitor_route_apply_failed",
+                            [t(&ui, "runtime.monitor_route_already_active")],
+                        ),
+                    );
+                    return;
+                }
+                match monitor_disable_route::apply_primary_custom_mode(
+                    settings.width,
+                    settings.height,
+                ) {
+                    Ok(active) => {
+                        let original = (
+                            active.journal().target.width,
+                            active.journal().target.height,
+                        );
+                        *monitor_disable_slot.borrow_mut() = Some(active);
+                        ui.set_monitor_route_active(true);
+                        ui.set_original_res(spaced_res(original.0, original.1));
+                        ui.set_current_res(spaced_res(settings.width, settings.height));
+                        push_log(
+                            &ui,
+                            &tr(
+                                &ui,
+                                "runtime.monitor_route_applied",
+                                [settings.width.to_string(), settings.height.to_string()],
+                            ),
+                        );
+                        set_status(
+                            &ui,
+                            &t(&ui, "runtime.monitor_route_apply_status_success"),
+                            ToastKind::Success,
+                        );
+                    }
+                    Err(error) => {
+                        push_log(
+                            &ui,
+                            &tr(
+                                &ui,
+                                "runtime.monitor_route_apply_failed",
+                                [error.to_string()],
+                            ),
+                        );
+                        set_status(
+                            &ui,
+                            &t(&ui, "runtime.monitor_route_apply_status_failed"),
+                            ToastKind::Error,
+                        );
+                    }
+                }
+                save_settings(&ui);
+                return;
+            }
             let region = ui.get_manual_config_region();
             let root = region_root(&ui, region);
             let w = settings.width;
@@ -575,8 +695,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let saved_res = saved_res_slot.clone();
+        let monitor_disable_slot = monitor_disable_slot.clone();
         ui.on_restore_config(move || {
             let ui = ui_weak.unwrap();
+            let active_route = { monitor_disable_slot.borrow_mut().take() };
+            if let Some(mut active) = active_route {
+                let original = (
+                    active.journal().target.width,
+                    active.journal().target.height,
+                );
+                match active.restore() {
+                    Ok(()) => {
+                        ui.set_monitor_route_active(false);
+                        ui.set_current_res(spaced_res(original.0, original.1));
+                        push_log(&ui, &t(&ui, "runtime.monitor_route_restored"));
+                        set_status(
+                            &ui,
+                            &t(&ui, "runtime.monitor_route_restored"),
+                            ToastKind::Success,
+                        );
+                    }
+                    Err(error) => {
+                        push_log(
+                            &ui,
+                            &tr(
+                                &ui,
+                                "runtime.monitor_route_restore_failed",
+                                [error.to_string()],
+                            ),
+                        );
+                        set_status(
+                            &ui,
+                            &t(&ui, "runtime.monitor_route_restore_status_failed"),
+                            ToastKind::Error,
+                        );
+                        *monitor_disable_slot.borrow_mut() = Some(active);
+                    }
+                }
+                return;
+            }
+            if ui.get_resolution_route() == 1 {
+                push_log(
+                    &ui,
+                    &tr(
+                        &ui,
+                        "runtime.monitor_route_restore_failed",
+                        [t(&ui, "runtime.monitor_route_not_active")],
+                    ),
+                );
+                return;
+            }
             let region = ui.get_manual_config_region();
             let files = refresh_ini_files_for_region(&ui, region);
             if files.is_empty() {
@@ -647,10 +815,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
+        let monitor_disable_slot = monitor_disable_slot.clone();
         let tray_state = tray_state.clone();
         ui.on_close_window(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                request_close(&ui, &monitor_slot, &tray_state);
+                request_close(&ui, &monitor_slot, &monitor_disable_slot, &tray_state);
             }
         });
     }
@@ -980,6 +1149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ---- 关闭窗口时停止监控并还原 ----
     {
         let monitor_slot = monitor_slot.clone();
+        let monitor_disable_slot = monitor_disable_slot.clone();
         let tray_state = tray_state.clone();
         let ui_weak = ui.as_weak();
         ui.window().on_close_requested(move || {
@@ -989,7 +1159,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return slint::CloseRequestResponse::KeepWindowShown;
                 }
             }
-            quit_application(&monitor_slot, &tray_state);
+            quit_application(&monitor_slot, &monitor_disable_slot, &tray_state);
             slint::CloseRequestResponse::HideWindow
         });
     }
@@ -1018,7 +1188,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    initialize_tray(&ui, tray_state.clone(), monitor_slot.clone())?;
+    initialize_tray(
+        &ui,
+        tray_state.clone(),
+        monitor_slot.clone(),
+        monitor_disable_slot.clone(),
+    )?;
     if saved.launch_at_startup {
         set_launch_at_startup(true, saved.startup_minimized_to_tray)?;
     }
@@ -1155,9 +1330,13 @@ fn refresh_all_region_config_status(ui: &AppWindow) -> bool {
 
 fn refresh_auto_mode_after_config_root_changed(
     ui: &AppWindow,
-    monitor_slot: &Rc<RefCell<Option<Monitor>>>,
+    monitor_slot: &Rc<RefCell<Option<AutoMonitorHandle>>>,
     language_state: &Arc<AtomicI32>,
 ) {
+    if ui.get_resolution_route() == 1 {
+        save_settings(ui);
+        return;
+    }
     if refresh_all_region_config_status(ui) {
         set_auto_mode(ui, monitor_slot, language_state, false, false);
         set_auto_mode(ui, monitor_slot, language_state, true, false);
@@ -1174,7 +1353,7 @@ fn refresh_auto_mode_after_config_root_changed(
 /// 用于启动时恢复上次会话遗留的自动模式——用户此前已手动开启，无需再次提示。
 fn set_auto_mode(
     ui: &AppWindow,
-    monitor_slot: &Rc<RefCell<Option<Monitor>>>,
+    monitor_slot: &Rc<RefCell<Option<AutoMonitorHandle>>>,
     language_state: &Arc<AtomicI32>,
     checked: bool,
     notify: bool,
@@ -1185,7 +1364,8 @@ fn set_auto_mode(
             return;
         }
 
-        if !refresh_all_region_config_status(ui) {
+        // 原 cfg/ini 路线保留原有前置检查与引导行为；新路线不依赖配置目录。
+        if ui.get_resolution_route() == 0 && !refresh_all_region_config_status(ui) {
             block_auto_mode(
                 ui,
                 &t(ui, "runtime.auto_mode_block_hint"),
@@ -1209,21 +1389,36 @@ fn set_auto_mode(
             }
         };
 
-        let cfg = MonitorConfig {
-            config_root_cn: PathBuf::from(&settings.config_root_cn),
-            config_root_intl: PathBuf::from(&settings.config_root_intl),
-            width: settings.width,
-            height: settings.height,
-            poll_interval: Duration::from_millis(settings.poll_interval_ms as u64),
-            language: language_state.clone(),
+        let monitor = if settings.resolution_route == 0 {
+            let cfg = MonitorConfig {
+                config_root_cn: PathBuf::from(&settings.config_root_cn),
+                config_root_intl: PathBuf::from(&settings.config_root_intl),
+                width: settings.width,
+                height: settings.height,
+                poll_interval: Duration::from_millis(settings.poll_interval_ms as u64),
+                language: language_state.clone(),
+            };
+            let ui_weak_cb = ui.as_weak();
+            let monitor = Monitor::start(cfg, move |ev| {
+                let weak = ui_weak_cb.clone();
+                let _ = weak.upgrade_in_event_loop(move |ui| handle_event(&ui, ev));
+            });
+            AutoMonitorHandle::Existing(monitor)
+        } else {
+            let cfg = MonitorDisableAutoConfig {
+                width: settings.width,
+                height: settings.height,
+                poll_interval: Duration::from_millis(settings.poll_interval_ms as u64),
+            };
+            let ui_weak_cb = ui.as_weak();
+            let monitor = MonitorDisableAutoMonitor::start(cfg, move |event| {
+                let weak = ui_weak_cb.clone();
+                let _ =
+                    weak.upgrade_in_event_loop(move |ui| handle_monitor_disable_event(&ui, event));
+            });
+            AutoMonitorHandle::MonitorDisabled(monitor)
         };
-
-        let ui_weak_cb = ui.as_weak();
-        let mon = Monitor::start(cfg, move |ev| {
-            let w = ui_weak_cb.clone();
-            let _ = w.upgrade_in_event_loop(move |ui| handle_event(&ui, ev));
-        });
-        *monitor_slot.borrow_mut() = Some(mon);
+        *monitor_slot.borrow_mut() = Some(monitor);
 
         if !ui.get_auto_mode() {
             ui.set_auto_mode(true);
@@ -1270,7 +1465,8 @@ fn set_auto_mode(
 
 fn request_close(
     ui: &AppWindow,
-    monitor_slot: &Rc<RefCell<Option<Monitor>>>,
+    monitor_slot: &Rc<RefCell<Option<AutoMonitorHandle>>>,
+    monitor_disable_slot: &Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
     tray_state: &Rc<RefCell<Option<TrayState>>>,
 ) {
     if ui.get_close_to_tray() {
@@ -1278,15 +1474,21 @@ fn request_close(
         return;
     }
 
-    quit_application(monitor_slot, tray_state);
+    quit_application(monitor_slot, monitor_disable_slot, tray_state);
 }
 
 fn quit_application(
-    monitor_slot: &Rc<RefCell<Option<Monitor>>>,
+    monitor_slot: &Rc<RefCell<Option<AutoMonitorHandle>>>,
+    monitor_disable_slot: &Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
     tray_state: &Rc<RefCell<Option<TrayState>>>,
 ) {
     if let Some(mut mon) = monitor_slot.borrow_mut().take() {
         mon.stop();
+    }
+    if let Some(mut route) = monitor_disable_slot.borrow_mut().take() {
+        if let Err(error) = route.restore() {
+            log::error!("退出时恢复手动禁用 Monitor 路线失败: {error:#}");
+        }
     }
     let _ = tray_state.borrow_mut().take();
     let _ = slint::quit_event_loop();
@@ -1514,13 +1716,15 @@ fn restore_main_window(_window: &slint::Window) {}
 fn initialize_tray(
     ui: &AppWindow,
     tray_state: Rc<RefCell<Option<TrayState>>>,
-    monitor_slot: Rc<RefCell<Option<Monitor>>>,
+    monitor_slot: Rc<RefCell<Option<AutoMonitorHandle>>>,
+    monitor_disable_slot: Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
 ) -> anyhow::Result<()> {
     let tooltip = format!("ValStretch v{}", env!("CARGO_PKG_VERSION"));
     let (tray, rx) = WinTray::new(&tooltip, &t(ui, "tray.show"), &t(ui, "tray.exit"))?;
 
     let ui_weak = ui.as_weak();
     let monitor_slot_for_events = monitor_slot.clone();
+    let monitor_disable_slot_for_events = monitor_disable_slot.clone();
     let tray_state_for_events = tray_state.clone();
     let timer = slint::Timer::default();
     timer.start(
@@ -1545,9 +1749,10 @@ fn initialize_tray(
                     }
                     TrayEvent::Exit => {
                         let monitor_slot = monitor_slot_for_events.clone();
+                        let monitor_disable_slot = monitor_disable_slot_for_events.clone();
                         let tray_state = tray_state_for_events.clone();
                         slint::Timer::single_shot(Duration::from_millis(0), move || {
-                            quit_application(&monitor_slot, &tray_state);
+                            quit_application(&monitor_slot, &monitor_disable_slot, &tray_state);
                         });
                     }
                 }
@@ -1555,7 +1760,10 @@ fn initialize_tray(
         },
     );
 
-    *tray_state.borrow_mut() = Some(TrayState { tray, _timer: timer });
+    *tray_state.borrow_mut() = Some(TrayState {
+        tray,
+        _timer: timer,
+    });
     Ok(())
 }
 
@@ -1563,7 +1771,8 @@ fn initialize_tray(
 fn initialize_tray(
     _ui: &AppWindow,
     _tray_state: Rc<RefCell<Option<TrayState>>>,
-    _monitor_slot: Rc<RefCell<Option<Monitor>>>,
+    _monitor_slot: Rc<RefCell<Option<AutoMonitorHandle>>>,
+    _monitor_disable_slot: Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
 ) -> anyhow::Result<()> {
     anyhow::bail!("托盘功能仅支持 Windows");
 }
@@ -1841,6 +2050,63 @@ fn handle_event(ui: &AppWindow, ev: MonitorEvent) {
     }
 }
 
+/// 把独立禁用 Monitor 自动路线的事件反映到 UI；不复用旧 cfg/ini 事件语义。
+fn handle_monitor_disable_event(ui: &AppWindow, event: MonitorDisableAutoEvent) {
+    match event {
+        MonitorDisableAutoEvent::Started {
+            width,
+            height,
+            poll_interval,
+        } => push_log(
+            ui,
+            &tr(
+                ui,
+                "monitor.monitor_route_started",
+                [
+                    width.to_string(),
+                    height.to_string(),
+                    poll_interval.as_millis().to_string(),
+                ],
+            ),
+        ),
+        MonitorDisableAutoEvent::Stopped => {
+            push_log(ui, &t(ui, "monitor.monitor_route_stopped"));
+        }
+        MonitorDisableAutoEvent::GameRunning(running) => {
+            ui.set_game_running(running);
+        }
+        MonitorDisableAutoEvent::Applied { from, to } => {
+            ui.set_monitor_route_active(true);
+            ui.set_original_res(spaced_res(from.0, from.1));
+            ui.set_current_res(spaced_res(to.0, to.1));
+            push_log(
+                ui,
+                &tr(
+                    ui,
+                    "runtime.monitor_route_applied",
+                    [to.0.to_string(), to.1.to_string()],
+                ),
+            );
+            set_status(
+                ui,
+                &t(ui, "runtime.game_running_applied"),
+                ToastKind::Success,
+            );
+        }
+        MonitorDisableAutoEvent::Restored { resolution } => {
+            ui.set_monitor_route_active(false);
+            ui.set_current_res(spaced_res(resolution.0, resolution.1));
+            push_log(ui, &t(ui, "runtime.monitor_route_restored"));
+            set_status(ui, &t(ui, "runtime.restored_waiting"), ToastKind::Success);
+        }
+        MonitorDisableAutoEvent::Error(error) => {
+            let message = tr(ui, "runtime.monitor_route_error", [error]);
+            push_log(ui, &format_error_line(ui, &message));
+            set_status(ui, &message, ToastKind::Error);
+        }
+    }
+}
+
 /// 把 UI 当前的设置保存到磁盘。
 fn save_settings(ui: &AppWindow) {
     let s = match current_settings(ui) {
@@ -1887,6 +2153,7 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         manual_config_region: ui.get_manual_config_region(),
         width: ui.get_target_width() as u32,
         height: ui.get_target_height() as u32,
+        resolution_route: ui.get_resolution_route(),
         auto_mode: ui.get_auto_mode(),
         mode: ui.get_mode(),
         show_log: ui.get_show_log(),
@@ -2194,10 +2461,7 @@ mod toast_tests {
     #[test]
     fn top_center_position_uses_scaled_toast_size() {
         let (w, h, margin) = toast_physical_metrics(120);
-        assert_eq!(
-            toast_position(4, 2560, 1440, w, h, margin),
-            (1042, 30)
-        );
+        assert_eq!(toast_position(4, 2560, 1440, w, h, margin), (1042, 30));
     }
 }
 
