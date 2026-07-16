@@ -43,6 +43,7 @@ valstretch/
     ├── monitor_device.rs
     ├── custom_resolution.rs
     ├── nvapi.rs
+    ├── runtime_log.rs
     ├── scaling.rs
     ├── settings.rs
     ├── i18n.rs
@@ -58,6 +59,7 @@ valstretch/
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
 - `src/monitor_disable_auto.rs` / `src/monitor_disable_route.rs`：独立的禁用 Monitor 自动监控与持久化显示事务，不改写游戏 cfg/ini。
 - `src/monitor_device.rs` / `src/custom_resolution.rs`：精确禁用/启用 Monitor devnode，并通过公开 NVAPI 管理 custom display。
+- `src/runtime_log.rs`：保留 `env_logger` 终端输出，并把本项目日志同步到应用内运行日志。
 - `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式覆盖状态。
 - `src/settings.rs`：设置文件读写、默认值补齐和校验。
 - `src/i18n.rs`：加载中英文文案资源。

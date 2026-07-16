@@ -6,6 +6,7 @@
 //! - [`display_target`] Windows 显示路径、Monitor 设备与 NVIDIA 输出身份探针
 //! - [`process`]  VALORANT 进程检测
 //! - [`monitor`]  自动监控线程（启动应用、退出还原）
+//! - [`runtime_log`] 终端日志与应用内运行日志的统一分发
 //! - [`settings`] 应用设置持久化
 
 pub mod config;
@@ -18,6 +19,7 @@ pub mod monitor_device;
 pub mod monitor_disable_auto;
 pub mod monitor_disable_route;
 pub mod process;
+pub mod runtime_log;
 pub mod scaling;
 pub mod settings;
 
