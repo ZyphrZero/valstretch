@@ -17,16 +17,16 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, LoadImageW, ModifyMenuW,
-    PostMessageW, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, TrackPopupMenu, TranslateMessage, GWLP_USERDATA, HMENU, HWND_MESSAGE,
-    IMAGE_ICON, LR_DEFAULTCOLOR, MF_BYCOMMAND, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN,
-    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadImageW, ModifyMenuW,
+    PostMessageW, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu, TranslateMessage, GWLP_USERDATA, HICON,
+    HMENU, HWND_MESSAGE, IMAGE_ICON, LR_DEFAULTCOLOR, MF_BYCOMMAND, MF_SEPARATOR, MF_STRING, MSG,
+    TPM_BOTTOMALIGN, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
+    WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
 };
 
 /// 主线程消费的托盘事件。
@@ -86,13 +86,7 @@ impl WinTray {
         std::thread::Builder::new()
             .name("valstretch-tray".to_string())
             .spawn(move || {
-                tray_main(
-                    event_tx,
-                    init_tx,
-                    tooltip_wide,
-                    show_wide,
-                    exit_wide,
-                );
+                tray_main(event_tx, init_tx, tooltip_wide, show_wide, exit_wide);
             })?;
 
         let (hwnd_ptr, menu_ptr, thread_id) = init_rx
@@ -101,7 +95,14 @@ impl WinTray {
         let hwnd = HWND(hwnd_ptr as *mut core::ffi::c_void);
         let menu = HMENU(menu_ptr as *mut core::ffi::c_void);
 
-        Ok((WinTray { hwnd, menu, thread_id }, event_rx))
+        Ok((
+            WinTray {
+                hwnd,
+                menu,
+                thread_id,
+            },
+            event_rx,
+        ))
     }
 
     /// 主线程调用：i18n 切换时改菜单项文案。
@@ -189,8 +190,8 @@ fn tray_main(
             let _ = RegisterClassExW(&wc);
 
             // 菜单（HMENU 可跨线程使用；主线程改文案时直接 ModifyMenuW）。
-            let menu = CreatePopupMenu()
-                .map_err(|_| std::io::Error::other("CreatePopupMenu 失败"))?;
+            let menu =
+                CreatePopupMenu().map_err(|_| std::io::Error::other("CreatePopupMenu 失败"))?;
             if AppendMenuW(menu, MF_STRING, ID_SHOW, PCWSTR(show_label.as_ptr())).is_err()
                 || AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).is_err()
                 || AppendMenuW(menu, MF_STRING, ID_EXIT, PCWSTR(exit_label.as_ptr())).is_err()
@@ -295,12 +296,7 @@ unsafe fn take_ctx(hwnd: HWND) -> Option<Box<TrayWndCtx>> {
     Some(Box::from_raw(p))
 }
 
-unsafe extern "system" fn tray_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wp: WPARAM,
-    lp: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // TaskbarCreated：explorer 重启后重新添加图标。
     if let Some(ctx) = ctx_of(hwnd) {
         if msg == ctx.taskbar_created && ctx.taskbar_created != 0 {
