@@ -34,6 +34,7 @@ valstretch/
     ├── display.rs
     ├── process.rs
     ├── monitor.rs
+    ├── runtime_log.rs
     ├── scaling.rs
     ├── settings.rs
     ├── i18n.rs
@@ -46,6 +47,7 @@ valstretch/
 - `src/display.rs`：读取和切换桌面分辨率。
 - `src/process.rs`：检测 VALORANT 进程，并根据进程路径判断区服。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
+- `src/runtime_log.rs`：保留 `env_logger` 终端输出，并把本项目日志同步到应用内运行日志。
 - `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式覆盖状态。
 - `src/settings.rs`：设置文件读写、默认值补齐和校验。
 - `src/i18n.rs`：加载中英文文案资源。

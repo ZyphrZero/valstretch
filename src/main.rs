@@ -21,6 +21,7 @@ use vs::config::{self, ResolutionConfig};
 use vs::display;
 use vs::i18n::{self, Language};
 use vs::monitor::{Monitor, MonitorConfig, MonitorEvent};
+use vs::runtime_log::{self, RuntimeLogBuffer, RuntimeLogEntry, UI_MIRROR_TARGET};
 use vs::scaling::{self, ScalingReport};
 use vs::settings::{Settings, SettingsValidationError};
 
@@ -39,6 +40,24 @@ const PICK_FOLDER_HELPER_ARG: &str = "--valstretch-internal-pick-folder";
 const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ValStretch.SingleInstance.Mutex";
 #[cfg(windows)]
 const SINGLE_INSTANCE_SHOW_EVENT_NAME: &str = "Local\\ValStretch.ShowMainWindow.Event";
+
+/// Slint 的 `changed` 会延后触发；记录程序化写入值，直到对应回调真正到达。
+#[derive(Default)]
+struct PendingBoolUpdate(Cell<Option<bool>>);
+
+impl PendingBoolUpdate {
+    fn mark(&self, value: bool) {
+        self.0.set(Some(value));
+    }
+
+    fn consume(&self, value: bool) -> bool {
+        if self.0.get() != Some(value) {
+            return false;
+        }
+        self.0.set(None);
+        true
+    }
+}
 
 fn ui_language(ui: &AppWindow) -> Language {
     Language::from_index(ui.get_language())
@@ -227,10 +246,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //（“No segmentation model for language: ja”，由 slint/parley 渲染 CJK 文本触发，无害）。
     // 已为 icu_provider 开启 logging feature（见 Cargo.toml），这些警告才会走 log 门面，从而能在此被过滤。
     // 用户仍可用 RUST_LOG 覆盖此默认值。
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,icu_provider=off"),
-    )
-    .init();
+    let runtime_logs = runtime_log::init("info,icu_provider=off")?;
     let silent_start = std::env::args().skip(1).any(|arg| arg == "/silent");
 
     // 注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）并配置 CJK 回落链。
@@ -377,6 +393,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let language_state = Arc::new(AtomicI32::new(saved.language));
 
     push_log(&ui, &t(&ui, "runtime.app_started"));
+    drain_runtime_logs(&ui, &runtime_logs);
+    let _runtime_log_timer = start_runtime_log_timer(&ui, runtime_logs);
 
     // ---- 浏览文件夹 ----
     {
@@ -804,12 +822,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ---- NVIDIA 缩放覆盖：高级设置开关直接读写 NVIDIA App，游戏生命周期不再改动 ----
-    let syncing_scaling_override = Rc::new(Cell::new(false));
+    let pending_scaling_override = Rc::new(PendingBoolUpdate::default());
     {
         let ui_weak = ui.as_weak();
-        let syncing = syncing_scaling_override.clone();
+        let pending = pending_scaling_override.clone();
         ui.on_scaling_override_changed(move |enabled| {
-            if syncing.get() {
+            if pending.consume(enabled) {
                 return;
             }
             let Some(ui) = ui_weak.upgrade() else {
@@ -828,9 +846,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     set_status(&ui, &message, ToastKind::Success);
                 }
                 Err(e) => {
-                    syncing.set(true);
+                    pending.mark(!enabled);
                     ui.set_scaling_override(!enabled);
-                    syncing.set(false);
 
                     let key = if enabled {
                         "monitor.scaling_override_enable_failed"
@@ -846,16 +863,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let ui_weak = ui.as_weak();
-        let syncing = syncing_scaling_override.clone();
+        let pending = pending_scaling_override.clone();
         ui.on_sync_scaling_override(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             match scaling::get_primary_scaling_override() {
                 Ok(enabled) if enabled != ui.get_scaling_override() => {
-                    syncing.set(true);
+                    pending.mark(enabled);
                     ui.set_scaling_override(enabled);
-                    syncing.set(false);
                 }
                 Ok(_) => {}
                 Err(e) => log::warn!("同步 NVIDIA 缩放模式覆盖状态失败: {e:#}"),
@@ -1616,15 +1632,110 @@ fn truncate_to_char_boundary(text: &mut String, max_len: usize) {
     text.truncate(len);
 }
 
-/// 向日志区追加一行（最新的在最上方）。
-fn push_log(ui: &AppWindow, msg: &str) {
-    let line = format!("[{}] {}\n", chrono::Local::now().format("%H:%M:%S"), msg);
+fn append_runtime_log(ui: &AppWindow, entry: &RuntimeLogEntry) {
+    let line = format_runtime_log_line(entry);
     let current = ui.get_log_text().to_string();
     let mut next = String::with_capacity((line.len() + current.len()).min(MAX_LOG_CHARS));
     next.push_str(&line);
     next.push_str(&current);
     truncate_to_char_boundary(&mut next, MAX_LOG_CHARS);
     ui.set_log_text(next.into());
+}
+
+fn format_runtime_log_line(entry: &RuntimeLogEntry) -> String {
+    let level = match entry.level {
+        log::Level::Error => " [ERROR]",
+        log::Level::Warn => " [WARN]",
+        log::Level::Info => "",
+        log::Level::Debug => " [DEBUG]",
+        log::Level::Trace => " [TRACE]",
+    };
+    format!("[{}]{} {}\n", entry.timestamp, level, entry.message)
+}
+
+fn drain_runtime_logs(ui: &AppWindow, runtime_logs: &RuntimeLogBuffer) {
+    for entry in runtime_logs.drain() {
+        append_runtime_log(ui, &entry);
+    }
+}
+
+fn start_runtime_log_timer(ui: &AppWindow, runtime_logs: RuntimeLogBuffer) -> slint::Timer {
+    let timer = slint::Timer::default();
+    let ui_weak = ui.as_weak();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(100),
+        move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                drain_runtime_logs(&ui, &runtime_logs);
+            }
+        },
+    );
+    timer
+}
+
+/// 向日志区追加一行（最新的在最上方），并同步到终端日志。
+fn push_log(ui: &AppWindow, msg: &str) {
+    log::info!(target: UI_MIRROR_TARGET, "{msg}");
+    append_runtime_log(
+        ui,
+        &RuntimeLogEntry {
+            timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+            level: log::Level::Info,
+            message: msg.to_string(),
+        },
+    );
+}
+
+#[cfg(test)]
+mod runtime_log_ui_tests {
+    use super::{format_runtime_log_line, RuntimeLogEntry};
+    use log::Level;
+
+    #[test]
+    fn warning_line_includes_level_and_timestamp() {
+        let line = format_runtime_log_line(&RuntimeLogEntry {
+            timestamp: "14:30:00".to_string(),
+            level: Level::Warn,
+            message: "driver unavailable".to_string(),
+        });
+
+        assert_eq!(line, "[14:30:00] [WARN] driver unavailable\n");
+    }
+
+    #[test]
+    fn info_line_keeps_the_existing_compact_format() {
+        let line = format_runtime_log_line(&RuntimeLogEntry {
+            timestamp: "14:30:01".to_string(),
+            level: Level::Info,
+            message: "application started".to_string(),
+        });
+
+        assert_eq!(line, "[14:30:01] application started\n");
+    }
+}
+
+#[cfg(test)]
+mod scaling_override_tests {
+    use super::PendingBoolUpdate;
+
+    #[test]
+    fn programmatic_value_is_consumed_exactly_once() {
+        let pending = PendingBoolUpdate::default();
+        pending.mark(false);
+
+        assert!(pending.consume(false));
+        assert!(!pending.consume(false));
+    }
+
+    #[test]
+    fn mismatched_value_does_not_consume_pending_update() {
+        let pending = PendingBoolUpdate::default();
+        pending.mark(false);
+
+        assert!(!pending.consume(true));
+        assert!(pending.consume(false));
+    }
 }
 
 fn sync_runtime_text(ui: &AppWindow, tray_state: &Rc<RefCell<Option<TrayState>>>) {
