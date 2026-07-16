@@ -214,6 +214,15 @@ mod imp {
         etc: NvTimingExt,
     }
 
+    // 官方 bitfield、匿名 union、末尾 bitfield 在 MSVC ABI 中各占一个 u32。
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    struct NvTimingFlag {
+        interlaced_and_reserved: u32,
+        format: u32,
+        scaling: u32,
+    }
+
     #[repr(C)]
     #[derive(Debug, Clone, Copy, Default)]
     struct NvTimingInput {
@@ -221,7 +230,7 @@ mod imp {
         width: u32,
         height: u32,
         refresh_rate: f32,
-        flags: u32,
+        flag: NvTimingFlag,
         timing_type: i32,
     }
 
@@ -424,7 +433,7 @@ mod imp {
             width: spec.width,
             height: spec.height,
             refresh_rate: spec.refresh_rate.numerator as f32 / spec.refresh_rate.denominator as f32,
-            flags: 0,
+            flag: NvTimingFlag::default(),
             // 官方头文件要求当前使用 AUTO，不自行猜测 CVT/DMT fallback。
             timing_type: NV_TIMING_OVERRIDE_AUTO,
         };
@@ -587,7 +596,15 @@ mod imp {
         fn official_nvapi_custom_display_layout_sizes_match() {
             assert_eq!(std::mem::size_of::<NvTimingExt>(), 64);
             assert_eq!(std::mem::size_of::<NvTiming>(), 96);
-            assert_eq!(std::mem::size_of::<NvTimingInput>(), 24);
+            assert_eq!(std::mem::size_of::<NvTimingFlag>(), 12);
+            assert_eq!(std::mem::align_of::<NvTimingFlag>(), 4);
+            assert_eq!(std::mem::offset_of!(NvTimingFlag, format), 4);
+            assert_eq!(std::mem::offset_of!(NvTimingFlag, scaling), 8);
+            assert_eq!(std::mem::size_of::<NvTimingInput>(), 32);
+            assert_eq!(std::mem::align_of::<NvTimingInput>(), 4);
+            assert_eq!(std::mem::offset_of!(NvTimingInput, flag), 16);
+            assert_eq!(std::mem::offset_of!(NvTimingInput, timing_type), 28);
+            assert_eq!(make_version::<NvTimingInput>(1), 0x0001_0020);
             assert_eq!(std::mem::size_of::<NvCustomDisplay>(), 144);
         }
     }
