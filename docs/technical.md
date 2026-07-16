@@ -70,13 +70,15 @@ valstretch/
 
 工具会定位目标区服下的 `GameUserSettings.ini`，首次应用前会在原文件旁创建 `GameUserSettings.ini.valbak` 作为原始备份。
 
+国服安装目录自动发现支持官方启动器布局 `Tencent Games\VALORANT\live` 和 WeGame 布局 `WeGameApps\rail_apps\无畏契约(2001715)\live`。两种布局都直接把 `live` 作为后续配置定位的根目录。
+
 应用拉伸时会将相关分辨率、窗口位置、黑边、动态分辨率和全屏模式字段改为目标状态。处理过程保持幂等，并尽量保留原文件换行风格。
 
 恢复时优先使用 `.valbak` 文件还原。没有备份的文件会跳过。
 
 ## 自动模式流程
 
-自动模式启动后，后台线程按设置的监控频率检测 `VALORANT-Win64-Shipping.exe`。
+自动模式启动后，后台线程按设置的监控频率检测 `VALORANT-Win64-Shipping.exe`。区服会从进程完整路径的官方布局或 WeGame 布局中显式判定，不对未知目录做默认推断。
 
 ```text
 等待游戏启动

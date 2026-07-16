@@ -83,7 +83,7 @@ pub fn config_dirs(valorant_root: &Path) -> Vec<PathBuf> {
 
 /// 扫描本地磁盘发现国服游戏目录，并检查国际服本地配置数据目录。
 ///
-/// 国服匹配本地盘根目录五层范围内的 `Tencent Games\VALORANT\live`；
+/// 国服匹配本地盘根目录五层范围内的官方或 WeGame 安装布局；
 /// 国际服配置通常固定在当前用户的 `%LOCALAPPDATA%\VALORANT`。
 pub fn discover_install_roots() -> DiscoveredInstallRoots {
     DiscoveredInstallRoots {
@@ -94,6 +94,8 @@ pub fn discover_install_roots() -> DiscoveredInstallRoots {
 
 const CN_PUBLISHER_DIR: &str = "Tencent Games";
 const CN_LIVE_SUBPATH: &[&str] = &["VALORANT", "live"];
+const CN_WEGAME_APPS_DIR: &str = "WeGameApps";
+const CN_WEGAME_LIVE_SUBPATH: &[&str] = &["rail_apps", "无畏契约(2001715)", "live"];
 const CN_SEARCH_MAX_DEPTH: usize = 5;
 
 fn is_traversable_dir(entry: &fs::DirEntry) -> bool {
@@ -140,12 +142,16 @@ fn scan_cn_install_root(root: &Path, stopped: &std::sync::atomic::AtomicBool) ->
             }
 
             let path = entry.path();
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(CN_PUBLISHER_DIR)
-            {
-                let live = join_path(&path, CN_LIVE_SUBPATH);
+            let entry_name = entry.file_name();
+            let entry_name = entry_name.to_string_lossy();
+            let live = if entry_name.eq_ignore_ascii_case(CN_PUBLISHER_DIR) {
+                Some(join_path(&path, CN_LIVE_SUBPATH))
+            } else if entry_name.eq_ignore_ascii_case(CN_WEGAME_APPS_DIR) {
+                Some(join_path(&path, CN_WEGAME_LIVE_SUBPATH))
+            } else {
+                None
+            };
+            if let Some(live) = live {
                 if live.is_dir() {
                     return Some(live);
                 }
@@ -636,6 +642,20 @@ mod tests {
             fs::create_dir_all(&live).unwrap();
             live
         }
+
+        fn wegame_cn_live_root(&self, prefix: &[&str]) -> PathBuf {
+            let mut apps = self.root.clone();
+            for segment in prefix {
+                apps.push(segment);
+            }
+
+            let live = join_path(
+                &apps.join("WeGameApps"),
+                &["rail_apps", "无畏契约(2001715)", "live"],
+            );
+            fs::create_dir_all(&live).unwrap();
+            live
+        }
     }
 
     impl Drop for FakeInstallTree {
@@ -667,6 +687,30 @@ mod tests {
     #[test]
     fn discovers_cn_live_root_below_nested_unicode_directories() {
         assert_fake_cn_install_is_found("cn_nested_unicode_install", &["素材", "ACLOS"]);
+    }
+
+    #[test]
+    fn discovers_wegame_cn_live_root() {
+        let tree = FakeInstallTree::new("cn_wegame_install");
+        let expected = tree.wegame_cn_live_root(&["Tencent Games", "1"]);
+
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+
+        assert_eq!(found, Some(expected));
+    }
+
+    #[test]
+    fn ignores_unrecognized_wegame_rail_app() {
+        let tree = FakeInstallTree::new("cn_other_wegame_rail_app");
+        let live = join_path(
+            &tree.root.join(CN_WEGAME_APPS_DIR),
+            &["rail_apps", "其他游戏(9999999)", "live"],
+        );
+        fs::create_dir_all(live).unwrap();
+
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+
+        assert_eq!(found, None);
     }
 
     #[test]

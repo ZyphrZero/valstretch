@@ -7,6 +7,14 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 /// VALORANT 游戏主进程名。
 pub const VALORANT_PROCESS: &str = "VALORANT-Win64-Shipping.exe";
 
+const LIVE_DIR: &str = "live";
+const OFFICIAL_GAME_DIR: &str = "VALORANT";
+const CN_PUBLISHER_DIR: &str = "Tencent Games";
+const INTL_PUBLISHER_DIR: &str = "Riot Games";
+const WEGAME_APPS_DIR: &str = "WeGameApps";
+const WEGAME_RAIL_APPS_DIR: &str = "rail_apps";
+const WEGAME_CN_GAME_DIR: &str = "无畏契约(2001715)";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameRegion {
     Cn,
@@ -122,20 +130,35 @@ fn live_root_from_process_path(path: &Path) -> Option<PathBuf> {
 
 fn game_region_from_live_root(path: &Path) -> Option<GameRegion> {
     let live = path.file_name()?.to_string_lossy();
-    let valorant = path.parent()?.file_name()?.to_string_lossy();
-    let publisher = path.parent()?.parent()?.file_name()?.to_string_lossy();
-
-    if !live.eq_ignore_ascii_case("live") || !valorant.eq_ignore_ascii_case("VALORANT") {
+    if !live.eq_ignore_ascii_case(LIVE_DIR) {
         return None;
     }
 
-    if publisher.eq_ignore_ascii_case("Tencent Games") {
-        Some(GameRegion::Cn)
-    } else if publisher.eq_ignore_ascii_case("Riot Games") {
-        Some(GameRegion::Intl)
-    } else {
-        None
+    let game_root = path.parent()?;
+    let game_dir = game_root.file_name()?.to_string_lossy();
+    if game_dir.eq_ignore_ascii_case(OFFICIAL_GAME_DIR) {
+        let publisher = game_root.parent()?.file_name()?.to_string_lossy();
+        return if publisher.eq_ignore_ascii_case(CN_PUBLISHER_DIR) {
+            Some(GameRegion::Cn)
+        } else if publisher.eq_ignore_ascii_case(INTL_PUBLISHER_DIR) {
+            Some(GameRegion::Intl)
+        } else {
+            None
+        };
     }
+
+    let rail_apps = game_root.parent()?;
+    let wegame_apps = rail_apps.parent()?;
+    (game_dir.eq_ignore_ascii_case(WEGAME_CN_GAME_DIR)
+        && rail_apps
+            .file_name()?
+            .to_string_lossy()
+            .eq_ignore_ascii_case(WEGAME_RAIL_APPS_DIR)
+        && wegame_apps
+            .file_name()?
+            .to_string_lossy()
+            .eq_ignore_ascii_case(WEGAME_APPS_DIR))
+    .then_some(GameRegion::Cn)
 }
 
 #[cfg(test)]
@@ -161,6 +184,30 @@ mod tests {
             .join("live")
     }
 
+    fn wegame_cn_process_path() -> PathBuf {
+        PathBuf::from("D:")
+            .join("Tencent Games")
+            .join("1")
+            .join("WeGameApps")
+            .join("rail_apps")
+            .join("无畏契约(2001715)")
+            .join("live")
+            .join("ShooterGame")
+            .join("Binaries")
+            .join("Win64")
+            .join("VALORANT-Win64-Shipping.exe")
+    }
+
+    fn wegame_cn_live_path() -> PathBuf {
+        PathBuf::from("D:")
+            .join("Tencent Games")
+            .join("1")
+            .join("WeGameApps")
+            .join("rail_apps")
+            .join("无畏契约(2001715)")
+            .join("live")
+    }
+
     #[test]
     fn detects_cn_region_from_process_path() {
         let path = process_path("Tencent Games");
@@ -177,5 +224,25 @@ mod tests {
 
         assert_eq!(live, live_path("Riot Games"));
         assert_eq!(game_region_from_live_root(&live), Some(GameRegion::Intl));
+    }
+
+    #[test]
+    fn detects_wegame_cn_region_from_process_path() {
+        let live = live_root_from_process_path(&wegame_cn_process_path()).unwrap();
+
+        assert_eq!(live, wegame_cn_live_path());
+        assert_eq!(game_region_from_live_root(&live), Some(GameRegion::Cn));
+    }
+
+    #[test]
+    fn rejects_unrecognized_wegame_rail_app() {
+        let path = PathBuf::from("D:")
+            .join("WeGameApps")
+            .join("rail_apps")
+            .join("其他游戏(9999999)")
+            .join("live")
+            .join("VALORANT-Win64-Shipping.exe");
+
+        assert_eq!(live_root_from_process_path(&path), None);
     }
 }
