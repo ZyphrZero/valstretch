@@ -1,11 +1,17 @@
 import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, Tips, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
+import { ActionButton, CompactCheckBox, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, Tips, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
 
 // 分辨率预设：宽 / 高。
 struct Preset {
     w: int,
     h: int,
+}
+
+export struct DriverModeRow {
+    id: string,
+    label: string,
+    owned: bool,
 }
 
 component DisclaimerBodyText inherits Text {
@@ -131,7 +137,8 @@ export component AppWindow inherits Window {
 
     // 小面板：固定窄宽；主页保持紧凑，进入「高级设置」二级页面 / 弹窗时切到稍高的紧凑尺寸（非长条）。
     // 注意：Window 的 height 绑定无法驱动 OS 窗口缩放，实际缩放由 Rust 经 resize-panel 回调 set_size 完成。
-    property <bool> expanded: root.advanced-page || root.about-visible || root.disclaimer-visible;
+    property <bool> driver-manager-visible: !root.advanced-page && root.resolution-route == 1 && root.mode == 1;
+    property <bool> expanded: root.advanced-page || root.about-visible || root.disclaimer-visible || root.driver-manager-visible;
     preferred-width: 380px;
     min-width: 380px;
     max-width: 380px;
@@ -148,9 +155,22 @@ export component AppWindow inherits Window {
     in-out property <bool> auto-configuring: false;
     in-out property <int> target-width: 1440;
     in-out property <int> target-height: 1080;
-    // 0=原有 cfg/已有模式路线，1=禁用 Monitor + NVIDIA custom display 路线
+    // 0=原有 cfg/已有模式路线，1=禁用 Monitor + NVIDIA/AMD 驱动模式管理路线
     in-out property <int> resolution-route: 0;
     in-out property <bool> monitor-route-active: false;
+    in-out property <bool> driver-mode-busy: false;
+    in property <string> driver-target-text: root.t("home.driver_target_unknown");
+    in property <[DriverModeRow]> driver-mode-rows;
+    in property <[string]> pending-mode-labels;
+    in-out property <int> custom-mode-width: 1440;
+    in-out property <int> custom-mode-height: 1080;
+    in-out property <bool> preset-1440-selected: false;
+    in-out property <bool> preset-1280-960-selected: false;
+    in-out property <bool> preset-1280-1024-selected: false;
+    in-out property <bool> original-mode-available: false;
+    in-out property <bool> external-delete-visible: false;
+    in-out property <string> external-delete-id;
+    in-out property <string> external-delete-label;
     in-out property <bool> auto-mode: false;
     in-out property <int> language: 0;
 
@@ -181,6 +201,16 @@ export component AppWindow inherits Window {
     callback auto-configure();
     callback apply-config();
     callback restore-config();
+    callback resolution-route-changed(int);
+    callback refresh-driver-modes();
+    callback queue-custom-mode(int, int);
+    callback remove-pending-mode(int);
+    callback create-driver-modes(bool, bool, bool);
+    callback switch-driver-mode(string);
+    callback delete-driver-mode(string, bool);
+    callback restore-original-display-mode();
+    callback disable-monitors();
+    callback enable-monitors();
     callback auto-mode-toggled(bool);
     callback language-changed();
 
@@ -353,8 +383,8 @@ export component AppWindow inherits Window {
     property <string> detected-label: root.t("region.detected");
     property <string> not-detected-label: root.t("region.not_detected");
     property <bool> current-config-ready: root.manual-config-region == 0 ? root.config-ready-cn : root.config-ready-intl;
-    property <bool> current-apply-ready: root.resolution-route == 1 ? (!root.monitor-route-active && !root.auto-mode) : root.current-config-ready;
-    property <bool> current-restore-ready: root.monitor-route-active || (root.resolution-route == 0 && root.current-config-ready);
+    property <bool> current-apply-ready: root.resolution-route == 0 && root.current-config-ready;
+    property <bool> current-restore-ready: root.resolution-route == 0 && root.current-config-ready;
     property <string> missing-config-hint: root.t("advanced.missing_config_hint");
     // 应用设置变化时请求 Rust 持久化
     callback persist-settings();
@@ -379,7 +409,14 @@ export component AppWindow inherits Window {
     }
     changed target-width => { root.persist-settings(); }
     changed target-height => { root.persist-settings(); }
-    changed resolution-route => { root.persist-settings(); }
+    changed resolution-route => {
+        if (root.resolution-route == 1) {
+            root.mode = 1;
+            root.auto-mode = false;
+        }
+        root.resolution-route-changed(root.resolution-route);
+        root.persist-settings();
+    }
     changed auto-mode => { root.persist-settings(); }
     changed mode => { root.persist-settings(); }
     changed language => {
@@ -611,11 +648,12 @@ export component AppWindow inherits Window {
                 if !root.advanced-page: SegmentedTabs {
                     options: root.mode-options;
                     current: root.mode;
+                    disabled-index: root.resolution-route == 1 ? 0 : -1;
                     changed(i) => { root.mode = i; }
                 }
 
                 // —— 区服配置状态（自动页只读展示；手动页可切换当前操作区服） ——
-                if !root.advanced-page: RegionStatusSwitch {
+                if !root.advanced-page && root.resolution-route == 0: RegionStatusSwitch {
                     current: root.manual-config-region;
                     selectable: root.mode == 1;
                     options: root.config-region-options;
@@ -627,7 +665,7 @@ export component AppWindow inherits Window {
                 }
 
                 // —— 目标分辨率（标签 + 预设，仅主页显示） ——
-                if !root.advanced-page: VerticalLayout {
+                if !root.advanced-page && root.resolution-route == 0: VerticalLayout {
                     spacing: 8px;
                     FieldLabel { text: root.t("home.target_resolution"); }
                     HorizontalLayout {
@@ -642,7 +680,7 @@ export component AppWindow inherits Window {
                 }
 
                 // —— 显示分辨率（标签 + 状态卡：当前 → 目标，仅主页显示） ——
-                if !root.advanced-page: VerticalLayout {
+                if !root.advanced-page && root.resolution-route == 0: VerticalLayout {
                     spacing: 8px;
                     FieldLabel { text: root.t("home.display_resolution"); }
                     Rectangle {
@@ -731,7 +769,7 @@ export component AppWindow inherits Window {
                 }
 
                 // —— 自动视图：自动拉伸状态卡（保留标题 / 状态层级，仅压缩外部留白） ——
-                if !root.advanced-page && root.mode == 0: Rectangle {
+                if !root.advanced-page && root.resolution-route == 0 && root.mode == 0: Rectangle {
                     height: 58px;
                     border-radius: Theme.radius-lg;
                     background: root.auto-mode
@@ -803,7 +841,7 @@ export component AppWindow inherits Window {
 
                 // —— 手动视图：大号「手动应用」+ 方形「恢复」（仅主页显示） ——
                 // 手动按钮保持紧凑高度，减少上下留白。
-                if !root.advanced-page && root.mode == 1: Rectangle {
+                if !root.advanced-page && root.resolution-route == 0 && root.mode == 1: Rectangle {
                     height: 52px;
 
                     HorizontalLayout {
@@ -849,8 +887,257 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                if root.driver-manager-visible: Rectangle {
+                    vertical-stretch: 1;
+                    horizontal-stretch: 1;
+                    clip: true;
+
+                    HorizontalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: 100%;
+                        height: 28px;
+                        spacing: 8px;
+                        Text {
+                            text: root.driver-target-text;
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-small;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        if !root.driver-mode-busy: IconButton {
+                            icon: "\u{E72C}";
+                            label: root.t("home.refresh_modes");
+                            clicked => { root.refresh-driver-modes(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        x: 0px;
+                        y: 36px;
+                        width: 100%;
+                        height: 34px;
+                        spacing: 8px;
+                        ActionButton {
+                            text: root.t("home.disable_monitors");
+                            icon: "\u{E7F8}";
+                            kind: "primary";
+                            horizontal-stretch: 1;
+                            enabled: !root.monitor-route-active && !root.driver-mode-busy;
+                            clicked => { root.disable-monitors(); }
+                        }
+                        ActionButton {
+                            text: root.t("home.enable_monitors");
+                            icon: "\u{E73E}";
+                            horizontal-stretch: 1;
+                            enabled: root.monitor-route-active && !root.driver-mode-busy;
+                            clicked => { root.enable-monitors(); }
+                        }
+                    }
+
+                    FieldLabel {
+                        x: 0px;
+                        y: 78px;
+                        width: 100%;
+                        height: 14px;
+                        text: root.t("home.presets");
+                    }
+                    HorizontalLayout {
+                        x: 0px;
+                        y: 100px;
+                        width: 100%;
+                        height: 24px;
+                        spacing: 4px;
+                        CompactCheckBox {
+                            text: "1440×1080";
+                            checked <=> root.preset-1440-selected;
+                            horizontal-stretch: 1;
+                        }
+                        CompactCheckBox {
+                            text: "1280×960";
+                            checked <=> root.preset-1280-960-selected;
+                            horizontal-stretch: 1;
+                        }
+                        CompactCheckBox {
+                            text: "1280×1024";
+                            checked <=> root.preset-1280-1024-selected;
+                            horizontal-stretch: 1;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        x: 0px;
+                        y: 132px;
+                        width: 100%;
+                        height: 34px;
+                        spacing: 6px;
+                        alignment: center;
+                        CompactSpinBox {
+                            minimum: 320;
+                            maximum: 16000;
+                            value <=> root.custom-mode-width;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: "×";
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-body;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        CompactSpinBox {
+                            minimum: 200;
+                            maximum: 16000;
+                            value <=> root.custom-mode-height;
+                            horizontal-stretch: 1;
+                        }
+                        ActionButton {
+                            text: root.t("home.add_mode");
+                            icon: "\u{E710}";
+                            horizontal-stretch: 1;
+                            enabled: !root.driver-mode-busy;
+                            clicked => { root.queue-custom-mode(root.custom-mode-width, root.custom-mode-height); }
+                        }
+                    }
+
+                    create-modes-button := ActionButton {
+                        x: 0px;
+                        y: 174px;
+                        width: 100%;
+                        text: root.t("home.create_modes");
+                        icon: "\u{E74E}";
+                        kind: "primary";
+                        enabled: !root.driver-mode-busy && (
+                            root.preset-1440-selected
+                            || root.preset-1280-960-selected
+                            || root.preset-1280-1024-selected
+                            || root.pending-mode-labels.length > 0
+                        );
+                        clicked => {
+                            root.create-driver-modes(
+                                root.preset-1440-selected,
+                                root.preset-1280-960-selected,
+                                root.preset-1280-1024-selected
+                            );
+                        }
+                    }
+
+                    restore-mode-button := ActionButton {
+                        x: 0px;
+                        y: 216px;
+                        width: 100%;
+                        text: root.t("home.restore_original_resolution");
+                        icon: "\u{E777}";
+                        enabled: root.original-mode-available && !root.driver-mode-busy;
+                        clicked => { root.restore-original-display-mode(); }
+                    }
+
+                    mode-list-scroll := ScrollView {
+                        x: 0px;
+                        y: 258px;
+                        width: 100%;
+                        height: parent.height - 258px;
+
+                        VerticalLayout {
+                            width: mode-list-scroll.visible-width;
+                            padding-right: 4px;
+                            spacing: 6px;
+                            alignment: start;
+
+                            if root.pending-mode-labels.length > 0: FieldLabel {
+                                text: root.t("home.pending_modes");
+                            }
+                            for label[i] in root.pending-mode-labels: Rectangle {
+                                height: 28px;
+                                background: Theme.surface-inset;
+                                border-radius: Theme.radius-sm;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: label;
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    if !root.driver-mode-busy: IconButton {
+                                        icon: "\u{E711}";
+                                        label: root.t("home.remove_pending_mode");
+                                        danger: true;
+                                        clicked => { root.remove-pending-mode(i); }
+                                    }
+                                }
+                            }
+
+                            FieldLabel { text: root.t("home.driver_modes"); }
+                            if root.driver-mode-rows.length == 0: Rectangle {
+                                height: 34px;
+                                background: Theme.surface-inset;
+                                border-radius: Theme.radius-sm;
+                                Text {
+                                    text: root.driver-mode-busy ? root.t("advanced.detecting") : root.t("home.no_driver_modes");
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-small;
+                                    font-family: Theme.font-family;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            for row in root.driver-mode-rows: Rectangle {
+                                height: 34px;
+                                background: Theme.surface-raised;
+                                border-radius: Theme.radius-sm;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    spacing: 5px;
+                                    Text {
+                                        text: row.label;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: row.owned ? root.t("home.valstretch_owned") : root.t("home.external_owned");
+                                        color: row.owned ? Theme.success : Theme.text-muted;
+                                        font-size: Theme.fs-tiny;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                    }
+                                    if !root.driver-mode-busy: IconButton {
+                                        icon: "\u{E72A}";
+                                        label: root.t("home.switch_mode");
+                                        accent: true;
+                                        clicked => { root.switch-driver-mode(row.id); }
+                                    }
+                                    if !root.driver-mode-busy: IconButton {
+                                        icon: "\u{E74D}";
+                                        label: root.t("home.delete_mode");
+                                        danger: true;
+                                        clicked => {
+                                            if (row.owned) {
+                                                root.delete-driver-mode(row.id, false);
+                                            } else {
+                                                root.external-delete-id = row.id;
+                                                root.external-delete-label = row.label;
+                                                root.external-delete-visible = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                }
+                }
+
                     // 主页底部弹性留白，使内容顶部对齐（随主页 if 一起出现/移除）。
-                    if !root.advanced-page: Rectangle { vertical-stretch: 1; }
+                    if !root.advanced-page && !root.driver-manager-visible: Rectangle { vertical-stretch: 1; }
                 }
                 // ===== 「高级设置」二级页面（overlay：绝对铺满内容区，覆盖主页之上） =====
                 // 进入时先立即可见，让 opacity 有机会从 0 淡入；退出时等淡出接近完成再移除，
@@ -938,7 +1225,7 @@ export component AppWindow inherits Window {
                             Rectangle { height: 1px; background: Theme.border; }
 
                             // ① VALORANT 安装或配置目录
-                            VerticalLayout {
+                            if root.resolution-route == 0: VerticalLayout {
                                 spacing: 9px;
                                 config-path-title-row := HorizontalLayout {
                                     z: 100;
@@ -1016,7 +1303,7 @@ export component AppWindow inherits Window {
                             }
 
                             // 分隔线
-                            Rectangle { height: 1px; background: Theme.border; }
+                            if root.resolution-route == 0: Rectangle { height: 1px; background: Theme.border; }
 
                             // ② 分辨率实现路线
                             VerticalLayout {
@@ -1036,7 +1323,7 @@ export component AppWindow inherits Window {
                             Rectangle { height: 1px; background: Theme.border; }
 
                             // ③ 自定义目标分辨率
-                            VerticalLayout {
+                            if root.resolution-route == 0: VerticalLayout {
                                 spacing: 8px;
                                 AdvancedSectionLabel { text: root.t("advanced.custom_resolution"); }
                                 HorizontalLayout {
@@ -1990,6 +2277,50 @@ export component AppWindow inherits Window {
                 font-family: Theme.font-family;
                 horizontal-alignment: center;
                 overflow: elide;
+            }
+        }
+    }
+
+    if root.external-delete-visible: Dialog {
+        card-width: root.width - 56px;
+        card-height: 190px;
+        dismissed => { root.external-delete-visible = false; }
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            Text {
+                text: root.t("home.external_delete_title");
+                color: Theme.text-primary;
+                font-size: Theme.fs-h2;
+                font-weight: 700;
+                font-family: Theme.font-family;
+            }
+            Text {
+                text: root.ta("home.external_delete_body", [root.external-delete-label]);
+                color: Theme.text-secondary;
+                font-size: Theme.fs-small;
+                font-family: Theme.font-family;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    text: root.t("home.cancel_delete");
+                    horizontal-stretch: 1;
+                    clicked => { root.external-delete-visible = false; }
+                }
+                ActionButton {
+                    text: root.t("home.confirm_delete");
+                    icon: "\u{E74D}";
+                    kind: "primary";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.external-delete-visible = false;
+                        root.delete-driver-mode(root.external-delete-id, true);
+                    }
+                }
             }
         }
     }

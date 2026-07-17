@@ -13,15 +13,19 @@ pub mod config;
 pub mod custom_resolution;
 pub mod display;
 pub mod display_target;
+pub mod driver_modes;
 pub mod i18n;
+pub mod manual_display_state;
 pub mod monitor;
 pub mod monitor_device;
-pub mod monitor_disable_auto;
 pub mod monitor_disable_route;
 pub mod process;
 pub mod runtime_log;
 pub mod scaling;
 pub mod settings;
+
+#[cfg(windows)]
+pub(crate) mod amd_adl;
 
 #[cfg(windows)]
 pub(crate) mod nvapi;

@@ -367,14 +367,34 @@ mod tests {
     }
 
     #[test]
-    fn monitor_disabled_auto_route_does_not_require_config_path() {
+    fn monitor_route_is_manual_and_does_not_validate_config_paths() {
         assert!(Settings {
             resolution_route: 1,
-            auto_mode: true,
+            mode: 1,
+            config_root: "not-an-absolute-path".to_string(),
+            config_root_cn: "also-relative".to_string(),
+            width: 0,
+            height: 0,
             ..Settings::default()
         }
         .validate()
         .is_ok());
+
+        assert!(Settings {
+            resolution_route: 1,
+            mode: 0,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            resolution_route: 1,
+            mode: 1,
+            auto_mode: true,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
     }
 }
 
@@ -412,7 +432,7 @@ impl Settings {
         reject_unknown_fields(obj)?;
 
         let mut repaired = false;
-        let settings = Settings {
+        let mut settings = Settings {
             config_root: load_field(obj, "config_root", String::new(), &mut repaired)?,
             config_root_cn: load_field(obj, "config_root_cn", String::new(), &mut repaired)?,
             config_root_intl: load_field(obj, "config_root_intl", String::new(), &mut repaired)?,
@@ -446,6 +466,12 @@ impl Settings {
             scaling_override: load_field(obj, "scaling_override", false, &mut repaired)?,
             disclaimer_seen: load_field(obj, "disclaimer_seen", false, &mut repaired)?,
         };
+        if settings.resolution_route == 1 && (settings.auto_mode || settings.mode != 1) {
+            settings.auto_mode = false;
+            settings.mode = 1;
+            repaired = true;
+            log::info!("禁用 Monitor 路线已固定为手动模式，并关闭自动监控");
+        }
         settings
             .validate()
             .with_context(|| format!("设置文件校验失败: {}", p.display()))?;
@@ -461,9 +487,6 @@ impl Settings {
 
     /// 校验配置值。失败时返回错误，不修正、不兼容、不回退。
     pub fn validate(&self) -> Result<()> {
-        validate_resolution("width", self.width)?;
-        validate_resolution("height", self.height)?;
-
         if self.resolution_route != 0 && self.resolution_route != 1 {
             return Err(SettingsValidationError::ResolutionRoute {
                 value: self.resolution_route,
@@ -473,6 +496,15 @@ impl Settings {
 
         if self.mode != 0 && self.mode != 1 {
             return Err(SettingsValidationError::Mode { value: self.mode }.into());
+        }
+
+        if self.resolution_route == 1 {
+            if self.mode != 1 {
+                bail!("禁用 Monitor 路线只支持手动模式");
+            }
+            if self.auto_mode {
+                bail!("禁用 Monitor 路线不支持自动监控");
+            }
         }
 
         if self.language != 0 && self.language != 1 {
@@ -517,17 +549,20 @@ impl Settings {
             .into());
         }
 
-        validate_optional_absolute_path("config_root", &self.config_root)?;
-        validate_optional_absolute_path("config_root_cn", &self.config_root_cn)?;
-        validate_optional_absolute_path("config_root_intl", &self.config_root_intl)?;
+        if self.resolution_route == 0 {
+            validate_resolution("width", self.width)?;
+            validate_resolution("height", self.height)?;
+            validate_optional_absolute_path("config_root", &self.config_root)?;
+            validate_optional_absolute_path("config_root_cn", &self.config_root_cn)?;
+            validate_optional_absolute_path("config_root_intl", &self.config_root_intl)?;
 
-        if self.auto_mode
-            && self.resolution_route == 0
-            && self.config_root.is_empty()
-            && self.config_root_cn.is_empty()
-            && self.config_root_intl.is_empty()
-        {
-            return Err(SettingsValidationError::AutoModeRequiresRegionPath.into());
+            if self.auto_mode
+                && self.config_root.is_empty()
+                && self.config_root_cn.is_empty()
+                && self.config_root_intl.is_empty()
+            {
+                return Err(SettingsValidationError::AutoModeRequiresRegionPath.into());
+            }
         }
 
         if self.startup_minimized_to_tray && !self.launch_at_startup {

@@ -1,8 +1,10 @@
 # 禁用监视器并创建自定义分辨率路线技术分析
 
-> 状态：实验性核心与 UI 路线选择已实现，等待 NVIDIA 实机写入验证  
-> 适用平台：Windows + NVIDIA 直连显示输出  
-> 目标：评估“禁用 Windows 监视器设备节点，再创建并切换到自定义分辨率”的真实拉伸路线，并定义可验证、可恢复的实现边界。
+> 状态：历史设计分析，保留用于记录早期 NVIDIA-only 方案与风险判断
+> 当前实现：已改为手动 Monitor 管理 + NVIDIA/AMD 驱动模式管理，见 [`technical.md`](technical.md)
+> 目标：记录“禁用 Windows 监视器设备节点，再创建并切换到自定义分辨率”路线在实现前的可行性分析。
+
+本文后续“当前实现”“首版范围”和待验证结论均以当时分支为背景，不再代表现行代码。现行恢复语义、状态文件和 AMD ADL2 调用顺序以 `technical.md` 与源码为准。
 
 ## 1. 结论摘要
 
@@ -25,7 +27,7 @@
 
 不同驱动版本、接口类型和显示设备可能给出不同结果。在没有实机证据前，不应把“禁用 Monitor”等同于“显卡驱动不再读取 EDID”。NVIDIA 驱动仍可能通过显示链路直接获取 EDID，禁用 Windows Monitor 类设备只会改变 Windows PnP/模式过滤链路中的一部分状态。
 
-### 1.1 当前实现进度
+### 1.1 当时实现进度（历史）
 
 本分支已经把该方案实现为与原 cfg/ini 路线并列的实验性路线：
 
@@ -33,7 +35,7 @@
 - `src/monitor_device.rs`：验证 Monitor class 后进行非持久禁用/启用，并检查管理员令牌和状态超时；
 - `src/custom_resolution.rs`：按 NVIDIA 官方 NVAPI SDK 的 custom display ABI 执行 timing、枚举、trial、save、revert 和精确删除；
 - `src/monitor_disable_route.rs`：持久化事务、custom-mode 所有权、应用、启动恢复，以及主进程异常退出时由同一 exe 内部 helper 执行的独立恢复看门狗；
-- `src/monitor_disable_auto.rs`：只监控 VALORANT 进程，不定位或改写游戏配置；
+- 当时存在的禁用 Monitor 自动辅助模块（现已删除）：只监控 VALORANT 进程，不定位或改写游戏配置；
 - `src/bin/display-probe.rs`：无副作用的显示身份探针；
 - 高级设置中的 `resolution_route`：`0` 保持原有 cfg/已有模式路线，`1` 选择禁用 Monitor 路线。
 

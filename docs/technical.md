@@ -4,7 +4,7 @@
 
 ## 项目定位
 
-ValStretch 是一个 Windows 小工具，用于把 VALORANT 设置为真实拉伸分辨率，并在游戏启动 / 退出时自动切换桌面分辨率与游戏配置。
+ValStretch 是一个 Windows 小工具，用于把 VALORANT 设置为真实拉伸分辨率。原有路线可在游戏启动 / 退出时自动切换桌面分辨率与游戏配置；禁用 Monitor 路线提供独立的手动设备与驱动模式管理台。
 
 当前实现使用 Rust + Slint。核心逻辑和界面解耦，便于单独测试配置处理、进程检测、分辨率切换和设置持久化。
 
@@ -38,10 +38,12 @@ valstretch/
     ├── display_target.rs
     ├── process.rs
     ├── monitor.rs
-    ├── monitor_disable_auto.rs
     ├── monitor_disable_route.rs
     ├── monitor_device.rs
     ├── custom_resolution.rs
+    ├── amd_adl.rs
+    ├── driver_modes.rs
+    ├── manual_display_state.rs
     ├── nvapi.rs
     ├── runtime_log.rs
     ├── scaling.rs
@@ -54,11 +56,14 @@ valstretch/
 
 - `src/config.rs`：查找、备份、恢复和改写 `GameUserSettings.ini`。
 - `src/display.rs`：读取和切换桌面分辨率。
-- `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备与 NVIDIA display ID。
+- `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备、主显示 GDI 名称与 NVIDIA display ID。
 - `src/process.rs`：检测 VALORANT 进程，并根据进程路径判断区服。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
-- `src/monitor_disable_auto.rs` / `src/monitor_disable_route.rs`：独立的禁用 Monitor 自动监控与持久化显示事务，不改写游戏 cfg/ini。
-- `src/monitor_device.rs` / `src/custom_resolution.rs`：枚举并禁用设备管理器中全部 present Monitor devnode、按原状态逐个恢复，并通过公开 NVAPI 管理 custom display。
+- `src/monitor_disable_route.rs`：禁用全部 present 且 started 的 Monitor devnode，持久化原设备状态，并通过正常退出、`Drop` 与独立 watchdog 尽力恢复本次禁用的设备。
+- `src/monitor_device.rs` / `src/custom_resolution.rs`：管理 Monitor devnode，并通过公开 NVAPI 管理 NVIDIA custom display。
+- `src/amd_adl.rs`：通过官方 ADL2 timing override API 枚举、创建和删除 AMD 自定义模式。
+- `src/driver_modes.rs`：统一 NVIDIA/AMD 主显示模式目录、批量创建回滚、精确删除和 ValStretch 所有权登记。
+- `src/manual_display_state.rs`：保存首次手动切换前的完整桌面模式，并仅在用户显式操作时恢复。
 - `src/runtime_log.rs`：保留 `env_logger` 终端输出，并把本项目日志同步到应用内运行日志。
 - `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式覆盖状态。
 - `src/settings.rs`：设置文件读写、默认值补齐和校验。
@@ -92,6 +97,20 @@ valstretch/
 ```
 
 关闭自动模式或退出程序时，如果当前处于已应用状态，会尝试执行清理恢复。
+
+## 禁用 Monitor 手动路线
+
+`resolution_route = 1` 只支持手动模式，不检测 VALORANT 进程，不扫描安装路径，也不读取或改写 `GameUserSettings.ini`。主界面不显示区服、配置目录或旧路线目标分辨率；自动标签保留但禁用。
+
+该路线把三类状态作为相互独立的操作域：
+
+1. **Monitor 设备状态**：用户可在 APP 内显式“禁用监视器”或“开启监视器”。禁用时只记录并处理本次操作前处于 started 状态的 present Monitor，恢复时按逆序重新开启。
+2. **驱动自定义模式**：用户可同时选择多个预设，或把多个自定义宽高加入待创建列表，再批量写入当前主显示对应的 NVIDIA/AMD 驱动。批量中任一项失败会逆序删除本批已创建项。
+3. **桌面模式**：切换驱动模式前只在第一次保存完整原模式；后续切换不覆盖。Monitor 开启、APP 正常退出或崩溃恢复都不会自动改回桌面分辨率，只有用户点击“恢复原始分辨率”才恢复并清理快照。
+
+正常退出、`Drop` 和 watchdog 都会尝试开启本次禁用的 Monitor。custom mode 长期保留，退出时不删除；删除只能由用户显式触发。删除 ValStretch 未登记所有权的外部模式前，UI 必须再次确认。
+
+NVIDIA 使用公开 NVAPI custom display 接口。AMD 使用 ADL2：先调用 `ADL2_Display_ModeTimingOverrideX3_Get` 让驱动生成完整 timing，再把返回的 `ADLDisplayModeInfoX2` 原样交给 `ADL2_Display_ModeTimingOverrideX2_Set`。现代 AMD 驱动上的 Set/Delete 会立即持久化，而 `ADL2_Flush_Driver_Data` 在该 timing override 路径固定返回错误，因此实现不调用 flush；持久化结果通过销毁 context 后重新创建 context 并重新枚举来验证，不提供成功 fallback。
 
 ## 构建
 
@@ -219,7 +238,7 @@ cargo build --profile dist
 1. 游戏配置进入目标 4:3 状态。
 2. 桌面和 GPU / 显示器缩放进入全屏拉伸状态。
 
-`1440x1080`、`1280x960`、`1280x1024` 等常见 4:3 分辨率通常已在显示器 / 驱动模式列表中。切换失败时，多数情况是目标分辨率不被当前显示器或驱动支持。
+`1440x1080`、`1280x960`、`1280x1024` 等常见 4:3 分辨率可作为批量预创建项写入 NVIDIA/AMD 驱动。切换失败时会直接报告当前主显示映射或驱动拒绝原因，不会改走另一条路线。
 
 若仍有黑边，需要用户在显卡控制面板或显示器 OSD 中把缩放方式设为全屏。
 
@@ -235,13 +254,17 @@ cargo build --profile dist
 
 新增字段时，`Settings::load` 会补齐默认值并回写。
 
-`resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线（默认），`1` 为实验性的禁用设备管理器中全部 present Monitor + NVIDIA custom display 路线。两条路线并列存在，不互相 fallback。新路线的未完成事务另存为：
+`resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线（默认），`1` 为禁用设备管理器中全部 present Monitor + NVIDIA/AMD 驱动模式管理路线。两条路线并列存在，不互相 fallback；路线 1 加载设置时会强制修正为 `mode = 1`、`auto_mode = false`。
+
+路线 1 使用三个互不替代的状态文件：
 
 ```text
 %APPDATA%\valstretch\monitor-disable-transaction.json
+%APPDATA%\valstretch\custom-mode-registry.json
+%APPDATA%\valstretch\manual-display-state.json
 ```
 
-恢复完成前禁止开始下一次禁用 Monitor 事务。
+`monitor-disable-transaction.json` 只保存 Monitor 原设备状态，恢复完成前禁止开始下一次禁用事务。`custom-mode-registry.json` 只登记 ValStretch 创建模式的精确身份，用于所有权判断。`manual-display-state.json` 只保存首次桌面模式切换前的完整快照；显式恢复成功后删除。
 
 ## 注意事项
 

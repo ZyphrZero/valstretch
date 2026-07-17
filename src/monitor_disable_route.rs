@@ -1,10 +1,9 @@
-//! “禁用 Monitor + NVIDIA custom display”独立路线的事务编排。
+//! 手动禁用 Monitor 路线的设备事务编排。
 //!
 //! 本模块不读取、写入或恢复 `GameUserSettings.ini`。原有 cfg/ini 路线仍由
-//! `config`、`display` 和 `monitor` 维护；这里拥有独立的 journal、应用和恢复流程。
+//! `config`、`display` 和 `monitor` 维护；这里仅负责 present Monitor devnode 的
+//! 禁用、恢复、持久化 journal 与异常退出看门狗。
 
-use crate::custom_resolution::{self, CustomModeFingerprint, CustomResolutionSpec};
-use crate::display_target::{self, DisplayTargetProbe, MonitorDeviceIdentity, ProbeMapping};
 use crate::monitor_device::{self, MonitorDeviceState};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -14,7 +13,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const JOURNAL_SCHEMA_VERSION: u32 = 2;
+const JOURNAL_SCHEMA_VERSION: u32 = 3;
 const DEVICE_STATE_TIMEOUT: Duration = Duration::from_secs(3);
 const JOURNAL_FILE_NAME: &str = "monitor-disable-transaction.json";
 #[cfg(windows)]
@@ -26,8 +25,6 @@ pub const WATCHDOG_HELPER_ARG: &str = "--valstretch-internal-monitor-watchdog";
 #[serde(rename_all = "snake_case")]
 pub enum MonitorDisablePhase {
     Prepared,
-    MonitorDisabled,
-    CustomModeApplied,
     Active,
     Restoring,
 }
@@ -39,11 +36,7 @@ pub struct MonitorDisableJournal {
     pub schema_version: u32,
     pub transaction_id: String,
     pub phase: MonitorDisablePhase,
-    pub target: DisplayTargetProbe,
     pub monitors: Vec<MonitorDeviceState>,
-    pub nvidia_display_id: u32,
-    pub custom_spec: CustomResolutionSpec,
-    pub custom_mode: CustomModeFingerprint,
 }
 
 /// 当前进程持有的活动新路线事务。
@@ -93,11 +86,8 @@ pub fn load_pending_journal() -> Result<Option<MonitorDisableJournal>> {
     load_journal_from_path(&journal_path()?)
 }
 
-/// 为主显示器应用独立的新路线。首版严格要求只有一条活动显示路径。
-///
-/// 此函数不会调用旧路线的 `config::apply_with_backup`、`display::set_resolution`
-/// 或 `monitor::apply_all`。
-pub fn apply_primary_custom_mode(width: u32, height: u32) -> Result<ActiveMonitorDisableRoute> {
+/// 禁用设备管理器中全部原本处于 started 状态的 present Monitor。
+pub fn disable_all_monitors() -> Result<ActiveMonitorDisableRoute> {
     let path = journal_path()?;
     if path.exists() {
         bail!(
@@ -109,25 +99,13 @@ pub fn apply_primary_custom_mode(width: u32, height: u32) -> Result<ActiveMonito
         bail!("禁用 Monitor 路线需要管理员权限；请以管理员身份重新启动 ValStretch");
     }
 
-    let target = select_strict_primary_target()?;
-    let target_monitor = require_monitor_mapping(&target)?;
-    let nvidia_display_id = *require_nvidia_mapping(&target)?;
     let monitors = monitor_device::enumerate_present_monitors()?;
-    validate_monitor_states(target_monitor, &monitors)?;
-
-    let custom_spec =
-        CustomResolutionSpec::new(width, height, target.bits_per_pixel, target.refresh_rate);
-    custom_spec.validate()?;
-    let custom_mode = custom_resolution::prepare_custom_mode(nvidia_display_id, custom_spec)?;
+    validate_monitor_states(&monitors)?;
     let mut journal = MonitorDisableJournal {
         schema_version: JOURNAL_SCHEMA_VERSION,
         transaction_id: transaction_id(),
         phase: MonitorDisablePhase::Prepared,
-        target,
         monitors,
-        nvidia_display_id,
-        custom_spec,
-        custom_mode,
     };
     save_journal_to_path(&path, &journal)?;
 
@@ -185,22 +163,6 @@ fn apply_after_journal(path: &Path, journal: &mut MonitorDisableJournal) -> Resu
         monitor_device::disable_monitor(&monitor.instance_id, DEVICE_STATE_TIMEOUT)
             .with_context(|| format!("禁用 Monitor {} 失败", monitor.instance_id))?;
     }
-    journal.phase = MonitorDisablePhase::MonitorDisabled;
-    save_journal_to_path(path, journal)?;
-
-    custom_resolution::create_and_apply_prepared_custom_mode(
-        journal.nvidia_display_id,
-        journal.custom_spec,
-        &journal.custom_mode,
-    )?;
-    journal.phase = MonitorDisablePhase::CustomModeApplied;
-    save_journal_to_path(path, journal)?;
-
-    let scaled_targets = crate::scaling::set_fullscreen_scaling()?;
-    if scaled_targets != 1 {
-        bail!("新路线首版要求恰好设置 1 个 NVIDIA 缩放目标，实际为 {scaled_targets}");
-    }
-
     journal.phase = MonitorDisablePhase::Active;
     save_journal_to_path(path, journal)?;
     Ok(())
@@ -217,19 +179,7 @@ fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableJournal) -> 
         errors.push(format!("写入 restoring journal 失败: {error:#}"));
     }
 
-    // Revert 恢复 TryCustomDisplay 之前的硬件模式；无 trial 时 NVAPI 按官方语义不执行动作。
-    if let Err(error) = custom_resolution::revert_custom_display_trial(journal.nvidia_display_id) {
-        errors.push(format!("撤销 custom display trial 失败: {error:#}"));
-    }
-    match custom_resolution::delete_custom_mode_if_present(
-        journal.nvidia_display_id,
-        &journal.custom_mode,
-    ) {
-        Ok(_) => {}
-        Err(error) => errors.push(format!("删除本事务 custom mode 失败: {error:#}")),
-    }
-
-    // 即使 NVAPI 恢复失败，也始终按禁用的逆序恢复每一个 Monitor devnode。
+    // 始终按禁用的逆序恢复每一个 Monitor devnode。
     for original in journal.monitors.iter().rev() {
         match monitor_device::query_monitor_state(&original.instance_id) {
             Ok(current) if original.started && !current.started => {
@@ -254,10 +204,6 @@ fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableJournal) -> 
         }
     }
 
-    if let Err(error) = verify_restored_target(journal) {
-        errors.push(format!("恢复后验证失败: {error:#}"));
-    }
-
     if errors.is_empty() {
         fs::remove_file(path)
             .with_context(|| format!("删除已完成 journal 失败: {}", path.display()))?;
@@ -267,88 +213,13 @@ fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableJournal) -> 
     }
 }
 
-fn verify_restored_target(journal: &MonitorDisableJournal) -> Result<()> {
-    let original_monitor = require_monitor_mapping(&journal.target)?;
-    let targets = display_target::probe_active_display_targets()?;
-    let matching = targets
-        .iter()
-        .filter(|target| {
-            matches!(
-                &target.monitor,
-                ProbeMapping::Matched(monitor)
-                    if monitor.instance_id.eq_ignore_ascii_case(&original_monitor.instance_id)
-            )
-        })
-        .collect::<Vec<_>>();
-    let [target] = matching.as_slice() else {
-        bail!(
-            "恢复后应精确找到 1 条原 Monitor 显示路径，实际为 {}",
-            matching.len()
-        );
-    };
-    if target.width != journal.target.width || target.height != journal.target.height {
-        bail!(
-            "恢复后分辨率为 {}x{}，原始为 {}x{}",
-            target.width,
-            target.height,
-            journal.target.width,
-            journal.target.height
-        );
-    }
-    if target.refresh_rate != journal.target.refresh_rate {
-        bail!(
-            "恢复后刷新率为 {}/{}, 原始为 {}/{}",
-            target.refresh_rate.numerator,
-            target.refresh_rate.denominator,
-            journal.target.refresh_rate.numerator,
-            journal.target.refresh_rate.denominator
-        );
-    }
-    Ok(())
-}
-
-fn select_strict_primary_target() -> Result<DisplayTargetProbe> {
-    let mut targets = display_target::probe_active_display_targets()?;
-    if targets.len() != 1 {
-        bail!(
-            "Monitor 禁用路线首版只支持 1 条活动显示路径，当前为 {} 条",
-            targets.len()
-        );
-    }
-    let target = targets.remove(0);
-    if !target.is_primary {
-        bail!("唯一活动显示路径不是 Windows 主显示器");
-    }
-    if !target.target_available {
-        bail!("Windows 报告目标显示路径当前不可用");
-    }
-    Ok(target)
-}
-
-fn require_monitor_mapping(target: &DisplayTargetProbe) -> Result<&MonitorDeviceIdentity> {
-    match &target.monitor {
-        ProbeMapping::Matched(monitor) => Ok(monitor),
-        ProbeMapping::Failed(error) => bail!("Monitor 目标映射失败: {error}"),
-    }
-}
-
-fn require_nvidia_mapping(target: &DisplayTargetProbe) -> Result<&u32> {
-    match &target.nvidia_display_id {
-        ProbeMapping::Matched(display_id) => Ok(display_id),
-        ProbeMapping::Failed(error) => bail!("NVIDIA display ID 映射失败: {error}"),
-    }
-}
-
-fn validate_monitor_states(
-    target_monitor: &MonitorDeviceIdentity,
-    monitors: &[MonitorDeviceState],
-) -> Result<()> {
+fn validate_monitor_states(monitors: &[MonitorDeviceState]) -> Result<()> {
     if monitors.is_empty() {
         bail!("设备管理器中没有 present Monitor，拒绝开始事务");
     }
 
     let mut seen = HashSet::with_capacity(monitors.len());
-    let mut target_matches = 0usize;
+    let mut started = 0usize;
     for monitor in monitors {
         let normalized = monitor.instance_id.to_ascii_uppercase();
         if !seen.insert(normalized) {
@@ -357,29 +228,18 @@ fn validate_monitor_states(
                 monitor.instance_id
             );
         }
-        if monitor
-            .instance_id
-            .eq_ignore_ascii_case(&target_monitor.instance_id)
-        {
-            target_matches += 1;
-            if !monitor.started {
-                bail!(
-                    "活动显示路径对应的 Monitor {} 当前未启动",
-                    monitor.instance_id
-                );
-            }
-        }
         if monitor.started && !monitor.disableable {
             bail!(
                 "Monitor {} 未报告 DN_DISABLEABLE，拒绝执行批量禁用",
                 monitor.instance_id
             );
         }
+        if monitor.started {
+            started += 1;
+        }
     }
-    if target_matches != 1 {
-        bail!(
-            "活动显示路径对应的 Monitor 在 present 列表中应精确出现 1 次，实际为 {target_matches}"
-        );
+    if started == 0 {
+        bail!("全部 present Monitor 均已停止，没有可禁用的设备");
     }
     Ok(())
 }
@@ -643,48 +503,15 @@ mod imp_watchdog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display_target::RationalRefreshRate;
-    use crate::monitor_device::MonitorDeviceState;
 
     fn sample_journal() -> MonitorDisableJournal {
-        let monitor = MonitorDeviceIdentity {
-            interface_path: r"\\?\display#test".to_string(),
-            instance_id: r"DISPLAY\TEST\1".to_string(),
-            devnode_status: 8,
-            problem_code: 0,
-            started: true,
-        };
         MonitorDisableJournal {
             schema_version: JOURNAL_SCHEMA_VERSION,
             transaction_id: transaction_id(),
             phase: MonitorDisablePhase::Prepared,
-            target: DisplayTargetProbe {
-                gdi_device_name: r"\\.\DISPLAY1".to_string(),
-                monitor_friendly_name: "Test Monitor".to_string(),
-                monitor_device_path: monitor.interface_path.clone(),
-                adapter_luid_high: 0,
-                adapter_luid_low: 1,
-                source_id: 0,
-                target_id: 1,
-                is_primary: true,
-                target_available: true,
-                path_flags: 1,
-                width: 1920,
-                height: 1080,
-                bits_per_pixel: 32,
-                refresh_rate: RationalRefreshRate {
-                    numerator: 60_000,
-                    denominator: 1_001,
-                },
-                output_technology: 5,
-                rotation: 1,
-                scaling: 1,
-                monitor: ProbeMapping::Matched(monitor.clone()),
-                nvidia_display_id: ProbeMapping::Matched(123),
-            },
             monitors: vec![
                 MonitorDeviceState {
-                    instance_id: monitor.instance_id.clone(),
+                    instance_id: r"DISPLAY\TEST\1".to_string(),
                     devnode_status: 10,
                     problem_code: 0,
                     started: true,
@@ -698,55 +525,11 @@ mod tests {
                     disableable: false,
                 },
             ],
-            nvidia_display_id: 123,
-            custom_spec: CustomResolutionSpec::new(
-                1440,
-                1080,
-                32,
-                RationalRefreshRate {
-                    numerator: 60_000,
-                    denominator: 1_001,
-                },
-            ),
-            custom_mode: CustomModeFingerprint {
-                width: 1440,
-                height: 1080,
-                depth: 32,
-                color_format: 0,
-                src_x_bits: 0.0f32.to_bits(),
-                src_y_bits: 0.0f32.to_bits(),
-                src_width_bits: 1.0f32.to_bits(),
-                src_height_bits: 1.0f32.to_bits(),
-                x_ratio_bits: 1.0f32.to_bits(),
-                y_ratio_bits: 1.0f32.to_bits(),
-                h_visible: 1440,
-                h_border: 0,
-                h_front_porch: 48,
-                h_sync_width: 32,
-                h_total: 1600,
-                h_sync_polarity: 1,
-                v_visible: 1080,
-                v_border: 0,
-                v_front_porch: 3,
-                v_sync_width: 5,
-                v_total: 1111,
-                v_sync_polarity: 0,
-                interlaced: 0,
-                pixel_clock_10khz: 10667,
-                timing_flags: 0,
-                logical_refresh_hz: 60,
-                physical_refresh_millihz: 59_940,
-                aspect: 0,
-                repetition: 1,
-                timing_status: 0,
-                timing_name: "test".to_string(),
-                hw_mode_set_only: false,
-            },
         }
     }
 
     #[test]
-    fn journal_round_trip_preserves_exact_refresh_and_identity() {
+    fn journal_round_trip_preserves_all_monitor_states() {
         let dir = std::env::temp_dir().join(format!(
             "valstretch-monitor-route-journal-{}",
             transaction_id()
@@ -764,41 +547,41 @@ mod tests {
     #[test]
     fn monitor_set_accepts_every_present_monitor() {
         let journal = sample_journal();
-        let target_monitor = require_monitor_mapping(&journal.target).unwrap();
-        validate_monitor_states(target_monitor, &journal.monitors).unwrap();
+        validate_monitor_states(&journal.monitors).unwrap();
     }
 
     #[test]
     fn monitor_set_rejects_duplicate_instance_ids() {
         let journal = sample_journal();
-        let target_monitor = require_monitor_mapping(&journal.target).unwrap();
         let mut monitors = journal.monitors;
         monitors.push(MonitorDeviceState {
-            instance_id: target_monitor.instance_id.to_ascii_lowercase(),
+            instance_id: r"display\test\1".to_string(),
             devnode_status: 10,
             problem_code: 0,
             started: true,
             disableable: true,
         });
 
-        let error = validate_monitor_states(target_monitor, &monitors).unwrap_err();
+        let error = validate_monitor_states(&monitors).unwrap_err();
         assert!(error.to_string().contains("重复"));
     }
 
     #[test]
-    fn monitor_set_rejects_missing_active_target() {
-        let journal = sample_journal();
-        let target_monitor = require_monitor_mapping(&journal.target).unwrap();
-        let monitors = vec![journal.monitors[1].clone()];
-
-        let error = validate_monitor_states(target_monitor, &monitors).unwrap_err();
-        assert!(error.to_string().contains("实际为 0"));
+    fn monitor_set_rejects_when_every_device_is_already_stopped() {
+        let monitors = vec![MonitorDeviceState {
+            instance_id: r"DISPLAY\STOPPED\1".to_string(),
+            devnode_status: 0,
+            problem_code: 22,
+            started: false,
+            disableable: false,
+        }];
+        let error = validate_monitor_states(&monitors).unwrap_err();
+        assert!(error.to_string().contains("没有可禁用"));
     }
 
     #[test]
     fn monitor_set_rejects_started_non_disableable_device() {
         let journal = sample_journal();
-        let target_monitor = require_monitor_mapping(&journal.target).unwrap();
         let mut monitors = journal.monitors.clone();
         monitors.push(MonitorDeviceState {
             instance_id: r"DISPLAY\BLOCKED\3".to_string(),
@@ -808,7 +591,7 @@ mod tests {
             disableable: false,
         });
 
-        let error = validate_monitor_states(target_monitor, &monitors).unwrap_err();
+        let error = validate_monitor_states(&monitors).unwrap_err();
         assert!(error.to_string().contains("DN_DISABLEABLE"));
     }
 
