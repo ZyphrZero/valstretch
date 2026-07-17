@@ -1,6 +1,6 @@
 # ValStretch 技术文档
 
-本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`。
+本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`。禁用 Monitor 路线的实施阶段、完成标准和实机验证记录见 [`monitor-disable-route-plan.md`](monitor-disable-route-plan.md)。
 
 ## 项目定位
 
@@ -23,6 +23,7 @@ valstretch/
 │   └── svg/
 ├── docs/
 │   ├── technical.md
+│   ├── monitor-disable-route-plan.md
 │   └── monitor-disable-route-analysis.md
 ├── scripts/
 │   └── release.cmd

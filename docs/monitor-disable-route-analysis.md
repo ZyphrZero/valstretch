@@ -2,6 +2,7 @@
 
 > 状态：历史设计分析，保留用于记录早期 NVIDIA-only 方案与风险判断
 > 当前实现：已改为手动 Monitor 管理 + NVIDIA/AMD 驱动模式管理，见 [`technical.md`](technical.md)
+> 实施记录：本次执行计划、完成标准和验证结果见 [`monitor-disable-route-plan.md`](monitor-disable-route-plan.md)
 > 目标：记录“禁用 Windows 监视器设备节点，再创建并切换到自定义分辨率”路线在实现前的可行性分析。
 
 本文后续“当前实现”“首版范围”和待验证结论均以当时分支为背景，不再代表现行代码。现行恢复语义、状态文件和 AMD ADL2 调用顺序以 `technical.md` 与源码为准。
