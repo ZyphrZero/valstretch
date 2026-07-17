@@ -58,7 +58,7 @@ valstretch/
 - `src/process.rs`：检测 VALORANT 进程，并根据进程路径判断区服。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
 - `src/monitor_disable_auto.rs` / `src/monitor_disable_route.rs`：独立的禁用 Monitor 自动监控与持久化显示事务，不改写游戏 cfg/ini。
-- `src/monitor_device.rs` / `src/custom_resolution.rs`：精确禁用/启用 Monitor devnode，并通过公开 NVAPI 管理 custom display。
+- `src/monitor_device.rs` / `src/custom_resolution.rs`：枚举并禁用设备管理器中全部 present Monitor devnode、按原状态逐个恢复，并通过公开 NVAPI 管理 custom display。
 - `src/runtime_log.rs`：保留 `env_logger` 终端输出，并把本项目日志同步到应用内运行日志。
 - `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式覆盖状态。
 - `src/settings.rs`：设置文件读写、默认值补齐和校验。
@@ -235,7 +235,7 @@ cargo build --profile dist
 
 新增字段时，`Settings::load` 会补齐默认值并回写。
 
-`resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线（默认），`1` 为实验性的禁用 Monitor + NVIDIA custom display 路线。两条路线并列存在，不互相 fallback。新路线的未完成事务另存为：
+`resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线（默认），`1` 为实验性的禁用设备管理器中全部 present Monitor + NVIDIA custom display 路线。两条路线并列存在，不互相 fallback。新路线的未完成事务另存为：
 
 ```text
 %APPDATA%\valstretch\monitor-disable-transaction.json

@@ -1,7 +1,7 @@
 //! 禁用监视器路线专用的 Monitor PnP 设备状态控制。
 //!
-//! 所有写操作都要求调用方传入只读探针已经精确匹配的 instance ID。本模块会再次
-//! 校验设备类必须是 Monitor，绝不按枚举序号选择设备，也绝不操作 Display Adapter。
+//! 批量路线先枚举设备管理器中全部 present Monitor，再按 instance ID 执行写操作。
+//! 每次写入都会重新校验设备类，绝不操作 Display Adapter。
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,11 @@ pub struct MonitorDeviceState {
 /// 只读查询并验证一个 Monitor instance ID。
 pub fn query_monitor_state(instance_id: &str) -> Result<MonitorDeviceState> {
     imp::query_monitor_state(instance_id)
+}
+
+/// 枚举设备管理器中当前 present 的全部 Monitor devnode。
+pub fn enumerate_present_monitors() -> Result<Vec<MonitorDeviceState>> {
+    imp::enumerate_present_monitors()
 }
 
 /// 当前进程是否持有已提升的管理员令牌。
@@ -46,14 +51,17 @@ mod imp {
     use std::mem::size_of;
     use std::time::{Duration, Instant};
 
-    use windows::core::PCWSTR;
+    use windows::core::{Error as WindowsError, PCWSTR};
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
         CM_Disable_DevNode, CM_Enable_DevNode, CM_Get_DevNode_Status, SetupDiCreateDeviceInfoList,
-        SetupDiDestroyDeviceInfoList, SetupDiOpenDeviceInfoW, CM_DISABLE_UI_NOT_OK,
-        CR_NEED_RESTART, CR_SUCCESS, DN_DISABLEABLE, DN_STARTED, GUID_DEVCLASS_MONITOR, HDEVINFO,
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        SetupDiGetDeviceInstanceIdW, SetupDiOpenDeviceInfoW, CM_DISABLE_UI_NOT_OK, CR_NEED_RESTART,
+        CR_SUCCESS, DIGCF_PRESENT, DN_DISABLEABLE, DN_STARTED, GUID_DEVCLASS_MONITOR, HDEVINFO,
         SP_DEVINFO_DATA,
     };
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, HANDLE,
+    };
     use windows::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
     };
@@ -91,6 +99,42 @@ mod imp {
         unsafe {
             let located = locate_monitor(instance_id)?;
             state_from_devinst(instance_id, located.device_info.DevInst)
+        }
+    }
+
+    pub(super) fn enumerate_present_monitors() -> Result<Vec<MonitorDeviceState>> {
+        unsafe {
+            let info_set = DeviceInfoSet(
+                SetupDiGetClassDevsW(
+                    Some(&GUID_DEVCLASS_MONITOR),
+                    PCWSTR::null(),
+                    None,
+                    DIGCF_PRESENT,
+                )
+                .context("SetupDiGetClassDevsW(GUID_DEVCLASS_MONITOR) 失败")?,
+            );
+            let mut monitors = Vec::new();
+            let mut index = 0u32;
+            loop {
+                let mut device_info = SP_DEVINFO_DATA {
+                    cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+                    ..Default::default()
+                };
+                match SetupDiEnumDeviceInfo(info_set.0, index, &mut device_info) {
+                    Ok(()) => {}
+                    Err(error) if is_win32_error(&error, ERROR_NO_MORE_ITEMS.0) => break,
+                    Err(error) => {
+                        return Err(error)
+                            .context(format!("SetupDiEnumDeviceInfo(index={index}) 失败"));
+                    }
+                }
+
+                let instance_id = device_instance_id(info_set.0, &device_info)?;
+                monitors.push(state_from_devinst(&instance_id, device_info.DevInst)?);
+                index += 1;
+            }
+            monitors.sort_by_key(|monitor| monitor.instance_id.to_ascii_uppercase());
+            Ok(monitors)
         }
     }
 
@@ -208,6 +252,32 @@ mod imp {
         })
     }
 
+    unsafe fn device_instance_id(
+        info_set: HDEVINFO,
+        device_info: &SP_DEVINFO_DATA,
+    ) -> Result<String> {
+        let mut required_size = 0u32;
+        match SetupDiGetDeviceInstanceIdW(info_set, device_info, None, Some(&mut required_size)) {
+            Ok(()) => {}
+            Err(error) if is_win32_error(&error, ERROR_INSUFFICIENT_BUFFER.0) => {}
+            Err(error) => return Err(error).context("查询 Monitor instance ID 大小失败"),
+        }
+        if required_size == 0 {
+            bail!("SetupDiGetDeviceInstanceIdW 返回空 instance ID");
+        }
+
+        let mut buffer = vec![0u16; required_size as usize];
+        SetupDiGetDeviceInstanceIdW(info_set, device_info, Some(&mut buffer), None)
+            .context("读取 Monitor instance ID 失败")?;
+        let length = buffer
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(buffer.len());
+        let instance_id = String::from_utf16_lossy(&buffer[..length]);
+        validate_instance_id(&instance_id)?;
+        Ok(instance_id)
+    }
+
     unsafe fn state_from_devinst(instance_id: &str, devinst: u32) -> Result<MonitorDeviceState> {
         let mut status = Default::default();
         let mut problem = Default::default();
@@ -268,6 +338,11 @@ mod imp {
         Ok(())
     }
 
+    fn is_win32_error(error: &WindowsError, code: u32) -> bool {
+        let expected = (0x8007_0000u32 | code) as i32;
+        error.code().0 == expected
+    }
+
     fn wide_null(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -281,6 +356,10 @@ mod imp {
 
     pub(super) fn query_monitor_state(_instance_id: &str) -> Result<MonitorDeviceState> {
         bail!("Monitor 设备控制仅支持 Windows")
+    }
+
+    pub(super) fn enumerate_present_monitors() -> Result<Vec<MonitorDeviceState>> {
+        bail!("Monitor 设备枚举仅支持 Windows")
     }
 
     pub(super) fn process_is_elevated() -> Result<bool> {

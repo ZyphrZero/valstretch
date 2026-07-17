@@ -5,15 +5,16 @@
 
 use crate::custom_resolution::{self, CustomModeFingerprint, CustomResolutionSpec};
 use crate::display_target::{self, DisplayTargetProbe, MonitorDeviceIdentity, ProbeMapping};
-use crate::monitor_device;
+use crate::monitor_device::{self, MonitorDeviceState};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const JOURNAL_SCHEMA_VERSION: u32 = 1;
+const JOURNAL_SCHEMA_VERSION: u32 = 2;
 const DEVICE_STATE_TIMEOUT: Duration = Duration::from_secs(3);
 const JOURNAL_FILE_NAME: &str = "monitor-disable-transaction.json";
 #[cfg(windows)]
@@ -39,9 +40,8 @@ pub struct MonitorDisableJournal {
     pub transaction_id: String,
     pub phase: MonitorDisablePhase,
     pub target: DisplayTargetProbe,
-    pub monitor: MonitorDeviceIdentity,
+    pub monitors: Vec<MonitorDeviceState>,
     pub nvidia_display_id: u32,
-    pub original_monitor_started: bool,
     pub custom_spec: CustomResolutionSpec,
     pub custom_mode: CustomModeFingerprint,
 }
@@ -110,18 +110,10 @@ pub fn apply_primary_custom_mode(width: u32, height: u32) -> Result<ActiveMonito
     }
 
     let target = select_strict_primary_target()?;
-    let monitor = require_monitor_mapping(&target)?.clone();
+    let target_monitor = require_monitor_mapping(&target)?;
     let nvidia_display_id = *require_nvidia_mapping(&target)?;
-    let monitor_state = monitor_device::query_monitor_state(&monitor.instance_id)?;
-    if monitor_state.instance_id != monitor.instance_id {
-        bail!("Monitor 状态查询返回了不同的 instance ID，拒绝继续");
-    }
-    if !monitor_state.started {
-        bail!("目标 Monitor {} 当前未启动", monitor.instance_id);
-    }
-    if !monitor_state.disableable {
-        bail!("目标 Monitor {} 未报告 DN_DISABLEABLE", monitor.instance_id);
-    }
+    let monitors = monitor_device::enumerate_present_monitors()?;
+    validate_monitor_states(target_monitor, &monitors)?;
 
     let custom_spec =
         CustomResolutionSpec::new(width, height, target.bits_per_pixel, target.refresh_rate);
@@ -132,9 +124,8 @@ pub fn apply_primary_custom_mode(width: u32, height: u32) -> Result<ActiveMonito
         transaction_id: transaction_id(),
         phase: MonitorDisablePhase::Prepared,
         target,
-        monitor,
+        monitors,
         nvidia_display_id,
-        original_monitor_started: monitor_state.started,
         custom_spec,
         custom_mode,
     };
@@ -190,7 +181,10 @@ fn restore_pending_transaction_if(transaction_id: &str) -> Result<bool> {
 }
 
 fn apply_after_journal(path: &Path, journal: &mut MonitorDisableJournal) -> Result<()> {
-    monitor_device::disable_monitor(&journal.monitor.instance_id, DEVICE_STATE_TIMEOUT)?;
+    for monitor in journal.monitors.iter().filter(|monitor| monitor.started) {
+        monitor_device::disable_monitor(&monitor.instance_id, DEVICE_STATE_TIMEOUT)
+            .with_context(|| format!("禁用 Monitor {} 失败", monitor.instance_id))?;
+    }
     journal.phase = MonitorDisablePhase::MonitorDisabled;
     save_journal_to_path(path, journal)?;
 
@@ -235,17 +229,29 @@ fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableJournal) -> 
         Err(error) => errors.push(format!("删除本事务 custom mode 失败: {error:#}")),
     }
 
-    // 即使 NVAPI 恢复失败，也始终继续恢复 Monitor devnode。
-    match monitor_device::query_monitor_state(&journal.monitor.instance_id) {
-        Ok(state) if journal.original_monitor_started && !state.started => {
-            if let Err(error) =
-                monitor_device::enable_monitor(&journal.monitor.instance_id, DEVICE_STATE_TIMEOUT)
-            {
-                errors.push(format!("重新启用 Monitor 失败: {error:#}"));
+    // 即使 NVAPI 恢复失败，也始终按禁用的逆序恢复每一个 Monitor devnode。
+    for original in journal.monitors.iter().rev() {
+        match monitor_device::query_monitor_state(&original.instance_id) {
+            Ok(current) if original.started && !current.started => {
+                if let Err(error) =
+                    monitor_device::enable_monitor(&original.instance_id, DEVICE_STATE_TIMEOUT)
+                {
+                    errors.push(format!(
+                        "重新启用 Monitor {} 失败: {error:#}",
+                        original.instance_id
+                    ));
+                }
             }
+            Ok(current) if !original.started && current.started => errors.push(format!(
+                "Monitor {} 在事务前未启动，恢复时却处于 started 状态",
+                original.instance_id
+            )),
+            Ok(_) => {}
+            Err(error) => errors.push(format!(
+                "读取 Monitor {} 恢复状态失败: {error:#}",
+                original.instance_id
+            )),
         }
-        Ok(_) => {}
-        Err(error) => errors.push(format!("读取 Monitor 恢复状态失败: {error:#}")),
     }
 
     if let Err(error) = verify_restored_target(journal) {
@@ -262,6 +268,7 @@ fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableJournal) -> 
 }
 
 fn verify_restored_target(journal: &MonitorDisableJournal) -> Result<()> {
+    let original_monitor = require_monitor_mapping(&journal.target)?;
     let targets = display_target::probe_active_display_targets()?;
     let matching = targets
         .iter()
@@ -269,7 +276,7 @@ fn verify_restored_target(journal: &MonitorDisableJournal) -> Result<()> {
             matches!(
                 &target.monitor,
                 ProbeMapping::Matched(monitor)
-                    if monitor.instance_id.eq_ignore_ascii_case(&journal.monitor.instance_id)
+                    if monitor.instance_id.eq_ignore_ascii_case(&original_monitor.instance_id)
             )
         })
         .collect::<Vec<_>>();
@@ -330,6 +337,51 @@ fn require_nvidia_mapping(target: &DisplayTargetProbe) -> Result<&u32> {
         ProbeMapping::Matched(display_id) => Ok(display_id),
         ProbeMapping::Failed(error) => bail!("NVIDIA display ID 映射失败: {error}"),
     }
+}
+
+fn validate_monitor_states(
+    target_monitor: &MonitorDeviceIdentity,
+    monitors: &[MonitorDeviceState],
+) -> Result<()> {
+    if monitors.is_empty() {
+        bail!("设备管理器中没有 present Monitor，拒绝开始事务");
+    }
+
+    let mut seen = HashSet::with_capacity(monitors.len());
+    let mut target_matches = 0usize;
+    for monitor in monitors {
+        let normalized = monitor.instance_id.to_ascii_uppercase();
+        if !seen.insert(normalized) {
+            bail!(
+                "present Monitor 列表包含重复 instance ID: {}",
+                monitor.instance_id
+            );
+        }
+        if monitor
+            .instance_id
+            .eq_ignore_ascii_case(&target_monitor.instance_id)
+        {
+            target_matches += 1;
+            if !monitor.started {
+                bail!(
+                    "活动显示路径对应的 Monitor {} 当前未启动",
+                    monitor.instance_id
+                );
+            }
+        }
+        if monitor.started && !monitor.disableable {
+            bail!(
+                "Monitor {} 未报告 DN_DISABLEABLE，拒绝执行批量禁用",
+                monitor.instance_id
+            );
+        }
+    }
+    if target_matches != 1 {
+        bail!(
+            "活动显示路径对应的 Monitor 在 present 列表中应精确出现 1 次，实际为 {target_matches}"
+        );
+    }
+    Ok(())
 }
 
 fn load_journal_from_path(path: &Path) -> Result<Option<MonitorDisableJournal>> {
@@ -592,6 +644,7 @@ mod imp_watchdog {
 mod tests {
     use super::*;
     use crate::display_target::RationalRefreshRate;
+    use crate::monitor_device::MonitorDeviceState;
 
     fn sample_journal() -> MonitorDisableJournal {
         let monitor = MonitorDeviceIdentity {
@@ -629,9 +682,23 @@ mod tests {
                 monitor: ProbeMapping::Matched(monitor.clone()),
                 nvidia_display_id: ProbeMapping::Matched(123),
             },
-            monitor,
+            monitors: vec![
+                MonitorDeviceState {
+                    instance_id: monitor.instance_id.clone(),
+                    devnode_status: 10,
+                    problem_code: 0,
+                    started: true,
+                    disableable: true,
+                },
+                MonitorDeviceState {
+                    instance_id: r"DISPLAY\SECONDARY\2".to_string(),
+                    devnode_status: 0,
+                    problem_code: 22,
+                    started: false,
+                    disableable: false,
+                },
+            ],
             nvidia_display_id: 123,
-            original_monitor_started: true,
             custom_spec: CustomResolutionSpec::new(
                 1440,
                 1080,
@@ -690,7 +757,59 @@ mod tests {
         save_journal_to_path(&path, &journal).unwrap();
         let loaded = load_journal_from_path(&path).unwrap().unwrap();
         assert_eq!(loaded, journal);
+        assert_eq!(loaded.monitors.len(), 2);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn monitor_set_accepts_every_present_monitor() {
+        let journal = sample_journal();
+        let target_monitor = require_monitor_mapping(&journal.target).unwrap();
+        validate_monitor_states(target_monitor, &journal.monitors).unwrap();
+    }
+
+    #[test]
+    fn monitor_set_rejects_duplicate_instance_ids() {
+        let journal = sample_journal();
+        let target_monitor = require_monitor_mapping(&journal.target).unwrap();
+        let mut monitors = journal.monitors;
+        monitors.push(MonitorDeviceState {
+            instance_id: target_monitor.instance_id.to_ascii_lowercase(),
+            devnode_status: 10,
+            problem_code: 0,
+            started: true,
+            disableable: true,
+        });
+
+        let error = validate_monitor_states(target_monitor, &monitors).unwrap_err();
+        assert!(error.to_string().contains("重复"));
+    }
+
+    #[test]
+    fn monitor_set_rejects_missing_active_target() {
+        let journal = sample_journal();
+        let target_monitor = require_monitor_mapping(&journal.target).unwrap();
+        let monitors = vec![journal.monitors[1].clone()];
+
+        let error = validate_monitor_states(target_monitor, &monitors).unwrap_err();
+        assert!(error.to_string().contains("实际为 0"));
+    }
+
+    #[test]
+    fn monitor_set_rejects_started_non_disableable_device() {
+        let journal = sample_journal();
+        let target_monitor = require_monitor_mapping(&journal.target).unwrap();
+        let mut monitors = journal.monitors.clone();
+        monitors.push(MonitorDeviceState {
+            instance_id: r"DISPLAY\BLOCKED\3".to_string(),
+            devnode_status: 8,
+            problem_code: 0,
+            started: true,
+            disableable: false,
+        });
+
+        let error = validate_monitor_states(target_monitor, &monitors).unwrap_err();
+        assert!(error.to_string().contains("DN_DISABLEABLE"));
     }
 
     #[test]
