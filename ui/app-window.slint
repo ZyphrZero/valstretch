@@ -1020,27 +1020,9 @@ export component AppWindow inherits Window {
 
                             // ② 分辨率实现路线
                             VerticalLayout {
-                                // Tips 弹卡向下越出本块，需在高级设置列表这一层压住后续兄弟节点。
-                                z: 100;
                                 spacing: 8px;
-                                resolution-route-title-row := HorizontalLayout {
-                                    z: 100;
-                                    spacing: 6px;
-                                    AdvancedSectionLabel {
-                                        text: root.t("advanced.resolution_route");
-                                        vertical-alignment: center;
-                                    }
-                                    resolution-route-tips := Tips {
-                                        title: root.t("advanced.resolution_route");
-                                        text: root.resolution-route == 0
-                                            ? root.t("advanced.resolution_route_existing_hint")
-                                            : root.t("advanced.resolution_route_monitor_disabled_hint");
-                                        popup-x: -resolution-route-tips.x;
-                                        popup-width: resolution-route-title-row.width;
-                                        // 固定高度按较长的英文文案留足：existing 3 行 / monitor_disabled 4 行。
-                                        popup-height: root.resolution-route == 0 ? 80px : 104px;
-                                    }
-                                    Rectangle { horizontal-stretch: 1; }
+                                AdvancedSectionLabel {
+                                    text: root.t("advanced.resolution_route");
                                 }
                                 ThemedSelect {
                                     width: 100%;

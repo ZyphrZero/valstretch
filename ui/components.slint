@@ -394,7 +394,7 @@ export component ThemedSelect inherits Rectangle {
     // 显示区手动定位（值靠左、下拉箭头靠右），刻意不用内层 HorizontalLayout。
     // 坑：内层 `height: 100%` 的 HorizontalLayout 在本组件作为 VerticalLayout 的
     // 直接子元素时，软渲染下会向父 VerticalLayout 泄漏额外垂直高度，把后续兄弟
-    // 元素（如分辨率路线提示后的“自定义目标分辨率”区块）顶开并造成重叠。
+    // 元素（如分辨率路线选择后的“自定义目标分辨率”区块）顶开并造成重叠。
     // 手动定位避开内层布局，父级只按本组件的固定 30px 高度预留。
     Text {
         x: 12px;
