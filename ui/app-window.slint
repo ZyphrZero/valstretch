@@ -15,6 +15,8 @@ export struct DriverModeRow {
     owned: bool,
     registered-existing: bool,
     active: bool,
+    hotkey-label: string,
+    hotkey-bound: bool,
 }
 
 component DisclaimerBodyText inherits Text {
@@ -72,6 +74,57 @@ component AdvancedHintText inherits Text {
     font-size: Theme.fs-small;
     font-family: Theme.font-family;
     wrap: word-wrap;
+}
+
+component DragHandleDot inherits Rectangle {
+    in property <color> dot-color;
+
+    width: 3px;
+    height: 3px;
+    border-radius: 1.5px;
+    background: root.dot-color;
+    animate background { duration: Theme.motion-100; easing: ease-out; }
+}
+
+component DriverModeHotkeyButton inherits Rectangle {
+    in property <string> tooltip-text;
+    in property <bool> bound: false;
+    in property <bool> enabled: true;
+    out property <bool> hovered: hotkey-touch.has-hover && root.enabled;
+    callback clicked();
+    callback hover-state-changed(bool);
+
+    width: 28px;
+    height: 28px;
+    z: 1000;
+    border-radius: 6px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: hotkey-touch.has-hover && root.enabled ? Theme.hover-bg
+        : (root.bound ? Theme.accent-soft : transparent);
+    animate background { duration: Theme.motion-100; easing: ease-out; }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: "\u{E765}";
+        color: !root.enabled ? Theme.text-muted
+            : (root.bound ? Theme.accent : Theme.text-secondary);
+        font-family: Theme.icon-font;
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    hotkey-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    changed hovered => { root.hover-state-changed(root.hovered); }
+
+    accessible-role: button;
+    accessible-label: root.tooltip-text;
 }
 
 component AdvancedDonateButton inherits Rectangle {
@@ -142,9 +195,9 @@ export component AppWindow inherits Window {
     // 注意：Window 的 height 绑定无法驱动 OS 窗口缩放，实际缩放由 Rust 经 resize-panel 回调 set_size 完成。
     property <bool> driver-manager-visible: !root.advanced-page && root.resolution-route == 1 && root.mode == 1;
     property <bool> expanded: root.advanced-page || root.about-visible || root.disclaimer-visible || root.driver-manager-visible;
-    preferred-width: 380px;
-    min-width: 380px;
-    max-width: 380px;
+    preferred-width: 400px;
+    min-width: 400px;
+    max-width: 400px;
     preferred-height: 372px;
     min-height: 392px;
 
@@ -166,6 +219,15 @@ export component AppWindow inherits Window {
     in property <[DriverModeRow]> driver-mode-rows;
     property <int> driver-mode-drag-source: -1;
     property <int> driver-mode-drag-target: -1;
+    property <length> driver-mode-drag-offset-y: 0px;
+    property <bool> driver-mode-reorder-settling: false;
+    property <string> driver-mode-drag-label;
+    property <bool> driver-mode-drag-active: false;
+    property <string> driver-mode-drag-hotkey-label;
+    property <int> driver-mode-tooltip-row: -1;
+    property <int> driver-mode-tooltip-source: 0;
+    property <length> driver-mode-tooltip-x: 0px;
+    property <string> driver-mode-tooltip-text;
     property <length> driver-mode-row-step: 40px;
     in-out property <bool> custom-mode-selected: false;
     in-out property <int> custom-mode-width: 1440;
@@ -178,6 +240,14 @@ export component AppWindow inherits Window {
     in-out property <bool> external-delete-visible: false;
     in-out property <string> external-delete-id;
     in-out property <string> external-delete-label;
+    in-out property <bool> driver-hotkey-dialog-visible: false;
+    in-out property <string> driver-hotkey-mode-id;
+    in-out property <string> driver-hotkey-target-label;
+    in-out property <string> driver-hotkey-capture-text;
+    in-out property <bool> driver-hotkey-capture-valid: false;
+    in-out property <string> driver-hotkey-error;
+    in-out property <bool> driver-hotkey-unmodified-warning: false;
+    in-out property <bool> driver-hotkey-has-binding: false;
     in-out property <bool> auto-mode: false;
     in-out property <int> language: 0;
 
@@ -214,6 +284,12 @@ export component AppWindow inherits Window {
     callback switch-driver-mode(string);
     callback delete-driver-mode(string, bool);
     callback reorder-driver-mode(int, int);
+    callback edit-driver-hotkey(string);
+    callback save-driver-hotkey();
+    callback clear-driver-hotkey();
+    callback cancel-driver-hotkey();
+    callback sync-driver-hotkeys();
+    callback remove-deleted-driver-hotkey(string) -> bool;
     callback restore-original-display-mode();
     callback disable-monitors();
     callback enable-monitors();
@@ -519,6 +595,26 @@ export component AppWindow inherits Window {
         }
     }
 
+    driver-mode-reorder-timer := Timer {
+        interval: 180ms;
+        running: root.driver-mode-reorder-settling;
+
+        triggered => {
+            if (root.driver-mode-drag-source >= 0
+                && root.driver-mode-drag-target >= 0
+                && root.driver-mode-drag-source != root.driver-mode-drag-target) {
+                root.reorder-driver-mode(
+                    root.driver-mode-drag-source,
+                    root.driver-mode-drag-target,
+                );
+            }
+            root.driver-mode-reorder-settling = false;
+            root.driver-mode-drag-offset-y = 0px;
+            root.driver-mode-drag-source = -1;
+            root.driver-mode-drag-target = -1;
+        }
+    }
+
     // ---- 关于页面内容 ----
     // 只面向用户介绍特性，不暴露技术栈与实现细节。
     property <[string]> about-features: [
@@ -673,8 +769,8 @@ export component AppWindow inherits Window {
             Rectangle {
                 horizontal-stretch: 1;
                 vertical-stretch: 1;
-                preferred-width: 380px;
-                min-width: 380px;
+                preferred-width: 400px;
+                min-width: 400px;
                 preferred-height: root.expanded ? 466px : 358px;
                 min-height: root.expanded ? 466px : 358px;
                 VerticalLayout {
@@ -1152,22 +1248,36 @@ export component AppWindow inherits Window {
                                 }
                             }
                             for row in root.driver-mode-rows: Rectangle {
+                                property <bool> is-drag-source: root.driver-mode-drag-source == row.order-index;
+                                property <bool> is-drag-target: root.driver-mode-drag-source >= 0
+                                    && root.driver-mode-drag-target == row.order-index;
+                                property <length> reorder-offset-y: !root.driver-mode-reorder-settling ? 0px
+                                    : (root.driver-mode-drag-source < root.driver-mode-drag-target
+                                        && row.order-index > root.driver-mode-drag-source
+                                        && row.order-index <= root.driver-mode-drag-target) ? -root.driver-mode-row-step
+                                    : (root.driver-mode-drag-source > root.driver-mode-drag-target
+                                        && row.order-index >= root.driver-mode-drag-target
+                                        && row.order-index < root.driver-mode-drag-source) ? root.driver-mode-row-step
+                                    : 0px;
                                 x: 0px;
-                                y: 20px + row.order-index * root.driver-mode-row-step;
+                                y: 20px + row.order-index * root.driver-mode-row-step
+                                    + self.reorder-offset-y;
                                 width: parent.width - 4px;
                                 height: 34px;
-                                background: (root.driver-mode-drag-source >= 0
-                                    && root.driver-mode-drag-target == row.order-index) ? Theme.selected-bg
+                                opacity: self.is-drag-source ? 0.24 : 1.0;
+                                background: self.is-drag-target ? Theme.selected-bg
                                     : (row.active ? Theme.success-bg : Theme.surface-raised);
                                 border-radius: Theme.radius-sm;
-                                border-width: (root.driver-mode-drag-source >= 0
-                                    && root.driver-mode-drag-target == row.order-index) || row.active ? 1px : 0px;
-                                border-color: (root.driver-mode-drag-source >= 0
-                                    && root.driver-mode-drag-target == row.order-index) ? Theme.accent
+                                border-width: self.is-drag-target || row.active ? 1px : 0px;
+                                border-color: self.is-drag-target ? Theme.accent
                                     : (row.active ? Theme.success : transparent);
-                                drop-shadow-blur: (root.driver-mode-drag-source >= 0
-                                    && root.driver-mode-drag-target == row.order-index) ? 4px : 0px;
+                                drop-shadow-blur: self.is-drag-target ? 4px : 0px;
                                 drop-shadow-color: Theme.shadow-soft;
+                                animate opacity, background, border-color {
+                                    duration: Theme.motion-100;
+                                    easing: ease-out;
+                                }
+                                animate y { duration: 180ms; easing: ease-in-out; }
                                 HorizontalLayout {
                                     padding-left: 4px;
                                     padding-right: 3px;
@@ -1175,23 +1285,35 @@ export component AppWindow inherits Window {
                                     drag-handle := Rectangle {
                                         width: 18px;
                                         height: 100%;
-                                        background: transparent;
+                                        background: drag-touch.pressed ? Theme.accent-soft
+                                            : (drag-touch.has-hover ? Theme.hover-bg : transparent);
+                                        border-radius: 4px;
                                         accessible-role: button;
                                         accessible-label: root.t("home.reorder_mode");
+                                        property <color> drag-dot-color: !drag-touch.enabled ? Theme.border-strong
+                                            : (drag-touch.pressed ? Theme.accent
+                                            : (drag-touch.has-hover ? Theme.text-secondary : Theme.text-muted));
+                                        animate background { duration: Theme.motion-100; easing: ease-out; }
 
-                                        Text {
-                                            width: 100%;
-                                            height: 100%;
-                                            text: "\u{E76F}";
-                                            color: drag-touch.pressed ? Theme.accent : Theme.text-muted;
-                                            font-family: Theme.icon-font;
-                                            font-size: 13px;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
+                                        dots := Rectangle {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 8px;
+                                            height: 13px;
+                                            background: transparent;
+
+                                            DragHandleDot { x: 0px; y: 0px; dot-color: drag-handle.drag-dot-color; }
+                                            DragHandleDot { x: 5px; y: 0px; dot-color: drag-handle.drag-dot-color; }
+                                            DragHandleDot { x: 0px; y: 5px; dot-color: drag-handle.drag-dot-color; }
+                                            DragHandleDot { x: 5px; y: 5px; dot-color: drag-handle.drag-dot-color; }
+                                            DragHandleDot { x: 0px; y: 10px; dot-color: drag-handle.drag-dot-color; }
+                                            DragHandleDot { x: 5px; y: 10px; dot-color: drag-handle.drag-dot-color; }
                                         }
 
                                         drag-touch := TouchArea {
-                                            enabled: !root.driver-mode-busy && root.driver-mode-rows.length > 1;
+                                            enabled: !root.driver-mode-busy
+                                                && !root.driver-mode-reorder-settling
+                                                && root.driver-mode-rows.length > 1;
                                             mouse-cursor: self.enabled ? (self.pressed ? grabbing : grab) : default;
                                             pointer-event(event) => {
                                                 if (event.button != PointerEventButton.left) {
@@ -1200,43 +1322,83 @@ export component AppWindow inherits Window {
                                                 if (event.kind == PointerEventKind.down) {
                                                     root.driver-mode-drag-source = row.order-index;
                                                     root.driver-mode-drag-target = row.order-index;
+                                                    root.driver-mode-drag-offset-y = 0px;
+                                                    root.driver-mode-drag-label = row.label;
+                                                    root.driver-mode-drag-active = row.active;
+                                                    root.driver-mode-drag-hotkey-label = row.hotkey-bound
+                                                        ? row.hotkey-label : "";
                                                 } else if (event.kind == PointerEventKind.up) {
                                                     if (root.driver-mode-drag-source >= 0
                                                         && root.driver-mode-drag-source != root.driver-mode-drag-target) {
-                                                        root.reorder-driver-mode(
-                                                            root.driver-mode-drag-source,
-                                                            root.driver-mode-drag-target,
-                                                        );
+                                                        root.driver-mode-reorder-settling = true;
+                                                        root.driver-mode-drag-offset-y =
+                                                            (root.driver-mode-drag-target
+                                                            - root.driver-mode-drag-source)
+                                                            * root.driver-mode-row-step;
+                                                    } else {
+                                                        root.driver-mode-drag-offset-y = 0px;
+                                                        root.driver-mode-drag-source = -1;
+                                                        root.driver-mode-drag-target = -1;
                                                     }
-                                                    root.driver-mode-drag-source = -1;
-                                                    root.driver-mode-drag-target = -1;
                                                 } else if (event.kind == PointerEventKind.cancel) {
+                                                    root.driver-mode-reorder-settling = false;
+                                                    root.driver-mode-drag-offset-y = 0px;
                                                     root.driver-mode-drag-source = -1;
                                                     root.driver-mode-drag-target = -1;
                                                 }
                                             }
                                             moved => {
                                                 if (self.pressed && root.driver-mode-drag-source >= 0) {
-                                                    root.driver-mode-drag-target = min(
-                                                        root.driver-mode-rows.length - 1,
+                                                    root.driver-mode-drag-offset-y = min(
+                                                        (root.driver-mode-rows.length - 1
+                                                            - root.driver-mode-drag-source)
+                                                            * root.driver-mode-row-step,
                                                         max(
-                                                            0,
-                                                            root.driver-mode-drag-source
-                                                                + round((self.mouse-y - self.pressed-y) / root.driver-mode-row-step),
+                                                            -root.driver-mode-drag-source
+                                                                * root.driver-mode-row-step,
+                                                            self.mouse-y - self.pressed-y,
                                                         ),
                                                     );
+                                                    root.driver-mode-drag-target = root.driver-mode-drag-source
+                                                        + round(root.driver-mode-drag-offset-y / root.driver-mode-row-step);
                                                 }
                                             }
                                         }
                                     }
-                                    Text {
-                                        text: row.label;
-                                        color: Theme.text-primary;
-                                        font-size: Theme.fs-small;
-                                        font-family: Theme.font-family;
-                                        vertical-alignment: center;
+                                    mode-label-cell := Rectangle {
                                         horizontal-stretch: 1;
-                                        overflow: elide;
+
+                                        Text {
+                                            width: 100%;
+                                            height: 100%;
+                                            text: row.label;
+                                            color: Theme.text-primary;
+                                            font-size: Theme.fs-small;
+                                            font-family: Theme.font-family;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        mode-label-touch := TouchArea {
+                                            mouse-cursor: help;
+                                            changed has-hover => {
+                                                if (self.has-hover) {
+                                                    root.driver-mode-tooltip-row = row.order-index;
+                                                    root.driver-mode-tooltip-source = 1;
+                                                    root.driver-mode-tooltip-text = row.registered-existing
+                                                        ? root.t("home.driver_existing")
+                                                        : (row.owned
+                                                        ? root.t("home.valstretch_owned")
+                                                        : root.t("home.external_owned"));
+                                                    root.driver-mode-tooltip-x = mode-label-cell.x
+                                                        + mode-label-cell.width;
+                                                } else if (root.driver-mode-tooltip-row == row.order-index
+                                                    && root.driver-mode-tooltip-source == 1) {
+                                                    root.driver-mode-tooltip-row = -1;
+                                                    root.driver-mode-tooltip-source = 0;
+                                                }
+                                            }
+                                        }
                                     }
                                     if row.active: Text {
                                         text: root.t("home.active_mode");
@@ -1247,11 +1409,38 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                     Text {
-                                        text: row.registered-existing ? root.t("home.driver_existing") : (row.owned ? root.t("home.valstretch_owned") : root.t("home.external_owned"));
-                                        color: row.owned ? Theme.success : Theme.text-muted;
-                                        font-size: Theme.fs-tiny;
+                                        width: 82px;
+                                        text: row.hotkey-bound ? row.hotkey-label : "";
+                                        color: Theme.accent;
+                                        font-size: Theme.fs-small;
+                                        font-weight: 600;
                                         font-family: Theme.font-family;
+                                        horizontal-alignment: center;
                                         vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if !root.driver-mode-busy: hotkey-cell := VerticalLayout {
+                                        alignment: center;
+                                        hotkey-button := DriverModeHotkeyButton {
+                                            bound: row.hotkey-bound;
+                                            tooltip-text: row.hotkey-bound
+                                                ? row.hotkey-label
+                                                : root.t("home.set_hotkey");
+                                            clicked => { root.edit-driver-hotkey(row.id); }
+                                            hover-state-changed(is-hovered) => {
+                                                if (is-hovered) {
+                                                    root.driver-mode-tooltip-row = row.order-index;
+                                                    root.driver-mode-tooltip-source = 2;
+                                                    root.driver-mode-tooltip-text = self.tooltip-text;
+                                                    root.driver-mode-tooltip-x = hotkey-cell.x
+                                                        + self.x + self.width;
+                                                } else if (root.driver-mode-tooltip-row == row.order-index
+                                                    && root.driver-mode-tooltip-source == 2) {
+                                                    root.driver-mode-tooltip-row = -1;
+                                                    root.driver-mode-tooltip-source = 0;
+                                                }
+                                            }
+                                        }
                                     }
                                     if !root.driver-mode-busy: VerticalLayout {
                                         alignment: center;
@@ -1285,6 +1474,124 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
+                            }
+                            drag-preview := Rectangle {
+                                x: 0px;
+                                y: 18px + root.driver-mode-drag-source * root.driver-mode-row-step
+                                    + root.driver-mode-drag-offset-y;
+                                width: parent.width - 4px;
+                                height: 34px;
+                                visible: root.driver-mode-drag-source >= 0;
+                                background: root.driver-mode-drag-active ? Theme.success-bg : Theme.surface-raised;
+                                border-radius: Theme.radius-sm;
+                                border-width: 1px;
+                                border-color: Theme.accent;
+                                drop-shadow-blur: 12px;
+                                drop-shadow-offset-y: 4px;
+                                drop-shadow-color: Theme.shadow-medium;
+                                animate y {
+                                    duration: root.driver-mode-reorder-settling ? 180ms : 0ms;
+                                    easing: ease-in-out;
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 3px;
+                                    spacing: 5px;
+
+                                    Rectangle {
+                                        width: 18px;
+                                        height: 100%;
+                                        background: Theme.accent-soft;
+                                        border-radius: 4px;
+
+                                        Rectangle {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 8px;
+                                            height: 13px;
+                                            background: transparent;
+
+                                            DragHandleDot { x: 0px; y: 0px; dot-color: Theme.accent; }
+                                            DragHandleDot { x: 5px; y: 0px; dot-color: Theme.accent; }
+                                            DragHandleDot { x: 0px; y: 5px; dot-color: Theme.accent; }
+                                            DragHandleDot { x: 5px; y: 5px; dot-color: Theme.accent; }
+                                            DragHandleDot { x: 0px; y: 10px; dot-color: Theme.accent; }
+                                            DragHandleDot { x: 5px; y: 10px; dot-color: Theme.accent; }
+                                        }
+                                    }
+                                    Text {
+                                        text: root.driver-mode-drag-label;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                    if root.driver-mode-drag-active: Text {
+                                        text: root.t("home.active_mode");
+                                        color: Theme.success;
+                                        font-size: Theme.fs-tiny;
+                                        font-weight: 700;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        width: 82px;
+                                        text: root.driver-mode-drag-hotkey-label;
+                                        color: Theme.accent;
+                                        font-size: Theme.fs-small;
+                                        font-weight: 600;
+                                        font-family: Theme.font-family;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if !root.driver-mode-busy: Rectangle {
+                                        width: 130px;
+                                        height: 100%;
+                                        background: transparent;
+                                    }
+                                }
+                            }
+                        }
+                        driver-mode-tooltip := Rectangle {
+                            property <length> anchor-y: 20px
+                                + root.driver-mode-tooltip-row * root.driver-mode-row-step;
+                            property <bool> show-below: self.anchor-y
+                                + mode-list-scroll.viewport-y < self.height + 3px;
+                            x: max(0px, min(
+                                root.driver-mode-tooltip-x - self.width,
+                                parent.width - self.width,
+                            ));
+                            y: self.show-below
+                                ? self.anchor-y + 34px + 3px
+                                : self.anchor-y - self.height - 3px;
+                            width: min(260px, max(72px, tooltip-label.preferred-width + 16px));
+                            height: 28px;
+                            visible: root.driver-mode-tooltip-row >= 0
+                                && !root.driver-mode-busy
+                                && !root.driver-hotkey-dialog-visible;
+                            z: 10000;
+                            border-radius: 5px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            drop-shadow-blur: 8px;
+                            drop-shadow-color: Theme.shadow-medium;
+
+                            tooltip-label := Text {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                height: 100%;
+                                text: root.driver-mode-tooltip-text;
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-small;
+                                font-family: Theme.font-family;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
                 }
@@ -2501,6 +2808,169 @@ export component AppWindow inherits Window {
                         root.external-delete-visible = false;
                         root.delete-driver-mode(root.external-delete-id, true);
                     }
+                }
+            }
+        }
+    }
+
+    // —— 驱动模式全局快捷键编辑 ——
+    if root.driver-hotkey-dialog-visible: Dialog {
+        card-width: root.width - 48px;
+        card-height: 322px;
+        dismissed => { root.cancel-driver-hotkey(); }
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                height: 28px;
+                spacing: 8px;
+                Text {
+                    text: "\u{E765}";
+                    color: Theme.accent;
+                    font-family: Theme.icon-font;
+                    font-size: 17px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.t("home.hotkey_dialog_title");
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-h2;
+                    font-weight: 700;
+                    font-family: Theme.font-family;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                IconButton {
+                    icon: "\u{E8BB}";
+                    label: root.t("home.hotkey_cancel");
+                    danger: true;
+                    clicked => { root.cancel-driver-hotkey(); }
+                }
+            }
+
+            VerticalLayout {
+                height: 40px;
+                spacing: 2px;
+                Text {
+                    height: 15px;
+                    text: root.t("home.hotkey_target");
+                    color: Theme.text-muted;
+                    font-size: Theme.fs-tiny;
+                    font-family: Theme.font-family;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.driver-hotkey-target-label;
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-body;
+                    font-weight: 700;
+                    font-family: Theme.font-family;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            Rectangle {
+                height: 58px;
+                border-radius: Theme.radius-sm;
+                background: Theme.surface-inset;
+                border-width: 1px;
+                border-color: root.driver-hotkey-error != "" ? Theme.danger
+                    : (root.driver-hotkey-capture-valid ? Theme.accent : Theme.border-strong);
+                animate border-color { duration: Theme.motion-120; easing: ease-out; }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Text {
+                        width: 22px;
+                        text: "\u{E765}";
+                        color: root.driver-hotkey-capture-valid ? Theme.accent : Theme.text-muted;
+                        font-family: Theme.icon-font;
+                        font-size: 17px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.driver-hotkey-capture-text != ""
+                            ? root.driver-hotkey-capture-text
+                            : root.t("home.hotkey_capture_prompt");
+                        color: root.driver-hotkey-capture-valid ? Theme.text-primary : Theme.text-secondary;
+                        font-size: root.driver-hotkey-capture-valid ? Theme.fs-h2 : Theme.fs-small;
+                        font-weight: root.driver-hotkey-capture-valid ? 700 : 400;
+                        font-family: Theme.font-family;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Rectangle { width: 22px; }
+                }
+            }
+
+            Text {
+                height: 30px;
+                text: root.t("home.hotkey_capture_hint");
+                color: Theme.text-muted;
+                font-size: Theme.fs-tiny;
+                font-family: Theme.font-family;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                height: 34px;
+                background: transparent;
+                if root.driver-hotkey-error != "": Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.driver-hotkey-error;
+                    color: Theme.danger;
+                    font-size: Theme.fs-tiny;
+                    font-family: Theme.font-family;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.driver-hotkey-error == "" && root.driver-hotkey-unmodified-warning: Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.t("home.hotkey_single_key_warning");
+                    color: Theme.warning;
+                    font-size: Theme.fs-tiny;
+                    font-family: Theme.font-family;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                height: 34px;
+                spacing: 8px;
+                ActionButton {
+                    text: root.t("home.hotkey_clear");
+                    enabled: root.driver-hotkey-has-binding;
+                    horizontal-stretch: 1;
+                    clicked => { root.clear-driver-hotkey(); }
+                }
+                ActionButton {
+                    text: root.t("home.hotkey_cancel");
+                    horizontal-stretch: 1;
+                    clicked => { root.cancel-driver-hotkey(); }
+                }
+                ActionButton {
+                    text: root.t("home.hotkey_save");
+                    kind: "primary";
+                    enabled: root.driver-hotkey-capture-valid
+                        && root.driver-hotkey-error == "";
+                    horizontal-stretch: 1;
+                    clicked => { root.save-driver-hotkey(); }
                 }
             }
         }

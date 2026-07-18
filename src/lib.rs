@@ -13,6 +13,7 @@ pub mod config;
 pub mod custom_resolution;
 pub mod display;
 pub mod display_target;
+pub mod driver_mode_hotkeys;
 pub mod driver_modes;
 pub mod i18n;
 pub mod manual_display_state;
@@ -68,9 +69,7 @@ mod ui_contract_tests {
     fn active_driver_mode_is_derived_from_resolution_and_refresh_rate() {
         assert!(APP_WINDOW.contains("active: bool,"));
         assert!(APP_WINDOW.contains("text: root.t(\"home.active_mode\");"));
-        assert!(APP_WINDOW.contains(
-            ": (row.active ? Theme.success-bg : Theme.surface-raised);"
-        ));
+        assert!(APP_WINDOW.contains(": (row.active ? Theme.success-bg : Theme.surface-raised);"));
         assert!(MAIN.contains("active: mode.is_active_on(&catalog.target),"));
         assert_eq!(APP_WINDOW.matches("enabled: !row.active;").count(), 2);
     }
@@ -78,16 +77,43 @@ mod ui_contract_tests {
     #[test]
     fn driver_modes_support_persisted_drag_reordering() {
         assert!(APP_WINDOW.contains("callback reorder-driver-mode(int, int);"));
-        assert!(APP_WINDOW.contains(
-            "for row in root.driver-mode-rows: Rectangle"
-        ));
+        assert!(APP_WINDOW.contains("for row in root.driver-mode-rows: Rectangle"));
         assert!(APP_WINDOW.contains("order-index: int,"));
         assert!(MAIN.contains("row.order_index = index as i32;"));
-        assert!(APP_WINDOW.contains("text: \"\\u{E76F}\";"));
-        assert!(APP_WINDOW.contains("mouse-cursor: self.enabled ? (self.pressed ? grabbing : grab) : default;"));
+        assert_eq!(APP_WINDOW.matches("DragHandleDot { x:").count(), 12);
+        assert!(APP_WINDOW
+            .contains("mouse-cursor: self.enabled ? (self.pressed ? grabbing : grab) : default;"));
         assert!(APP_WINDOW.contains("root.reorder-driver-mode("));
         assert!(MAIN.contains("ui.on_reorder_driver_mode(move |from, to|"));
         assert!(MAIN.contains("driver_modes::save_primary_mode_order(&mode_ids)"));
+        assert!(APP_WINDOW.contains("property <length> driver-mode-drag-offset-y: 0px;"));
+        assert!(APP_WINDOW.contains("drag-preview := Rectangle {"));
+        assert!(APP_WINDOW.contains("property <bool> driver-mode-reorder-settling: false;"));
+        assert!(APP_WINDOW.contains("driver-mode-reorder-timer := Timer {"));
+        assert!(APP_WINDOW.contains("property <length> reorder-offset-y:"));
+        assert!(APP_WINDOW.contains("animate y { duration: 180ms; easing: ease-in-out; }"));
+        assert!(APP_WINDOW.contains("root.driver-mode-drag-offset-y = min("));
+        assert!(APP_WINDOW.contains("self.mouse-y - self.pressed-y,"));
+        assert!(APP_WINDOW.contains("opacity: self.is-drag-source ? 0.24 : 1.0;"));
+
+        let drag_preview = APP_WINDOW
+            .split_once("drag-preview := Rectangle {")
+            .unwrap()
+            .1
+            .split_once("// 主页底部弹性留白")
+            .unwrap()
+            .0;
+        assert!(drag_preview.contains("visible: root.driver-mode-drag-source >= 0;"));
+        assert!(!drag_preview.contains("animate opacity"));
+
+        let reorder_handler = MAIN
+            .split_once("ui.on_reorder_driver_mode(move |from, to| {")
+            .unwrap()
+            .1
+            .split_once("ui.on_create_driver_modes(")
+            .unwrap()
+            .0;
+        assert!(!reorder_handler.contains("Timer::single_shot"));
     }
 
     #[test]
@@ -104,15 +130,101 @@ mod ui_contract_tests {
             "height: max(mode-list-scroll.visible-height, root.driver-mode-rows.length * root.driver-mode-row-step + 24px);"
         ));
         assert!(mode_list.contains(
-            "y: 20px + row.order-index * root.driver-mode-row-step;"
+            "y: 20px + row.order-index * root.driver-mode-row-step\n                                    + self.reorder-offset-y;"
         ));
+        assert!(mode_list.contains(
+            "y: 18px + root.driver-mode-drag-source * root.driver-mode-row-step\n                                    + root.driver-mode-drag-offset-y;"
+        ));
+    }
+
+    #[test]
+    fn driver_modes_expose_fixed_size_global_hotkey_controls_and_editor() {
+        assert!(APP_WINDOW.contains("hotkey-label: string,"));
+        assert!(APP_WINDOW.contains("hotkey-bound: bool,"));
+        assert!(APP_WINDOW.contains("component DriverModeHotkeyButton inherits Rectangle"));
+        assert!(APP_WINDOW.contains("width: 28px;\n    height: 28px;"));
+        assert!(APP_WINDOW.contains("height: 34px;"));
+        assert!(APP_WINDOW.contains("bound: row.hotkey-bound;"));
+        assert!(APP_WINDOW.contains("? row.hotkey-label\n                                                : root.t(\"home.set_hotkey\")"));
+        assert!(APP_WINDOW.contains("clicked => { root.edit-driver-hotkey(row.id); }"));
+        assert!(APP_WINDOW.contains("if root.driver-hotkey-dialog-visible: Dialog"));
+        assert!(APP_WINDOW.contains("clicked => { root.save-driver-hotkey(); }"));
+        assert!(APP_WINDOW.contains("clicked => { root.clear-driver-hotkey(); }"));
+        assert!(APP_WINDOW.contains("clicked => { root.cancel-driver-hotkey(); }"));
+        assert!(APP_WINDOW.contains("width: 130px;"));
+        assert!(MAIN.contains("hotkey_key_from_winit(event)"));
+        assert!(MAIN.contains("TrayEvent::Hotkey(mode_id)"));
+    }
+
+    #[test]
+    fn driver_mode_hotkey_tooltip_uses_a_list_level_top_overlay() {
+        assert!(APP_WINDOW
+            .contains("out property <bool> hovered: hotkey-touch.has-hover && root.enabled;"));
+        assert!(APP_WINDOW.contains("callback hover-state-changed(bool);"));
+        assert!(APP_WINDOW.contains("driver-mode-tooltip := Rectangle {"));
+        assert!(APP_WINDOW
+            .contains("width: min(260px, max(72px, tooltip-label.preferred-width + 16px));"));
+        assert!(APP_WINDOW.contains("root.driver-mode-tooltip-x - self.width"));
+        assert!(APP_WINDOW.contains("tooltip-label := Text {"));
+        assert!(APP_WINDOW.contains("font-size: Theme.fs-small;"));
+        assert!(APP_WINDOW.contains("+ mode-list-scroll.viewport-y < self.height + 3px;"));
+        assert!(APP_WINDOW.contains(": self.anchor-y - self.height - 3px;"));
+        assert!(!APP_WINDOW.contains("y: 216px + 20px"));
+        assert!(APP_WINDOW.contains("z: 10000;"));
+        let scroll = APP_WINDOW.find("mode-list-scroll := ScrollView {").unwrap();
+        let overlay = APP_WINDOW
+            .find("driver-mode-tooltip := Rectangle {")
+            .unwrap();
+        assert!(overlay > scroll);
+    }
+
+    #[test]
+    fn driver_mode_rows_show_hotkeys_and_hover_ownership_metadata() {
+        let rows = APP_WINDOW
+            .split_once("for row in root.driver-mode-rows: Rectangle {")
+            .unwrap()
+            .1
+            .split_once("drag-preview := Rectangle {")
+            .unwrap()
+            .0;
+        assert!(rows.contains("text: row.hotkey-bound ? row.hotkey-label : \"\";"));
+        assert!(rows.contains("width: 82px;"));
+        assert!(rows.contains("mode-label-touch := TouchArea {"));
+        assert!(rows.contains("changed has-hover => {"));
+        assert!(rows.contains("root.driver-mode-tooltip-text = row.registered-existing"));
+        assert!(!rows.contains(
+            "Text {\n                                        text: row.registered-existing"
+        ));
+        assert!(APP_WINDOW.contains("text: root.driver-mode-drag-hotkey-label;"));
     }
 
     #[test]
     fn driver_manager_uses_a_taller_window() {
         assert!(APP_WINDOW.contains("root.driver-manager-visible ? 620px"));
         assert!(APP_WINDOW.contains("changed driver-manager-visible =>"));
-        assert!(MAIN.contains("let initial_height = if saved.resolution_route == 1 {\n        620.0"));
+        assert!(
+            MAIN.contains("let initial_height = if saved.resolution_route == 1 {\n        620.0")
+        );
+    }
+
+    #[test]
+    fn main_window_is_400px_wide_and_driver_labels_are_compact() {
+        assert!(APP_WINDOW.contains("preferred-width: 400px;"));
+        assert!(APP_WINDOW.contains("min-width: 400px;"));
+        assert!(APP_WINDOW.contains("max-width: 400px;"));
+        assert!(MAIN.contains("const MAIN_WINDOW_WIDTH: f32 = 400.0;"));
+        assert!(MAIN.contains("format!(\"{}×{} · {:.0}Hz\""));
+        assert!(!MAIN.contains("format!(\"{}x{} · {}\""));
+    }
+
+    #[test]
+    fn hotkey_cleanup_and_keyboard_layout_semantics_match_runtime_contracts() {
+        assert!(APP_WINDOW.contains("callback remove-deleted-driver-hotkey(string) -> bool;"));
+        assert!(MAIN.contains("let hotkey_cleanup_ok ="));
+        assert!(MAIN.contains("if hotkey_cleanup_ok {"));
+        assert!(MAIN.contains("KeyEventExtModifierSupplement"));
+        assert!(MAIN.contains("event.key_without_modifiers()"));
+        assert!(!MAIN.contains("fn hotkey_key_from_winit(code: winit::keyboard::KeyCode)"));
     }
 
     #[test]

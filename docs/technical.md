@@ -64,6 +64,7 @@ valstretch/
 - `src/monitor_device.rs` / `src/custom_resolution.rs`：管理 Monitor devnode，并通过 NVIDIA App CT API 保存/删除 custom timing、发布逻辑模式，再用 NVAPI 精确枚举驱动目录。
 - `src/amd_adl.rs`：通过官方 ADL2 timing override API 枚举、创建和删除 AMD 自定义模式。
 - `src/driver_modes.rs`：统一 NVIDIA/AMD 主显示模式目录、批量创建回滚、精确删除和 ValStretch 所有权登记。
+- `src/driver_mode_hotkeys.rs`：校验并持久化驱动模式全局快捷键，以稳定模式 ID 关联快捷键和模式目录。
 - `src/manual_display_state.rs`：保存首次手动切换前的完整桌面模式，并仅在用户显式操作时恢复。
 - `src/runtime_log.rs`：保留 `env_logger` 终端输出，并把本项目日志同步到应用内运行日志。
 - `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式、缩放设备与覆盖状态。
@@ -103,15 +104,20 @@ valstretch/
 
 `resolution_route = 1` 只支持手动模式，不检测 VALORANT 进程，不扫描安装路径，也不读取或改写 `GameUserSettings.ini`。主界面不显示区服、配置目录或旧路线目标分辨率；自动标签保留但禁用。
 
-该路线把三类状态作为相互独立的操作域：
+该路线把四类状态作为相互独立的操作域：
 
 1. **Monitor 设备状态**：用户可在 APP 内显式“禁用监视器”或“开启监视器”。禁用时只记录并处理本次操作前处于 started 状态的 present Monitor，恢复时按逆序重新开启。
 2. **驱动自定义模式**：用户可同时选择 1440×1080、1280×960、1280×1024 三个预设，并可勾选一组自定义宽、高和整数刷新率，再批量写入当前主显示对应的 NVIDIA/AMD 驱动。预设沿用当前主显示器刷新率，自定义项使用输入的 `1..=1000Hz`；只有宽、高和刷新率都相同才视为重复，同一分辨率的不同刷新率可分别创建。批量中任一项失败会逆序删除本批已创建项。
 3. **桌面模式**：切换驱动模式前只在第一次保存完整原模式；后续切换不覆盖。Monitor 开启、APP 正常退出或崩溃恢复都不会自动改回桌面分辨率，只有用户点击“恢复原始分辨率”才恢复并清理快照。
+4. **全局快捷键**：每个已创建或登记的可应用模式最多绑定一个快捷键，绑定通过稳定模式 ID 跟随模式，不受拖动排序、刷新目录或重启影响。快捷键触发与列表“应用”按钮复用 `manual_display_state::switch_primary_mode(mode_id)`，只切换主显示器的分辨率、色深和刷新率并维护原模式快照，不改写 VALORANT ini，也不提交 NVIDIA 缩放设置。
 
 `EnumDisplaySettingsW` 返回的 Windows/PC 模式只作为创建时的隐藏查重来源，不会在刷新时全量展示。用户在 ValStretch 中选择预设时，若 Windows 已有相同宽高、色深和刷新率的模式，则验证其精确 `DEVMODEW` 可应用并把这一项登记到驱动模式目录，不再向 NVAPI/ADL 重复提交 custom mode；未被用户选择的其他 PC 模式不进入目录。复用项应用时直接切换已验证的精确 Windows `DEVMODEW`，不进入只适用于 NVIDIA/AMD custom catalog 的发布流程；从 ValStretch 列表移除时只注销引用，不删除驱动中的实际模式。UI 将这些可操作项统一列在“可应用分辨率”下；默认按创建/登记顺序倒序排列，最新模式在顶部，用户拖拽后的顺序写入独立状态文件并跨刷新、重启保留，之后新增模式仍自动插到顶部。当前主显示器的宽高和刷新率与某项一致时，该项显示“使用中”标识，刷新率匹配允许 `0.05Hz` 的驱动上报误差。标记为“使用中”的项会同时禁用应用和删除按钮，删除 API 也会在刷新主显示器状态后拒绝删除或注销当前模式。
 
 正常退出、`Drop` 和 watchdog 都会尝试开启本次禁用的 Monitor。custom mode 长期保留，退出时不删除；删除只能由用户显式触发。删除 ValStretch 未登记所有权的外部模式前，UI 必须再次确认。
+
+全局快捷键支持逻辑主键 `A-Z`、主键盘 `0-9`、`F1-F24` 及常用 OEM 标点键（`` ` - = [ ] \ ; ' , . / ``），修饰键可使用 `Ctrl`、`Alt`、`Shift`、`Win`，也允许无修饰键。字母通过 winit 的 `key_without_modifiers()` 按当前键盘布局解析，数字、功能键与标点按主键盘物理位置识别；例如 `{`、`|`、`<`、`>`、`?` 分别规范化为 `Shift + [`、`Shift + \`、`Shift + ,`、`Shift + .`、`Shift + /`，与 Windows `RegisterHotKey` 的 VK 语义保持一致。托盘的 message-only 窗口统一附加 `MOD_NOREPEAT`，在 `WM_HOTKEY` 中按消息携带的修饰键与 VK 匹配当前稳定模式 ID，再发送回 Slint 主线程；因此已排队的旧注册 ID 不会在集合更新后误触发其他模式，主窗口最小化、隐藏到托盘或游戏位于前台时仍能处理。仅当 ValStretch 运行且 `resolution_route = 1` 时注册快捷键，切换到原有路线或退出时全部注销。打开录入弹窗会临时注销本应用的快捷键，取消后恢复原集合；保存采用原子更新，任一新组合注册失败时撤销新集合并恢复旧集合，只有 Windows 注册成功后才更新持久化状态。应用内重复组合或被系统/其他程序占用的组合不会覆盖旧绑定。
+
+注册集合只包含当前主显示器模式目录中仍存在的绑定。模式暂时不在目录时保留磁盘绑定且不注册；它再次出现后自动恢复注册。成功删除或注销模式时同时移除绑定并注销对应快捷键。
 
 NVIDIA 创建使用 NVIDIA App `nvcpl.dll` 的 CT 链路：`NvCplApiCTCalc` 按驱动 AUTO timing policy 计算逻辑/后端 timing；NVIDIA 官方 NVAPI 头文件明确说明其他 timing override 当前不支持持久化。AUTO policy 拒绝某个宽高/刷新率时立即报错，不能把显式公式计算成功误判为可保存。`NvCplApiCTTest(Set/Save)` 保存后，再依次调用 `NvCplApiAddUnsupportedResolutionToCache`、`NvCplApiFlushUnsupportedResolutionCacheToStorage` 和 `NvCplApiRefreshPersistedUnsupportedResolutionsCache` 发布 Windows/PC 模式。逻辑尺寸与后端扫描尺寸允许不同，例如 1980×1440 可对应 1984×1440 timing；cache 始终写逻辑尺寸。保存成功必须同时通过 NVAPI custom catalog 与 `EnumDisplaySettingsW`/`CDS_TEST` 验证；没有枚举到唯一新增项时不取得所有权，也不执行可能误删已有模式的清理。旧版本留下的、只在 custom catalog 中可见的模式会在应用前补发 cache。NVIDIA 删除同样使用 `NvCplApiCTDelete`，避免只删 NVAPI timing 后残留 unsupported-resolution cache。
 
@@ -263,16 +269,17 @@ cargo build --profile dist
 
 `resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线（默认），`1` 为禁用设备管理器中全部 present Monitor + NVIDIA/AMD 驱动模式管理路线。两条路线并列存在，不互相 fallback；路线 1 加载设置时会强制修正为 `mode = 1`、`auto_mode = false`。
 
-路线 1 使用四个互不替代的状态文件：
+路线 1 使用五个互不替代的状态文件：
 
 ```text
 %APPDATA%\valstretch\monitor-disable-transaction.json
 %APPDATA%\valstretch\custom-mode-registry.json
 %APPDATA%\valstretch\driver-mode-order.json
+%APPDATA%\valstretch\driver-mode-hotkeys.json
 %APPDATA%\valstretch\manual-display-state.json
 ```
 
-`monitor-disable-transaction.json` 只保存 Monitor 原设备状态，恢复完成前禁止开始下一次禁用事务。`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除 NVIDIA App 或 Windows 中的实际模式。`manual-display-state.json` 只保存首次桌面模式切换前的完整快照；显式恢复成功后删除。
+`monitor-disable-transaction.json` 只保存 Monitor 原设备状态，恢复完成前禁止开始下一次禁用事务。`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v1 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除 NVIDIA App 或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次桌面模式切换前的完整快照；显式恢复成功后删除。
 
 ## 注意事项
 

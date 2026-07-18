@@ -19,6 +19,9 @@ use tray_win::{TrayEvent, TrayItem, WinTray};
 
 use vs::config::{self, ResolutionConfig};
 use vs::display;
+use vs::driver_mode_hotkeys::{
+    DriverModeHotkeyBinding, DriverModeHotkeys, HotkeyKey, HotkeyModifiers,
+};
 use vs::driver_modes::{self, CustomModeRequest, DriverModeCatalog};
 use vs::i18n::{self, Language};
 use vs::manual_display_state;
@@ -32,6 +35,7 @@ slint::include_modules!();
 
 const MAX_LOG_CHARS: usize = 8 * 1024;
 const AUTOSTART_VALUE_NAME: &str = "ValStretch";
+const MAIN_WINDOW_WIDTH: f32 = 400.0;
 const TOAST_WIDTH: f32 = 420.0;
 const TOAST_HEIGHT: f32 = 76.0;
 const TOAST_MARGIN: f32 = 24.0;
@@ -101,6 +105,12 @@ struct TrayState {
 
 #[cfg(not(windows))]
 struct TrayState;
+
+struct DriverHotkeyRuntime {
+    store: DriverModeHotkeys,
+    catalog_mode_ids: Vec<String>,
+    captured: Option<DriverModeHotkeyBinding>,
+}
 
 #[cfg(windows)]
 struct SingleInstance {
@@ -454,6 +464,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let saved_res_slot: Rc<RefCell<Option<(u32, u32)>>> = Rc::new(RefCell::new(None));
     let startup_auto_mode = saved.auto_mode;
     let tray_state: Rc<RefCell<Option<TrayState>>> = Rc::new(RefCell::new(None));
+    let driver_hotkey_state = Rc::new(RefCell::new(DriverHotkeyRuntime {
+        store: DriverModeHotkeys::load()?,
+        catalog_mode_ids: Vec::new(),
+        captured: None,
+    }));
     let language_state = Arc::new(AtomicI32::new(saved.language));
 
     // 新路线发生异常退出时会留下恢复 journal。启动后先恢复，恢复失败则保留 journal，
@@ -815,35 +830,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if from < 0 || to < 0 || from == to {
                 return;
             }
-            let ui_weak = ui_weak.clone();
-            slint::Timer::single_shot(Duration::from_millis(0), move || {
-                let Some(ui) = ui_weak.upgrade() else {
-                    return;
-                };
-                if ui.get_driver_mode_busy() {
-                    return;
-                }
-                let mut rows = ui.get_driver_mode_rows().iter().collect::<Vec<_>>();
-                let from = from as usize;
-                let to = to as usize;
-                if from >= rows.len() || to >= rows.len() {
-                    return;
-                }
-                let row = rows.remove(from);
-                rows.insert(to, row);
-                for (index, row) in rows.iter_mut().enumerate() {
-                    row.order_index = index as i32;
-                }
-                let mode_ids = rows
-                    .iter()
-                    .map(|row| row.id.to_string())
-                    .collect::<Vec<_>>();
-                if let Err(error) = driver_modes::save_primary_mode_order(&mode_ids) {
-                    report_driver_mode_error(&ui, "runtime.driver_mode_reorder_failed", &error);
-                    return;
-                }
-                ui.set_driver_mode_rows(ModelRc::new(VecModel::from(rows)));
-            });
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            if ui.get_driver_mode_busy() {
+                return;
+            }
+            let mut rows = ui.get_driver_mode_rows().iter().collect::<Vec<_>>();
+            let from = from as usize;
+            let to = to as usize;
+            if from >= rows.len() || to >= rows.len() {
+                return;
+            }
+            let row = rows.remove(from);
+            rows.insert(to, row);
+            for (index, row) in rows.iter_mut().enumerate() {
+                row.order_index = index as i32;
+            }
+            let mode_ids = rows
+                .iter()
+                .map(|row| row.id.to_string())
+                .collect::<Vec<_>>();
+            if let Err(error) = driver_modes::save_primary_mode_order(&mode_ids) {
+                report_driver_mode_error(&ui, "runtime.driver_mode_reorder_failed", &error);
+                return;
+            }
+            ui.set_driver_mode_rows(ModelRc::new(VecModel::from(rows)));
         });
     }
     {
@@ -956,46 +968,190 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         ui.on_switch_driver_mode(move |mode_id| {
-            let ui = ui_weak.unwrap();
-            if ui.get_driver_mode_busy() {
+            if let Some(ui) = ui_weak.upgrade() {
+                switch_driver_mode_async(&ui, mode_id.to_string());
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let driver_hotkey_state = driver_hotkey_state.clone();
+        let tray_state = tray_state.clone();
+        ui.on_edit_driver_hotkey(move |mode_id| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let Some(target_label) = driver_mode_row_label(&ui, mode_id.as_str()) else {
+                return;
+            };
+            if let Err(error) =
+                replace_registered_driver_hotkeys(&ui, &driver_hotkey_state, &tray_state, false)
+            {
+                report_driver_mode_error(&ui, "runtime.driver_hotkey_register_failed", &error);
                 return;
             }
-            ui.set_driver_mode_busy(true);
-            let weak = ui.as_weak();
-            std::thread::spawn(move || {
-                let result = (|| -> anyhow::Result<_> {
-                    let actual = manual_display_state::switch_primary_mode(mode_id.as_str())?;
-                    let catalog = driver_modes::enumerate_primary_modes()?;
-                    let original = manual_display_state::load_saved_original()?;
-                    Ok((actual, catalog, original))
-                })();
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_driver_mode_busy(false);
-                    match result {
-                        Ok((actual, catalog, original)) => {
-                            apply_driver_catalog(&ui, &catalog);
-                            apply_saved_original(
-                                &ui,
-                                original,
-                                (catalog.target.current_width, catalog.target.current_height),
-                            );
-                            ui.set_current_res(spaced_res(actual.width, actual.height));
-                            let message = tr(
-                                &ui,
-                                "runtime.driver_mode_switched",
-                                [actual.width.to_string(), actual.height.to_string()],
-                            );
-                            push_log(&ui, &message);
-                            set_status(&ui, &message, ToastKind::Success);
-                        }
-                        Err(error) => report_driver_mode_error(
-                            &ui,
-                            "runtime.driver_mode_switch_failed",
-                            &error,
-                        ),
-                    }
-                });
-            });
+            let existing = driver_hotkey_state
+                .borrow()
+                .store
+                .binding_for(mode_id.as_str())
+                .cloned();
+            driver_hotkey_state.borrow_mut().captured = existing.clone();
+            ui.set_driver_hotkey_mode_id(mode_id);
+            ui.set_driver_hotkey_target_label(target_label.into());
+            ui.set_driver_hotkey_capture_text(
+                existing
+                    .as_ref()
+                    .map(DriverModeHotkeyBinding::label)
+                    .unwrap_or_default()
+                    .into(),
+            );
+            ui.set_driver_hotkey_capture_valid(existing.is_some());
+            ui.set_driver_hotkey_error("".into());
+            ui.set_driver_hotkey_unmodified_warning(
+                existing
+                    .as_ref()
+                    .is_some_and(|binding| binding.modifiers.is_empty()),
+            );
+            ui.set_driver_hotkey_has_binding(existing.is_some());
+            ui.set_driver_hotkey_dialog_visible(true);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let driver_hotkey_state = driver_hotkey_state.clone();
+        let tray_state = tray_state.clone();
+        ui.on_save_driver_hotkey(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let Some(binding) = driver_hotkey_state.borrow().captured.clone() else {
+                return;
+            };
+            let target_label = ui.get_driver_hotkey_target_label().to_string();
+            let hotkey_label = binding.label();
+            let mut candidate = driver_hotkey_state.borrow().store.clone();
+            if let Err(error) = candidate.set_binding(binding) {
+                ui.set_driver_hotkey_error(error.to_string().into());
+                return;
+            }
+            match commit_driver_hotkeys(&ui, &driver_hotkey_state, &tray_state, candidate) {
+                Ok(()) => {
+                    ui.set_driver_hotkey_dialog_visible(false);
+                    let message = tr(
+                        &ui,
+                        "runtime.driver_mode_hotkey_saved",
+                        [target_label, hotkey_label],
+                    );
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(error) => {
+                    let _ = replace_registered_driver_hotkeys(
+                        &ui,
+                        &driver_hotkey_state,
+                        &tray_state,
+                        ui.get_resolution_route() == 1,
+                    );
+                    let message_key = driver_hotkey_commit_error_message_key(&error);
+                    let message_arg = if message_key == "home.hotkey_registration_failed" {
+                        hotkey_label
+                    } else {
+                        format!("{error:#}")
+                    };
+                    let message = tr(&ui, message_key, [message_arg]);
+                    ui.set_driver_hotkey_error(message.into());
+                    push_log(&ui, &format_error_line(&ui, &format!("{error:#}")));
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let driver_hotkey_state = driver_hotkey_state.clone();
+        let tray_state = tray_state.clone();
+        ui.on_clear_driver_hotkey(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let mode_id = ui.get_driver_hotkey_mode_id().to_string();
+            let target_label = ui.get_driver_hotkey_target_label().to_string();
+            let mut candidate = driver_hotkey_state.borrow().store.clone();
+            if candidate.remove_binding(&mode_id).is_none() {
+                cancel_driver_hotkey_edit(&ui, &driver_hotkey_state, &tray_state);
+                return;
+            }
+            match commit_driver_hotkeys(&ui, &driver_hotkey_state, &tray_state, candidate) {
+                Ok(()) => {
+                    ui.set_driver_hotkey_dialog_visible(false);
+                    let message = tr(&ui, "runtime.driver_mode_hotkey_cleared", [target_label]);
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(error) => {
+                    let _ = replace_registered_driver_hotkeys(
+                        &ui,
+                        &driver_hotkey_state,
+                        &tray_state,
+                        ui.get_resolution_route() == 1,
+                    );
+                    ui.set_driver_hotkey_error(error.to_string().into());
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let driver_hotkey_state = driver_hotkey_state.clone();
+        let tray_state = tray_state.clone();
+        ui.on_cancel_driver_hotkey(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                cancel_driver_hotkey_edit(&ui, &driver_hotkey_state, &tray_state);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let driver_hotkey_state = driver_hotkey_state.clone();
+        let tray_state = tray_state.clone();
+        ui.on_sync_driver_hotkeys(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let mode_ids = ui
+                .get_driver_mode_rows()
+                .iter()
+                .map(|row| row.id.to_string())
+                .collect();
+            driver_hotkey_state.borrow_mut().catalog_mode_ids = mode_ids;
+            refresh_driver_hotkey_rows(&ui, &driver_hotkey_state.borrow());
+            let enabled = ui.get_resolution_route() == 1 && !ui.get_driver_hotkey_dialog_visible();
+            if let Err(error) =
+                replace_registered_driver_hotkeys(&ui, &driver_hotkey_state, &tray_state, enabled)
+            {
+                report_driver_mode_error(&ui, "runtime.driver_hotkey_register_failed", &error);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let driver_hotkey_state = driver_hotkey_state.clone();
+        let tray_state = tray_state.clone();
+        ui.on_remove_deleted_driver_hotkey(move |mode_id| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return false;
+            };
+            match remove_driver_mode_hotkey(
+                &ui,
+                mode_id.as_str(),
+                &driver_hotkey_state,
+                &tray_state,
+            ) {
+                Ok(()) => true,
+                Err(error) => {
+                    report_driver_mode_error(&ui, "runtime.driver_hotkey_remove_failed", &error);
+                    false
+                }
+            }
         });
     }
     {
@@ -1014,6 +1170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     match result {
                         Ok(result) => {
                             apply_driver_catalog(&ui, &result.catalog);
+                            let hotkey_cleanup_ok = ui.invoke_remove_deleted_driver_hotkey(mode_id);
                             let message = match result.outcome {
                                 driver_modes::DeleteModeOutcome::DriverCustomModeDeleted => {
                                     t(&ui, "runtime.driver_mode_deleted")
@@ -1023,7 +1180,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             };
                             push_log(&ui, &message);
-                            set_status(&ui, &message, ToastKind::Success);
+                            if hotkey_cleanup_ok {
+                                set_status(&ui, &message, ToastKind::Success);
+                            }
                         }
                         Err(error) => report_driver_mode_error(
                             &ui,
@@ -1081,6 +1240,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
+        let driver_hotkey_state = driver_hotkey_state.clone();
+        let tray_state = tray_state.clone();
         ui.on_resolution_route_changed(move |route| {
             let ui = ui_weak.unwrap();
             if route == 1 {
@@ -1091,6 +1252,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_mode(1);
                 refresh_driver_modes_async(&ui, false);
             } else {
+                if let Err(error) =
+                    replace_registered_driver_hotkeys(&ui, &driver_hotkey_state, &tray_state, false)
+                {
+                    report_driver_mode_error(&ui, "runtime.driver_hotkey_register_failed", &error);
+                }
                 refresh_all_region_config_status(&ui);
             }
             save_settings(&ui);
@@ -1154,7 +1320,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(ui) => ui,
                 None => return,
             };
-            // 主窗口宽度统一为 380px（与 Slint 中 min/max-width 一致）。
+            // 主窗口宽度统一为 400px（与 Slint 中 min/max-width 一致）。
             // 早先误用 350px，会导致点击「设置」/「关于」等任一触发 resize 的按钮时窗口缩窄。
             let target = h.max(120.0);
 
@@ -1164,7 +1330,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             // 差异过小直接设值，避免无意义动画抖动。
             if (target - start).abs() < 0.5 {
-                ui.window().set_size(slint::LogicalSize::new(380.0, target));
+                ui.window()
+                    .set_size(slint::LogicalSize::new(MAIN_WINDOW_WIDTH, target));
                 return;
             }
 
@@ -1185,7 +1352,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return; // 已被更新的 resize 取消
                     }
                     let _ = ui_weak_anim.upgrade_in_event_loop(move |ui| {
-                        ui.window().set_size(slint::LogicalSize::new(380.0, cur_h));
+                        ui.window()
+                            .set_size(slint::LogicalSize::new(MAIN_WINDOW_WIDTH, cur_h));
                     });
                     std::thread::sleep(Duration::from_millis(FRAME_MS));
                 }
@@ -1610,7 +1778,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         392.0
     };
     ui.window()
-        .set_size(slint::LogicalSize::new(380.0, initial_height));
+        .set_size(slint::LogicalSize::new(MAIN_WINDOW_WIDTH, initial_height));
     center_window_on_current_display(ui.window());
 
     #[cfg(windows)]
@@ -1618,7 +1786,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         use i_slint_backend_winit::{EventResult, WinitWindowAccessor};
 
         let ui_weak = ui.as_weak();
+        let driver_hotkey_state = driver_hotkey_state.clone();
+        let tray_state = tray_state.clone();
+        let modifiers = Cell::new(HotkeyModifiers::NONE);
         ui.window().on_winit_window_event(move |_, event| {
+            if let winit::event::WindowEvent::ModifiersChanged(value) = event {
+                modifiers.set(hotkey_modifiers_from_winit(value.state()));
+            }
+            if let winit::event::WindowEvent::KeyboardInput { event, .. } = event {
+                if event.state.is_pressed() && !event.repeat {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        if ui.get_driver_hotkey_dialog_visible() {
+                            if event.physical_key
+                                == winit::keyboard::PhysicalKey::Code(
+                                    winit::keyboard::KeyCode::Escape,
+                                )
+                            {
+                                cancel_driver_hotkey_edit(&ui, &driver_hotkey_state, &tray_state);
+                            } else if let Some(key) = hotkey_key_from_winit(event) {
+                                capture_driver_hotkey(
+                                    &ui,
+                                    &driver_hotkey_state,
+                                    modifiers.get(),
+                                    key,
+                                );
+                            }
+                            return EventResult::PreventDefault;
+                        }
+                    }
+                }
+            }
             if matches!(event, winit::event::WindowEvent::Focused(true)) {
                 if let Some(ui) = ui_weak.upgrade() {
                     refresh_driver_modes_async(&ui, false);
@@ -1707,6 +1904,119 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn hotkey_modifiers_from_winit(state: winit::keyboard::ModifiersState) -> HotkeyModifiers {
+    let mut modifiers = HotkeyModifiers::NONE;
+    if state.control_key() {
+        modifiers |= HotkeyModifiers::CTRL;
+    }
+    if state.alt_key() {
+        modifiers |= HotkeyModifiers::ALT;
+    }
+    if state.shift_key() {
+        modifiers |= HotkeyModifiers::SHIFT;
+    }
+    if state.super_key() {
+        modifiers |= HotkeyModifiers::WIN;
+    }
+    modifiers
+}
+
+#[cfg(windows)]
+fn hotkey_key_from_winit(event: &winit::event::KeyEvent) -> Option<HotkeyKey> {
+    use winit::keyboard::{Key, PhysicalKey};
+    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+
+    let logical_key = event.key_without_modifiers();
+    let logical_character = match &logical_key {
+        Key::Character(value) => Some(value.as_ref()),
+        _ => None,
+    };
+    let physical_code = match event.physical_key {
+        PhysicalKey::Code(code) => Some(code),
+        PhysicalKey::Unidentified(_) => None,
+    };
+    hotkey_key_from_parts(logical_character, physical_code)
+}
+
+#[cfg(windows)]
+fn hotkey_key_from_parts(
+    logical_character: Option<&str>,
+    physical_code: Option<winit::keyboard::KeyCode>,
+) -> Option<HotkeyKey> {
+    use winit::keyboard::KeyCode;
+
+    if let Some(value) = logical_character {
+        let normalized = value.to_ascii_uppercase();
+        if normalized.len() == 1 && normalized.as_bytes()[0].is_ascii_uppercase() {
+            if let Ok(key) = normalized.parse() {
+                return Some(key);
+            }
+        }
+    }
+
+    Some(match physical_code? {
+        KeyCode::Digit0 => HotkeyKey::Digit0,
+        KeyCode::Digit1 => HotkeyKey::Digit1,
+        KeyCode::Digit2 => HotkeyKey::Digit2,
+        KeyCode::Digit3 => HotkeyKey::Digit3,
+        KeyCode::Digit4 => HotkeyKey::Digit4,
+        KeyCode::Digit5 => HotkeyKey::Digit5,
+        KeyCode::Digit6 => HotkeyKey::Digit6,
+        KeyCode::Digit7 => HotkeyKey::Digit7,
+        KeyCode::Digit8 => HotkeyKey::Digit8,
+        KeyCode::Digit9 => HotkeyKey::Digit9,
+        KeyCode::F1 => HotkeyKey::F1,
+        KeyCode::F2 => HotkeyKey::F2,
+        KeyCode::F3 => HotkeyKey::F3,
+        KeyCode::F4 => HotkeyKey::F4,
+        KeyCode::F5 => HotkeyKey::F5,
+        KeyCode::F6 => HotkeyKey::F6,
+        KeyCode::F7 => HotkeyKey::F7,
+        KeyCode::F8 => HotkeyKey::F8,
+        KeyCode::F9 => HotkeyKey::F9,
+        KeyCode::F10 => HotkeyKey::F10,
+        KeyCode::F11 => HotkeyKey::F11,
+        KeyCode::F12 => HotkeyKey::F12,
+        KeyCode::F13 => HotkeyKey::F13,
+        KeyCode::F14 => HotkeyKey::F14,
+        KeyCode::F15 => HotkeyKey::F15,
+        KeyCode::F16 => HotkeyKey::F16,
+        KeyCode::F17 => HotkeyKey::F17,
+        KeyCode::F18 => HotkeyKey::F18,
+        KeyCode::F19 => HotkeyKey::F19,
+        KeyCode::F20 => HotkeyKey::F20,
+        KeyCode::F21 => HotkeyKey::F21,
+        KeyCode::F22 => HotkeyKey::F22,
+        KeyCode::F23 => HotkeyKey::F23,
+        KeyCode::F24 => HotkeyKey::F24,
+        KeyCode::Semicolon => HotkeyKey::Semicolon,
+        KeyCode::Equal => HotkeyKey::Equal,
+        KeyCode::Comma => HotkeyKey::Comma,
+        KeyCode::Minus => HotkeyKey::Minus,
+        KeyCode::Period => HotkeyKey::Period,
+        KeyCode::Slash => HotkeyKey::Slash,
+        KeyCode::Backquote => HotkeyKey::Backquote,
+        KeyCode::BracketLeft => HotkeyKey::BracketLeft,
+        KeyCode::Backslash => HotkeyKey::Backslash,
+        KeyCode::BracketRight => HotkeyKey::BracketRight,
+        KeyCode::Quote => HotkeyKey::Quote,
+        _ => return None,
+    })
+}
+
+#[cfg(windows)]
+fn driver_hotkey_commit_error_message_key(error: &anyhow::Error) -> &'static str {
+    if error
+        .downcast_ref::<tray_win::HotkeyUpdateError>()
+        .is_some()
+    {
+        "home.hotkey_registration_failed"
+    } else {
+        "home.hotkey_persistence_failed"
+    }
+}
+
 fn sanitize_sensitivity_input(text: &str) -> String {
     let mut sanitized = String::with_capacity(text.len());
     let mut has_decimal = false;
@@ -1726,6 +2036,49 @@ fn sanitize_sensitivity_input(text: &str) -> String {
 /// UI 上「宽 x 高」形式的分辨率文本（带空格，用于分辨率展示）。
 fn spaced_res(w: u32, h: u32) -> SharedString {
     format!("{w} x {h}").into()
+}
+
+fn switch_driver_mode_async(ui: &AppWindow, mode_id: String) {
+    if ui.get_resolution_route() != 1
+        || ui.get_driver_mode_busy()
+        || ui.get_driver_hotkey_dialog_visible()
+    {
+        return;
+    }
+    ui.set_driver_mode_busy(true);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let result = (|| -> anyhow::Result<_> {
+            let actual = manual_display_state::switch_primary_mode(&mode_id)?;
+            let catalog = driver_modes::enumerate_primary_modes()?;
+            let original = manual_display_state::load_saved_original()?;
+            Ok((actual, catalog, original))
+        })();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_driver_mode_busy(false);
+            match result {
+                Ok((actual, catalog, original)) => {
+                    apply_driver_catalog(&ui, &catalog);
+                    apply_saved_original(
+                        &ui,
+                        original,
+                        (catalog.target.current_width, catalog.target.current_height),
+                    );
+                    ui.set_current_res(spaced_res(actual.width, actual.height));
+                    let message = tr(
+                        &ui,
+                        "runtime.driver_mode_switched",
+                        [actual.width.to_string(), actual.height.to_string()],
+                    );
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(error) => {
+                    report_driver_mode_error(&ui, "runtime.driver_mode_switch_failed", &error)
+                }
+            }
+        });
+    });
 }
 
 fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
@@ -1755,13 +2108,19 @@ fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
         .modes
         .iter()
         .enumerate()
-        .map(|(index, mode)| DriverModeRow {
-            id: mode.id.clone().into(),
-            label: format!("{}x{} · {}", mode.width, mode.height, mode.refresh_label).into(),
-            order_index: index as i32,
-            owned: mode.owned_by_valstretch,
-            registered_existing: mode.registered_existing,
-            active: mode.is_active_on(&catalog.target),
+        .map(|(index, mode)| {
+            let refresh_hz =
+                f64::from(mode.refresh_numerator) / f64::from(mode.refresh_denominator);
+            DriverModeRow {
+                id: mode.id.clone().into(),
+                label: format!("{}×{} · {:.0}Hz", mode.width, mode.height, refresh_hz).into(),
+                hotkey_label: "".into(),
+                hotkey_bound: false,
+                order_index: index as i32,
+                owned: mode.owned_by_valstretch,
+                registered_existing: mode.registered_existing,
+                active: mode.is_active_on(&catalog.target),
+            }
         })
         .collect::<Vec<_>>();
     log::debug!(
@@ -1777,6 +2136,190 @@ fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
         "driver mode UI model row_count={}",
         ui.get_driver_mode_rows().row_count()
     );
+    ui.invoke_sync_driver_hotkeys();
+}
+
+fn refresh_driver_hotkey_rows(ui: &AppWindow, driver_hotkey_state: &DriverHotkeyRuntime) {
+    let mut rows = ui.get_driver_mode_rows().iter().collect::<Vec<_>>();
+    for row in &mut rows {
+        let hotkey = driver_hotkey_state.store.binding_for(row.id.as_str());
+        row.hotkey_label = hotkey
+            .map(|binding| binding.label())
+            .unwrap_or_default()
+            .into();
+        row.hotkey_bound = hotkey.is_some();
+    }
+    ui.set_driver_mode_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+fn replace_registered_driver_hotkeys(
+    ui: &AppWindow,
+    driver_hotkey_state: &Rc<RefCell<DriverHotkeyRuntime>>,
+    tray_state: &Rc<RefCell<Option<TrayState>>>,
+    enabled: bool,
+) -> anyhow::Result<()> {
+    let state = driver_hotkey_state.borrow();
+    replace_registered_driver_hotkeys_for_store(
+        ui,
+        &state.store,
+        &state.catalog_mode_ids,
+        tray_state,
+        enabled,
+    )
+}
+
+fn replace_registered_driver_hotkeys_for_store(
+    _ui: &AppWindow,
+    store: &DriverModeHotkeys,
+    catalog_mode_ids: &[String],
+    tray_state: &Rc<RefCell<Option<TrayState>>>,
+    enabled: bool,
+) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        use tray_win::TrayHotkeyBinding;
+
+        let bindings = if enabled {
+            store.bindings_for_catalog(catalog_mode_ids)
+        } else {
+            Vec::new()
+        };
+        let registrations = bindings
+            .into_iter()
+            .map(|binding| {
+                let modifiers = binding.win32_modifiers();
+                let virtual_key = binding.win32_vk();
+                TrayHotkeyBinding {
+                    mode_id: binding.mode_id,
+                    modifiers,
+                    virtual_key,
+                }
+            })
+            .collect::<Vec<_>>();
+        if let Some(state) = tray_state.borrow().as_ref() {
+            if registrations.is_empty() {
+                state.tray.clear_hotkeys()?;
+            } else {
+                state.tray.replace_hotkeys(&registrations)?;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (store, catalog_mode_ids, tray_state, enabled);
+    }
+    Ok(())
+}
+
+fn commit_driver_hotkeys(
+    ui: &AppWindow,
+    driver_hotkey_state: &Rc<RefCell<DriverHotkeyRuntime>>,
+    tray_state: &Rc<RefCell<Option<TrayState>>>,
+    candidate: DriverModeHotkeys,
+) -> anyhow::Result<()> {
+    candidate.validate()?;
+    let (previous, catalog_mode_ids) = {
+        let state = driver_hotkey_state.borrow();
+        (state.store.clone(), state.catalog_mode_ids.clone())
+    };
+    let enabled = ui.get_resolution_route() == 1;
+    replace_registered_driver_hotkeys_for_store(
+        ui,
+        &candidate,
+        &catalog_mode_ids,
+        tray_state,
+        enabled,
+    )?;
+    if let Err(error) = candidate.save() {
+        let rollback = replace_registered_driver_hotkeys_for_store(
+            ui,
+            &previous,
+            &catalog_mode_ids,
+            tray_state,
+            enabled,
+        );
+        if let Err(rollback_error) = rollback {
+            return Err(error.context(format!(
+                "保存快捷键失败，恢复旧全局快捷键集合也失败: {rollback_error:#}"
+            )));
+        }
+        return Err(error);
+    }
+    let mut state = driver_hotkey_state.borrow_mut();
+    state.store = candidate;
+    state.captured = None;
+    refresh_driver_hotkey_rows(ui, &state);
+    Ok(())
+}
+
+fn remove_driver_mode_hotkey(
+    ui: &AppWindow,
+    mode_id: &str,
+    driver_hotkey_state: &Rc<RefCell<DriverHotkeyRuntime>>,
+    tray_state: &Rc<RefCell<Option<TrayState>>>,
+) -> anyhow::Result<()> {
+    let mut candidate = driver_hotkey_state.borrow().store.clone();
+    if candidate.remove_binding(mode_id).is_none() {
+        return Ok(());
+    }
+    commit_driver_hotkeys(ui, driver_hotkey_state, tray_state, candidate)
+}
+
+fn driver_mode_row_label(ui: &AppWindow, mode_id: &str) -> Option<String> {
+    ui.get_driver_mode_rows()
+        .iter()
+        .find(|row| row.id.as_str() == mode_id)
+        .map(|row| row.label.to_string())
+}
+
+fn capture_driver_hotkey(
+    ui: &AppWindow,
+    driver_hotkey_state: &Rc<RefCell<DriverHotkeyRuntime>>,
+    modifiers: HotkeyModifiers,
+    key: HotkeyKey,
+) {
+    let mode_id = ui.get_driver_hotkey_mode_id().to_string();
+    let binding = DriverModeHotkeyBinding {
+        mode_id: mode_id.clone(),
+        modifiers,
+        key,
+    };
+    let label = binding.label();
+    let conflict = driver_hotkey_state
+        .borrow()
+        .store
+        .binding_for_hotkey(modifiers, key)
+        .filter(|existing| existing.mode_id != mode_id)
+        .cloned();
+    ui.set_driver_hotkey_capture_text(label.clone().into());
+    ui.set_driver_hotkey_unmodified_warning(modifiers.is_empty());
+    if let Some(conflict) = conflict {
+        let target = driver_mode_row_label(ui, &conflict.mode_id).unwrap_or(conflict.mode_id);
+        ui.set_driver_hotkey_error(tr(ui, "home.hotkey_conflict", [label, target]).into());
+        ui.set_driver_hotkey_capture_valid(false);
+        driver_hotkey_state.borrow_mut().captured = None;
+    } else {
+        ui.set_driver_hotkey_error("".into());
+        ui.set_driver_hotkey_capture_valid(true);
+        driver_hotkey_state.borrow_mut().captured = Some(binding);
+    }
+}
+
+fn cancel_driver_hotkey_edit(
+    ui: &AppWindow,
+    driver_hotkey_state: &Rc<RefCell<DriverHotkeyRuntime>>,
+    tray_state: &Rc<RefCell<Option<TrayState>>>,
+) {
+    ui.set_driver_hotkey_dialog_visible(false);
+    driver_hotkey_state.borrow_mut().captured = None;
+    if let Err(error) = replace_registered_driver_hotkeys(
+        ui,
+        driver_hotkey_state,
+        tray_state,
+        ui.get_resolution_route() == 1,
+    ) {
+        report_driver_mode_error(ui, "runtime.driver_hotkey_register_failed", &error);
+    }
 }
 
 fn apply_saved_original(
@@ -2334,6 +2877,11 @@ fn initialize_tray(
                             quit_application(&monitor_slot, &monitor_disable_slot, &tray_state);
                         });
                     }
+                    TrayEvent::Hotkey(mode_id) => {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            switch_driver_mode_async(&ui, mode_id);
+                        }
+                    }
                 }
             }
         },
@@ -2507,6 +3055,76 @@ mod scaling_override_tests {
 
         assert!(!pending.consume(true));
         assert!(pending.consume(false));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod driver_hotkey_input_tests {
+    use super::{
+        driver_hotkey_commit_error_message_key, hotkey_key_from_parts, tray_win, HotkeyKey,
+    };
+    use winit::keyboard::KeyCode;
+
+    #[test]
+    fn logical_letter_uses_the_layout_resolved_character() {
+        assert_eq!(
+            hotkey_key_from_parts(Some("Z"), Some(KeyCode::KeyW)),
+            Some(HotkeyKey::Z)
+        );
+    }
+
+    #[test]
+    fn main_row_digit_is_accepted_from_its_physical_code() {
+        assert_eq!(
+            hotkey_key_from_parts(Some("1"), Some(KeyCode::Digit1)),
+            Some(HotkeyKey::Digit1)
+        );
+    }
+
+    #[test]
+    fn numpad_digit_is_not_reinterpreted_as_a_main_row_digit() {
+        assert_eq!(
+            hotkey_key_from_parts(Some("1"), Some(KeyCode::Numpad1)),
+            None
+        );
+    }
+
+    #[test]
+    fn f24_is_accepted_from_its_physical_code() {
+        assert_eq!(
+            hotkey_key_from_parts(None, Some(KeyCode::F24)),
+            Some(HotkeyKey::F24)
+        );
+    }
+
+    #[test]
+    fn punctuation_is_accepted_from_its_physical_oem_code() {
+        for (code, expected) in [
+            (KeyCode::BracketLeft, HotkeyKey::BracketLeft),
+            (KeyCode::Backslash, HotkeyKey::Backslash),
+            (KeyCode::Comma, HotkeyKey::Comma),
+            (KeyCode::Period, HotkeyKey::Period),
+            (KeyCode::Slash, HotkeyKey::Slash),
+        ] {
+            assert_eq!(hotkey_key_from_parts(None, Some(code)), Some(expected));
+        }
+    }
+
+    #[test]
+    fn contextual_commit_errors_select_the_accurate_message_key() {
+        let registration_error = anyhow::Error::new(tray_win::HotkeyUpdateError::TrayUnavailable)
+            .context("update registrations");
+        let persistence_error =
+            anyhow::anyhow!("disk full").context("save failed; registration rollback also failed");
+
+        assert_eq!(
+            driver_hotkey_commit_error_message_key(&registration_error),
+            "home.hotkey_registration_failed"
+        );
+        assert_eq!(
+            driver_hotkey_commit_error_message_key(&persistence_error),
+            "home.hotkey_persistence_failed"
+        );
     }
 }
 
