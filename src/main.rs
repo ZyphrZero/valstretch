@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use slint::{
@@ -25,16 +25,17 @@ use vs::manual_display_state;
 use vs::monitor::{Monitor, MonitorConfig, MonitorEvent};
 use vs::monitor_disable_route::{self, ActiveMonitorDisableRoute};
 use vs::runtime_log::{self, RuntimeLogBuffer, RuntimeLogEntry, UI_MIRROR_TARGET};
-use vs::scaling::{self, ScalingReport};
+use vs::scaling::{self, NvidiaScalingSettings, ScalingDevice, ScalingMethod, ScalingReport};
 use vs::settings::{Settings, SettingsValidationError};
 
 slint::include_modules!();
 
 const MAX_LOG_CHARS: usize = 8 * 1024;
 const AUTOSTART_VALUE_NAME: &str = "ValStretch";
-const TOAST_WIDTH: f32 = 380.0;
-const TOAST_HEIGHT: f32 = 64.0;
+const TOAST_WIDTH: f32 = 420.0;
+const TOAST_HEIGHT: f32 = 76.0;
 const TOAST_MARGIN: f32 = 24.0;
+const TOAST_TIMEOUT_TICK: Duration = Duration::from_millis(50);
 const THEME_RIPPLE_DURATION: Duration = Duration::from_millis(420);
 const THEME_RIPPLE_FRAME: Duration = Duration::from_millis(33);
 const THEME_RIPPLE_INITIAL_RADIUS: f32 = 24.0;
@@ -47,15 +48,20 @@ const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ValStretch.SingleInstance.Mutex
 const SINGLE_INSTANCE_SHOW_EVENT_NAME: &str = "Local\\ValStretch.ShowMainWindow.Event";
 
 /// Slint 的 `changed` 会延后触发；记录程序化写入值，直到对应回调真正到达。
-#[derive(Default)]
-struct PendingBoolUpdate(Cell<Option<bool>>);
+struct PendingValueUpdate<T: Copy>(Cell<Option<T>>);
 
-impl PendingBoolUpdate {
-    fn mark(&self, value: bool) {
+impl<T: Copy> Default for PendingValueUpdate<T> {
+    fn default() -> Self {
+        Self(Cell::new(None))
+    }
+}
+
+impl<T: Copy + PartialEq> PendingValueUpdate<T> {
+    fn mark(&self, value: T) {
         self.0.set(Some(value));
     }
 
-    fn consume(&self, value: bool) -> bool {
+    fn consume(&self, value: T) -> bool {
         if self.0.get() != Some(value) {
             return false;
         }
@@ -63,6 +69,9 @@ impl PendingBoolUpdate {
         true
     }
 }
+
+type PendingBoolUpdate = PendingValueUpdate<bool>;
+type PendingIntUpdate = PendingValueUpdate<i32>;
 
 fn ui_language(ui: &AppWindow) -> Language {
     Language::from_index(ui.get_language())
@@ -357,13 +366,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_notify_position(saved.notify_position);
     ui.set_notify_duration_secs(saved.notify_duration_secs as i32);
     ui.set_poll_interval_ms(saved.poll_interval_ms as i32);
+    let mut nvidia_settings_changed = false;
+    let nvidia_scaling_settings = match scaling::get_primary_scaling_settings() {
+        Ok(settings) => {
+            let method = settings.method.ui_index();
+            let device = settings.device.ui_index();
+            if saved.scaling_method != method || saved.scaling_device != device {
+                saved.scaling_method = method;
+                saved.scaling_device = device;
+                nvidia_settings_changed = true;
+            }
+            settings
+        }
+        Err(e) => {
+            log::warn!("读取 NVIDIA 缩放模式和设备失败: {e:#}");
+            NvidiaScalingSettings {
+                method: ScalingMethod::from_ui_index(saved.scaling_method)
+                    .expect("Settings::load 已校验 scaling_method"),
+                device: ScalingDevice::from_ui_index(saved.scaling_device)
+                    .expect("Settings::load 已校验 scaling_device"),
+            }
+        }
+    };
+    ui.set_scaling_method(nvidia_scaling_settings.method.ui_index());
+    ui.set_scaling_device(nvidia_scaling_settings.device.ui_index());
     let scaling_override = match scaling::get_primary_scaling_override() {
         Ok(enabled) => {
             if saved.scaling_override != enabled {
                 saved.scaling_override = enabled;
-                if let Err(e) = saved.save() {
-                    log::warn!("保存 NVIDIA 缩放模式覆盖状态失败: {e:#}");
-                }
+                nvidia_settings_changed = true;
             }
             enabled
         }
@@ -373,6 +404,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     ui.set_scaling_override(scaling_override);
+    if nvidia_settings_changed {
+        if let Err(e) = saved.save() {
+            log::warn!("保存 NVIDIA 缩放设置状态失败: {e:#}");
+        }
+    }
     ui.set_donation_url(
         option_env!("VALSTRETCH_DONATION_URL")
             .unwrap_or("https://ko-fi.com/zyphrzero")
@@ -412,7 +448,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 禁用 Monitor + custom display 路线的手动会话；与原有 cfg/ini 路线完全独立。
     let monitor_disable_slot: Rc<RefCell<Option<ActiveMonitorDisableRoute>>> =
         Rc::new(RefCell::new(None));
-    let pending_driver_modes: Arc<Mutex<Vec<CustomModeRequest>>> = Arc::new(Mutex::new(Vec::new()));
     ui.set_monitor_route_active(false);
 
     // 手动模式下，记录“应用前”的桌面分辨率，供「恢复原始配置」切回。
@@ -766,50 +801,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ---- NVIDIA / AMD custom mode 管理 ----
-    sync_pending_driver_modes(&ui, &pending_driver_modes);
-    {
-        let ui_weak = ui.as_weak();
-        let pending = pending_driver_modes.clone();
-        ui.on_queue_custom_mode(move |width, height| {
-            let ui = ui_weak.unwrap();
-            let request = CustomModeRequest::new(width as u32, height as u32);
-            let mut modes = pending.lock().expect("pending driver mode mutex poisoned");
-            if modes.contains(&request) {
-                let message = tr(
-                    &ui,
-                    "runtime.pending_mode_duplicate",
-                    [width.to_string(), height.to_string()],
-                );
-                push_log(&ui, &message);
-                set_status(&ui, &message, ToastKind::Warning);
-                return;
-            }
-            modes.push(request);
-            drop(modes);
-            sync_pending_driver_modes(&ui, &pending);
-            let message = tr(
-                &ui,
-                "runtime.pending_mode_added",
-                [width.to_string(), height.to_string()],
-            );
-            push_log(&ui, &message);
-        });
-    }
-    {
-        let ui_weak = ui.as_weak();
-        let pending = pending_driver_modes.clone();
-        ui.on_remove_pending_mode(move |index| {
-            let ui = ui_weak.unwrap();
-            let mut modes = pending.lock().expect("pending driver mode mutex poisoned");
-            if index < 0 || index as usize >= modes.len() {
-                log::error!("待创建模式索引越界: {index}");
-                return;
-            }
-            modes.remove(index as usize);
-            drop(modes);
-            sync_pending_driver_modes(&ui, &pending);
-        });
-    }
     {
         let ui_weak = ui.as_weak();
         ui.on_refresh_driver_modes(move || {
@@ -820,63 +811,147 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let ui_weak = ui.as_weak();
-        let pending = pending_driver_modes.clone();
-        ui.on_create_driver_modes(move |preset_1440, preset_1280_960, preset_1280_1024| {
-            let ui = ui_weak.unwrap();
-            if ui.get_driver_mode_busy() {
+        ui.on_reorder_driver_mode(move |from, to| {
+            if from < 0 || to < 0 || from == to {
                 return;
             }
-            let mut requests = pending
-                .lock()
-                .expect("pending driver mode mutex poisoned")
-                .clone();
-            if preset_1440 {
-                requests.push(CustomModeRequest::new(1440, 1080));
-            }
-            if preset_1280_960 {
-                requests.push(CustomModeRequest::new(1280, 960));
-            }
-            if preset_1280_1024 {
-                requests.push(CustomModeRequest::new(1280, 1024));
-            }
-            let created_count = requests.len();
-            ui.set_driver_mode_busy(true);
-            let weak = ui.as_weak();
-            let pending_thread = pending.clone();
-            std::thread::spawn(move || {
-                let result = driver_modes::create_primary_modes(&requests);
-                if result.is_ok() {
-                    pending_thread
-                        .lock()
-                        .expect("pending driver mode mutex poisoned")
-                        .clear();
+            let ui_weak = ui_weak.clone();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                let Some(ui) = ui_weak.upgrade() else {
+                    return;
+                };
+                if ui.get_driver_mode_busy() {
+                    return;
                 }
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_driver_mode_busy(false);
-                    match result {
-                        Ok(catalog) => {
-                            ui.set_preset_1440_selected(false);
-                            ui.set_preset_1280_960_selected(false);
-                            ui.set_preset_1280_1024_selected(false);
-                            sync_pending_driver_modes(&ui, &pending_thread);
-                            apply_driver_catalog(&ui, &catalog);
-                            let message = tr(
-                                &ui,
-                                "runtime.driver_modes_created",
-                                [created_count.to_string()],
-                            );
-                            push_log(&ui, &message);
-                            set_status(&ui, &message, ToastKind::Success);
-                        }
-                        Err(error) => report_driver_mode_error(
-                            &ui,
-                            "runtime.driver_modes_create_failed",
-                            &error,
-                        ),
-                    }
-                });
+                let mut rows = ui.get_driver_mode_rows().iter().collect::<Vec<_>>();
+                let from = from as usize;
+                let to = to as usize;
+                if from >= rows.len() || to >= rows.len() {
+                    return;
+                }
+                let row = rows.remove(from);
+                rows.insert(to, row);
+                for (index, row) in rows.iter_mut().enumerate() {
+                    row.order_index = index as i32;
+                }
+                let mode_ids = rows
+                    .iter()
+                    .map(|row| row.id.to_string())
+                    .collect::<Vec<_>>();
+                if let Err(error) = driver_modes::save_primary_mode_order(&mode_ids) {
+                    report_driver_mode_error(&ui, "runtime.driver_mode_reorder_failed", &error);
+                    return;
+                }
+                ui.set_driver_mode_rows(ModelRc::new(VecModel::from(rows)));
             });
         });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_create_driver_modes(
+            move |preset_1440,
+                  preset_1280_960,
+                  preset_1280_1024,
+                  custom_selected,
+                  custom_width,
+                  custom_height,
+                  custom_refresh| {
+                let ui = ui_weak.unwrap();
+                if ui.get_driver_mode_busy() {
+                    return;
+                }
+                let mut requests = Vec::with_capacity(4);
+                if preset_1440 {
+                    requests.push(CustomModeRequest::new(1440, 1080));
+                }
+                if preset_1280_960 {
+                    requests.push(CustomModeRequest::new(1280, 960));
+                }
+                if preset_1280_1024 {
+                    requests.push(CustomModeRequest::new(1280, 1024));
+                }
+                if custom_selected {
+                    requests.push(CustomModeRequest::with_refresh_rate(
+                        custom_width as u32,
+                        custom_height as u32,
+                        custom_refresh as u32,
+                    ));
+                }
+                ui.set_driver_mode_busy(true);
+                let weak = ui.as_weak();
+                std::thread::spawn(move || {
+                    let result = driver_modes::create_primary_modes(&requests);
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        ui.set_driver_mode_busy(false);
+                        match result {
+                            Ok(result) => {
+                                ui.set_preset_1440_selected(false);
+                                ui.set_preset_1280_960_selected(false);
+                                ui.set_preset_1280_1024_selected(false);
+                                ui.set_custom_mode_selected(false);
+                                apply_driver_catalog(&ui, &result.catalog);
+                                let (message, toast_kind) = if result.created_count == 0
+                                    && result.reused_count == 0
+                                    && result.already_added_count > 0
+                                {
+                                    (
+                                        t(&ui, "runtime.driver_modes_already_added"),
+                                        ToastKind::Info,
+                                    )
+                                } else if result.already_added_count > 0 {
+                                    (
+                                        tr(
+                                            &ui,
+                                            "runtime.driver_modes_processed_with_duplicates",
+                                            [
+                                                (result.created_count
+                                                    + result.reused_count
+                                                    + result.already_added_count)
+                                                    .to_string(),
+                                                result.created_count.to_string(),
+                                                result.reused_count.to_string(),
+                                                result.already_added_count.to_string(),
+                                            ],
+                                        ),
+                                        ToastKind::Success,
+                                    )
+                                } else if result.reused_count == 0 {
+                                    (
+                                        tr(
+                                            &ui,
+                                            "runtime.driver_modes_created",
+                                            [result.created_count.to_string()],
+                                        ),
+                                        ToastKind::Success,
+                                    )
+                                } else {
+                                    (
+                                        tr(
+                                            &ui,
+                                            "runtime.driver_modes_processed",
+                                            [
+                                                (result.created_count + result.reused_count)
+                                                    .to_string(),
+                                                result.created_count.to_string(),
+                                                result.reused_count.to_string(),
+                                            ],
+                                        ),
+                                        ToastKind::Success,
+                                    )
+                                };
+                                push_log(&ui, &message);
+                                set_status(&ui, &message, toast_kind);
+                            }
+                            Err(error) => report_driver_mode_error(
+                                &ui,
+                                "runtime.driver_modes_create_failed",
+                                &error,
+                            ),
+                        }
+                    });
+                });
+            },
+        );
     }
     {
         let ui_weak = ui.as_weak();
@@ -937,15 +1012,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_driver_mode_busy(false);
                     match result {
-                        Ok(catalog) => {
-                            apply_driver_catalog(&ui, &catalog);
-                            let message = t(&ui, "runtime.driver_mode_deleted");
+                        Ok(result) => {
+                            apply_driver_catalog(&ui, &result.catalog);
+                            let message = match result.outcome {
+                                driver_modes::DeleteModeOutcome::DriverCustomModeDeleted => {
+                                    t(&ui, "runtime.driver_mode_deleted")
+                                }
+                                driver_modes::DeleteModeOutcome::ExistingModeUnregistered => {
+                                    t(&ui, "runtime.driver_existing_mode_unregistered")
+                                }
+                            };
                             push_log(&ui, &message);
                             set_status(&ui, &message, ToastKind::Success);
                         }
                         Err(error) => report_driver_mode_error(
                             &ui,
-                            "runtime.driver_mode_delete_failed",
+                            "runtime.driver_mode_remove_failed",
                             &error,
                         ),
                     }
@@ -1114,10 +1196,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ---- 屏幕通知（独立窗口，显示在主屏右下角，不压在面板上、不抢游戏焦点）----
     // 自动隐藏用线程 + 代次防抖驱动（不依赖 Slint 定时器，跨平台可靠）。
     let toast_gen = Arc::new(AtomicU64::new(0));
+    let toast_hovered = Arc::new(AtomicBool::new(false));
+    {
+        let hovered = toast_hovered.clone();
+        toast.on_hover_state_changed(move |value| {
+            hovered.store(value, Ordering::Relaxed);
+        });
+    }
     {
         let toast_weak = toast.as_weak();
         let ui_weak = ui.as_weak();
         let gen = toast_gen.clone();
+        let hovered = toast_hovered.clone();
         ui.on_show_toast(move |msg, kind| {
             let toast = match toast_weak.upgrade() {
                 Some(t) => t,
@@ -1138,12 +1228,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let pos = settings.notify_position;
             let dur_secs = settings.notify_duration_secs as u64;
             let myg = gen.fetch_add(1, Ordering::SeqCst) + 1;
+            hovered.store(false, Ordering::Relaxed);
             toast.set_text(msg);
             toast.set_kind(kind);
             toast.set_shown(false);
+            let toast_height = toast.get_required_height().max(TOAST_HEIGHT);
             toast
                 .window()
-                .set_size(slint::LogicalSize::new(TOAST_WIDTH, TOAST_HEIGHT));
+                .set_size(slint::LogicalSize::new(TOAST_WIDTH, toast_height));
             let Ok((screen_w, screen_h)) = display::get_current_resolution() else {
                 return;
             };
@@ -1156,13 +1248,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // 再回到 UI 线程显示内容。首次 HWND 未就绪时绝不揭示内容，避免默认位置窗口闪现。
             let toast_weak = toast.as_weak();
             let gen_reveal = gen.clone();
+            let hovered_reveal = hovered.clone();
             std::thread::spawn(move || {
                 let mut ready = false;
                 for _ in 0..400 {
                     if gen_reveal.load(Ordering::SeqCst) != myg {
                         return;
                     }
-                    if show_toast_win(pos, screen_w as i32, screen_h as i32) {
+                    if show_toast_win(pos, screen_w as i32, screen_h as i32, toast_height) {
                         ready = true;
                         break;
                     }
@@ -1176,21 +1269,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if gen_reveal.load(Ordering::SeqCst) != myg {
                     return;
                 }
+                let toast_weak_show = toast_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(t) = toast_weak.upgrade() {
+                    if let Some(t) = toast_weak_show.upgrade() {
                         t.set_shown(true);
                     }
                 });
-            });
 
-            // 停留 dur_secs 秒后隐藏；若期间有更新的通知（代次变化）则跳过本次隐藏。
-            let toast_weak2 = toast.as_weak();
-            let gen2 = gen.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(dur_secs.saturating_mul(1000)));
-                if gen2.load(Ordering::SeqCst) == myg {
+                // 原生窗口真正可见后才开始计时；悬停期间不消耗剩余停留时长。
+                let duration = Duration::from_millis(dur_secs.saturating_mul(1000));
+                if wait_for_toast_timeout(&gen_reveal, myg, &hovered_reveal, duration) {
                     hide_toast_win();
-                    let _ = toast_weak2.upgrade_in_event_loop(|t| t.set_shown(false));
+                    let _ = toast_weak.upgrade_in_event_loop(|t| t.set_shown(false));
                 }
             });
         });
@@ -1203,6 +1293,122 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hide_toast_win();
             if let Some(t) = toast_weak.upgrade() {
                 t.set_shown(false);
+            }
+        });
+    }
+
+    // ---- NVIDIA 缩放模式 / 设备：高级设置直接读写 NVIDIA App ----
+    let current_nvidia_scaling_settings = Rc::new(Cell::new(nvidia_scaling_settings));
+    let pending_scaling_method = Rc::new(PendingIntUpdate::default());
+    let pending_scaling_device = Rc::new(PendingIntUpdate::default());
+    {
+        let ui_weak = ui.as_weak();
+        let current = current_nvidia_scaling_settings.clone();
+        let pending = pending_scaling_method.clone();
+        ui.on_scaling_method_changed(move |index| {
+            if pending.consume(index) {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let Some(method) = ScalingMethod::from_ui_index(index) else {
+                log::error!("UI 返回无效 NVIDIA 缩放模式序号: {index}");
+                return;
+            };
+
+            let previous = current.get();
+            let next = NvidiaScalingSettings {
+                method,
+                device: previous.device,
+            };
+            match scaling::set_primary_scaling_settings(next) {
+                Ok(()) => {
+                    current.set(next);
+                    let message = format_nvidia_scaling_updated(&ui, next);
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(e) => {
+                    pending.mark(previous.method.ui_index());
+                    ui.set_scaling_method(previous.method.ui_index());
+                    let message = tr(
+                        &ui,
+                        "monitor.scaling_settings_update_failed",
+                        [e.to_string()],
+                    );
+                    push_log(&ui, &format_error_line(&ui, &message));
+                    set_status(&ui, &message, ToastKind::Error);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let current = current_nvidia_scaling_settings.clone();
+        let pending = pending_scaling_device.clone();
+        ui.on_scaling_device_changed(move |index| {
+            if pending.consume(index) {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let Some(device) = ScalingDevice::from_ui_index(index) else {
+                log::error!("UI 返回无效 NVIDIA 缩放设备序号: {index}");
+                return;
+            };
+
+            let previous = current.get();
+            let next = NvidiaScalingSettings {
+                method: previous.method,
+                device,
+            };
+            match scaling::set_primary_scaling_settings(next) {
+                Ok(()) => {
+                    current.set(next);
+                    let message = format_nvidia_scaling_updated(&ui, next);
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(e) => {
+                    pending.mark(previous.device.ui_index());
+                    ui.set_scaling_device(previous.device.ui_index());
+                    let message = tr(
+                        &ui,
+                        "monitor.scaling_settings_update_failed",
+                        [e.to_string()],
+                    );
+                    push_log(&ui, &format_error_line(&ui, &message));
+                    set_status(&ui, &message, ToastKind::Error);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let current = current_nvidia_scaling_settings.clone();
+        let pending_method = pending_scaling_method.clone();
+        let pending_device = pending_scaling_device.clone();
+        ui.on_sync_scaling_settings(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            match scaling::get_primary_scaling_settings() {
+                Ok(settings) => {
+                    current.set(settings);
+                    let method = settings.method.ui_index();
+                    let device = settings.device.ui_index();
+                    if method != ui.get_scaling_method() {
+                        pending_method.mark(method);
+                        ui.set_scaling_method(method);
+                    }
+                    if device != ui.get_scaling_device() {
+                        pending_device.mark(device);
+                        ui.set_scaling_device(device);
+                    }
+                }
+                Err(e) => log::warn!("同步 NVIDIA 缩放模式和设备失败: {e:#}"),
             }
         });
     }
@@ -1399,7 +1605,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 启动时按当前路线设置主页尺寸（声明式约束在该后端不能驱动原生窗口）。
     let initial_height = if saved.resolution_route == 1 {
-        500.0
+        620.0
     } else {
         392.0
     };
@@ -1522,21 +1728,11 @@ fn spaced_res(w: u32, h: u32) -> SharedString {
     format!("{w} x {h}").into()
 }
 
-fn sync_pending_driver_modes(ui: &AppWindow, pending: &Arc<Mutex<Vec<CustomModeRequest>>>) {
-    let labels = pending
-        .lock()
-        .expect("pending driver mode mutex poisoned")
-        .iter()
-        .map(|mode| SharedString::from(format!("{} x {}", mode.width, mode.height)))
-        .collect::<Vec<_>>();
-    ui.set_pending_mode_labels(ModelRc::new(VecModel::from(labels)));
-}
-
 fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
     let refresh = catalog.target.refresh_rate.as_hz().unwrap_or(0.0);
     ui.set_driver_target_text(
         format!(
-            "{} · {} · {}x{} @ {:.3} Hz",
+            "{} · {} · {}x{} @ {:.0} Hz",
             catalog.target.vendor.display_name(),
             catalog.target.monitor_name,
             catalog.target.current_width,
@@ -1558,13 +1754,29 @@ fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
     let rows = catalog
         .modes
         .iter()
-        .map(|mode| DriverModeRow {
+        .enumerate()
+        .map(|(index, mode)| DriverModeRow {
             id: mode.id.clone().into(),
             label: format!("{}x{} · {}", mode.width, mode.height, mode.refresh_label).into(),
+            order_index: index as i32,
             owned: mode.owned_by_valstretch,
+            registered_existing: mode.registered_existing,
+            active: mode.is_active_on(&catalog.target),
         })
         .collect::<Vec<_>>();
+    log::debug!(
+        "driver mode catalog -> UI: {} rows ({})",
+        rows.len(),
+        rows.iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     ui.set_driver_mode_rows(ModelRc::new(VecModel::from(rows)));
+    log::debug!(
+        "driver mode UI model row_count={}",
+        ui.get_driver_mode_rows().row_count()
+    );
 }
 
 fn apply_saved_original(
@@ -2408,6 +2620,24 @@ fn format_scaling_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String 
     tr(ui, "runtime.scaling_failed", [err.to_string()])
 }
 
+fn format_nvidia_scaling_updated(ui: &AppWindow, settings: NvidiaScalingSettings) -> String {
+    let method_key = match settings.method {
+        ScalingMethod::AspectRatio => "advanced.scaling_method_aspect_ratio",
+        ScalingMethod::NoScaling => "advanced.scaling_method_no_scaling",
+        ScalingMethod::Fullscreen => "advanced.scaling_method_fullscreen",
+        ScalingMethod::IntegerScaling => "advanced.scaling_method_integer",
+    };
+    let device_key = match settings.device {
+        ScalingDevice::Gpu => "advanced.scaling_device_gpu",
+        ScalingDevice::Display => "advanced.scaling_device_display",
+    };
+    tr(
+        ui,
+        "monitor.scaling_settings_updated",
+        [t(ui, method_key), t(ui, device_key)],
+    )
+}
+
 fn format_restore_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String {
     tr(ui, "runtime.restore_failed", [err.to_string()])
 }
@@ -2576,6 +2806,8 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         notify_position: ui.get_notify_position(),
         notify_duration_secs: ui.get_notify_duration_secs() as u32,
         poll_interval_ms: ui.get_poll_interval_ms() as u32,
+        scaling_method: ui.get_scaling_method(),
+        scaling_device: ui.get_scaling_device(),
         scaling_override: ui.get_scaling_override(),
         disclaimer_seen: ui.get_disclaimer_seen(),
     };
@@ -2746,6 +2978,40 @@ fn browse_folder(ui: &AppWindow) -> Option<String> {
         .map(|p| p.display().to_string())
 }
 
+fn toast_timeout_remaining(remaining: Duration, elapsed: Duration, hovered: bool) -> Duration {
+    if hovered {
+        remaining
+    } else {
+        remaining.saturating_sub(elapsed)
+    }
+}
+
+fn wait_for_toast_timeout(
+    generation: &AtomicU64,
+    expected_generation: u64,
+    hovered: &AtomicBool,
+    duration: Duration,
+) -> bool {
+    let mut remaining = duration;
+    let mut last_tick = Instant::now();
+
+    while !remaining.is_zero() {
+        if generation.load(Ordering::SeqCst) != expected_generation {
+            return false;
+        }
+        std::thread::sleep(TOAST_TIMEOUT_TICK.min(remaining));
+        let now = Instant::now();
+        remaining = toast_timeout_remaining(
+            remaining,
+            now.saturating_duration_since(last_tick),
+            hovered.load(Ordering::Relaxed),
+        );
+        last_tick = now;
+    }
+
+    generation.load(Ordering::SeqCst) == expected_generation
+}
+
 /// 通过 Win32 显示并定位通知窗口（标题 "VS-Toast"）：
 /// 置顶、不抢占前台焦点（NOACTIVATE，避免打断游戏）、不进任务栏（TOOLWINDOW）。
 /// 该后端下 Slint 的 show()/set_position() 对二级窗口不可靠，故改由此处用 Win32 控制。
@@ -2769,17 +3035,17 @@ fn toast_position(pos: i32, screen_w: i32, screen_h: i32, w: i32, h: i32, m: i32
 }
 
 #[cfg(windows)]
-fn toast_physical_metrics(dpi: u32) -> (i32, i32, i32) {
+fn toast_physical_metrics(dpi: u32, logical_height: f32) -> (i32, i32, i32) {
     let scale = dpi as f32 / 96.0;
     (
         (TOAST_WIDTH * scale).round() as i32,
-        (TOAST_HEIGHT * scale).round() as i32,
+        (logical_height.max(TOAST_HEIGHT) * scale).round() as i32,
         (TOAST_MARGIN * scale).round() as i32,
     )
 }
 
 #[cfg(windows)]
-fn show_toast_win(pos: i32, screen_w: i32, screen_h: i32) -> bool {
+fn show_toast_win(pos: i32, screen_w: i32, screen_h: i32, logical_height: f32) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -2806,7 +3072,7 @@ fn show_toast_win(pos: i32, screen_w: i32, screen_h: i32) -> bool {
         if dpi == 0 {
             return false;
         }
-        let (w, h, m) = toast_physical_metrics(dpi);
+        let (w, h, m) = toast_physical_metrics(dpi, logical_height);
         let (x, y) = toast_position(pos, screen_w, screen_h, w, h, m);
 
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -2852,7 +3118,7 @@ fn hide_toast_win() {
 }
 
 #[cfg(not(windows))]
-fn show_toast_win(_pos: i32, _screen_w: i32, _screen_h: i32) -> bool {
+fn show_toast_win(_pos: i32, _screen_w: i32, _screen_h: i32, _logical_height: f32) -> bool {
     true
 }
 
@@ -2861,17 +3127,35 @@ fn hide_toast_win() {}
 
 #[cfg(all(test, windows))]
 mod toast_tests {
-    use super::{toast_physical_metrics, toast_position};
+    use super::{toast_physical_metrics, toast_position, toast_timeout_remaining};
+    use std::time::Duration;
 
     #[test]
     fn first_toast_uses_native_window_dpi() {
-        assert_eq!(toast_physical_metrics(120), (475, 80, 30));
+        assert_eq!(toast_physical_metrics(120, 76.0), (525, 95, 30));
     }
 
     #[test]
     fn top_center_position_uses_scaled_toast_size() {
-        let (w, h, margin) = toast_physical_metrics(120);
-        assert_eq!(toast_position(4, 2560, 1440, w, h, margin), (1042, 30));
+        let (w, h, margin) = toast_physical_metrics(120, 76.0);
+        assert_eq!(toast_position(4, 2560, 1440, w, h, margin), (1017, 30));
+    }
+
+    #[test]
+    fn wrapped_toast_uses_its_dynamic_height() {
+        assert_eq!(toast_physical_metrics(120, 96.0), (525, 120, 30));
+    }
+
+    #[test]
+    fn hovering_pauses_the_remaining_timeout() {
+        let remaining = Duration::from_secs(3);
+        let elapsed = Duration::from_secs(1);
+
+        assert_eq!(toast_timeout_remaining(remaining, elapsed, true), remaining);
+        assert_eq!(
+            toast_timeout_remaining(remaining, elapsed, false),
+            Duration::from_secs(2)
+        );
     }
 }
 

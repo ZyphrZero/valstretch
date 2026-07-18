@@ -1,6 +1,6 @@
 import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, CompactCheckBox, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, Tips, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
+import { ActionButton, CompactCheckBox, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, SelectableLogView, Tips, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
 
 // 分辨率预设：宽 / 高。
 struct Preset {
@@ -11,7 +11,10 @@ struct Preset {
 export struct DriverModeRow {
     id: string,
     label: string,
+    order-index: int,
     owned: bool,
+    registered-existing: bool,
+    active: bool,
 }
 
 component DisclaimerBodyText inherits Text {
@@ -161,9 +164,13 @@ export component AppWindow inherits Window {
     in-out property <bool> driver-mode-busy: false;
     in property <string> driver-target-text: root.t("home.driver_target_unknown");
     in property <[DriverModeRow]> driver-mode-rows;
-    in property <[string]> pending-mode-labels;
+    property <int> driver-mode-drag-source: -1;
+    property <int> driver-mode-drag-target: -1;
+    property <length> driver-mode-row-step: 40px;
+    in-out property <bool> custom-mode-selected: false;
     in-out property <int> custom-mode-width: 1440;
     in-out property <int> custom-mode-height: 1080;
+    in-out property <int> custom-mode-refresh: 240;
     in-out property <bool> preset-1440-selected: false;
     in-out property <bool> preset-1280-960-selected: false;
     in-out property <bool> preset-1280-1024-selected: false;
@@ -203,11 +210,10 @@ export component AppWindow inherits Window {
     callback restore-config();
     callback resolution-route-changed(int);
     callback refresh-driver-modes();
-    callback queue-custom-mode(int, int);
-    callback remove-pending-mode(int);
-    callback create-driver-modes(bool, bool, bool);
+    callback create-driver-modes(bool, bool, bool, bool, int, int, int);
     callback switch-driver-mode(string);
     callback delete-driver-mode(string, bool);
+    callback reorder-driver-mode(int, int);
     callback restore-original-display-mode();
     callback disable-monitors();
     callback enable-monitors();
@@ -358,17 +364,34 @@ export component AppWindow inherits Window {
     // ---- 通知设置（与 Rust 交互；由 Rust 持久化） ----
     in-out property <bool> notify-enabled: true;
     // 位置：0=右下 1=右上 2=左下 3=左上 4=顶部居中 5=底部居中
-    in-out property <int> notify-position: 0;
+    in-out property <int> notify-position: 4;
     // 停留时长（秒）
     in-out property <int> notify-duration-secs: 3;
     in-out property <int> poll-interval-ms: 250;
+    // NVIDIA App 缩放模式：0=纵横比 1=无缩放 2=全屏幕 3=整数缩放
+    in-out property <int> scaling-method: 2;
+    // NVIDIA App 缩放设备：0=GPU 1=屏幕
+    in-out property <int> scaling-device: 0;
     in-out property <bool> scaling-override: false;
     // 通知位置下拉选项
     property <[string]> language-options: [root.t("settings.languages.zh_cn"), root.t("settings.languages.en")];
-    property <[string]> mode-options: [root.t("mode.auto"), root.t("mode.manual")];
+    property <[string]> mode-options: [
+        root.resolution-route == 1 ? root.t("mode.auto_coming_soon") : root.t("mode.auto"),
+        root.t("mode.manual"),
+    ];
     property <[string]> resolution-route-options: [
         root.t("advanced.resolution_route_existing"),
         root.t("advanced.resolution_route_monitor_disabled"),
+    ];
+    property <[string]> scaling-method-options: [
+        root.t("advanced.scaling_method_aspect_ratio"),
+        root.t("advanced.scaling_method_no_scaling"),
+        root.t("advanced.scaling_method_fullscreen"),
+        root.t("advanced.scaling_method_integer"),
+    ];
+    property <[string]> scaling-device-options: [
+        root.t("advanced.scaling_device_gpu"),
+        root.t("advanced.scaling_device_display"),
     ];
     property <[string]> notify-pos-options: [
         root.t("notify.position.bottom_right"),
@@ -388,7 +411,10 @@ export component AppWindow inherits Window {
     property <string> missing-config-hint: root.t("advanced.missing_config_hint");
     // 应用设置变化时请求 Rust 持久化
     callback persist-settings();
+    callback scaling-method-changed(int);
+    callback scaling-device-changed(int);
     callback scaling-override-changed(bool);
+    callback sync-scaling-settings();
     callback sync-scaling-override();
 
     changed config-root => {
@@ -436,12 +462,21 @@ export component AppWindow inherits Window {
     changed notify-position => { root.persist-settings(); }
     changed notify-duration-secs => { root.persist-settings(); }
     changed poll-interval-ms => { root.persist-settings(); }
+    changed scaling-method => {
+        root.scaling-method-changed(root.scaling-method);
+        root.persist-settings();
+    }
+    changed scaling-device => {
+        root.scaling-device-changed(root.scaling-device);
+        root.persist-settings();
+    }
     changed scaling-override => {
         root.scaling-override-changed(root.scaling-override);
         root.persist-settings();
     }
     changed advanced-page => {
         if (root.advanced-page) {
+            root.sync-scaling-settings();
             root.sync-scaling-override();
         }
     }
@@ -497,9 +532,16 @@ export component AppWindow inherits Window {
     // 状态文案仅用于面板显示；屏幕通知由 Rust 在 set_status 中按需显式触发
     // （绑定 changed status-text 会经 ChangeTracker 异步执行，无法在「启动恢复」等场景抑制）。
 
-    // 进入二级页面 / 较高弹窗时切到紧凑的 500px（内部用 ScrollView 承载溢出），收起回 392px。
+    pure function desired-panel-height() -> length {
+        return root.driver-manager-visible ? 620px : (root.expanded ? 500px : 392px);
+    }
+
+    // 驱动模式管理页使用更高窗口展示更多分辨率；其他二级页保持 500px，主页保持 392px。
     changed expanded => {
-        root.resize-panel(root.expanded ? 500px : 392px);
+        root.resize-panel(root.desired-panel-height());
+    }
+    changed driver-manager-visible => {
+        root.resize-panel(root.desired-panel-height());
     }
 
     // 整窗外框：圆角 + 1px 描边，clip 让内部(含标题栏)裁出圆角
@@ -892,6 +934,17 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     clip: true;
 
+                    driver-manager-focus := FocusScope {
+                        width: 100%;
+                        height: 100%;
+
+                        TouchArea {
+                            clicked => {
+                                driver-manager-focus.focus();
+                            }
+                        }
+                    }
+
                     HorizontalLayout {
                         x: 0px;
                         y: 0px;
@@ -967,17 +1020,22 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    HorizontalLayout {
+                    custom-mode-row := HorizontalLayout {
                         x: 0px;
                         y: 132px;
                         width: 100%;
                         height: 34px;
-                        spacing: 6px;
-                        alignment: center;
-                        CompactSpinBox {
+                        spacing: 4px;
+                        CompactCheckBox {
+                            text: root.t("home.custom_mode");
+                            checked <=> root.custom-mode-selected;
+                            horizontal-stretch: 1;
+                        }
+                        custom-mode-width-input := CompactSpinBox {
                             minimum: 320;
                             maximum: 16000;
                             value <=> root.custom-mode-width;
+                            enabled: root.custom-mode-selected && !root.driver-mode-busy;
                             horizontal-stretch: 1;
                         }
                         Text {
@@ -987,94 +1045,100 @@ export component AppWindow inherits Window {
                             font-family: Theme.font-family;
                             vertical-alignment: center;
                         }
-                        CompactSpinBox {
+                        custom-mode-height-input := CompactSpinBox {
                             minimum: 200;
                             maximum: 16000;
                             value <=> root.custom-mode-height;
+                            enabled: root.custom-mode-selected && !root.driver-mode-busy;
                             horizontal-stretch: 1;
                         }
-                        ActionButton {
-                            text: root.t("home.add_mode");
-                            icon: "\u{E710}";
+                        Text {
+                            text: "@";
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-body;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
+                        }
+                        custom-mode-refresh-input := CompactSpinBox {
+                            minimum: 1;
+                            maximum: 1000;
+                            value <=> root.custom-mode-refresh;
+                            enabled: root.custom-mode-selected && !root.driver-mode-busy;
                             horizontal-stretch: 1;
-                            enabled: !root.driver-mode-busy;
-                            clicked => { root.queue-custom-mode(root.custom-mode-width, root.custom-mode-height); }
+                        }
+                        Text {
+                            text: "Hz";
+                            color: Theme.text-muted;
+                            font-size: Theme.fs-small;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
                         }
                     }
 
-                    create-modes-button := ActionButton {
+                    mode-actions-row := HorizontalLayout {
                         x: 0px;
                         y: 174px;
                         width: 100%;
-                        text: root.t("home.create_modes");
-                        icon: "\u{E74E}";
-                        kind: "primary";
-                        enabled: !root.driver-mode-busy && (
-                            root.preset-1440-selected
-                            || root.preset-1280-960-selected
-                            || root.preset-1280-1024-selected
-                            || root.pending-mode-labels.length > 0
-                        );
-                        clicked => {
-                            root.create-driver-modes(
-                                root.preset-1440-selected,
-                                root.preset-1280-960-selected,
-                                root.preset-1280-1024-selected
-                            );
-                        }
-                    }
+                        height: 34px;
+                        spacing: 4px;
 
-                    restore-mode-button := ActionButton {
-                        x: 0px;
-                        y: 216px;
-                        width: 100%;
-                        text: root.t("home.restore_original_resolution");
-                        icon: "\u{E777}";
-                        enabled: root.original-mode-available && !root.driver-mode-busy;
-                        clicked => { root.restore-original-display-mode(); }
+                        create-modes-button := ActionButton {
+                            text: root.t("home.create_modes");
+                            icon: "\u{E74E}";
+                            kind: "primary";
+                            horizontal-stretch: 1;
+                            enabled: !root.driver-mode-busy && (
+                                root.preset-1440-selected
+                                || root.preset-1280-960-selected
+                                || root.preset-1280-1024-selected
+                                || root.custom-mode-selected
+                            );
+                            clicked => {
+                                custom-mode-width-input.finish-editing();
+                                custom-mode-height-input.finish-editing();
+                                custom-mode-refresh-input.finish-editing();
+                                root.create-driver-modes(
+                                    root.preset-1440-selected,
+                                    root.preset-1280-960-selected,
+                                    root.preset-1280-1024-selected,
+                                    root.custom-mode-selected,
+                                    root.custom-mode-width,
+                                    root.custom-mode-height,
+                                    root.custom-mode-refresh
+                                );
+                            }
+                        }
+
+                        restore-mode-button := ActionButton {
+                            text: root.t("home.restore_original_resolution");
+                            icon: "\u{E777}";
+                            horizontal-stretch: 1;
+                            enabled: root.original-mode-available && !root.driver-mode-busy;
+                            clicked => { root.restore-original-display-mode(); }
+                        }
                     }
 
                     mode-list-scroll := ScrollView {
                         x: 0px;
-                        y: 258px;
+                        y: 216px;
                         width: 100%;
-                        height: parent.height - 258px;
+                        height: parent.height - 216px;
 
-                        VerticalLayout {
+                        Rectangle {
                             width: mode-list-scroll.visible-width;
-                            padding-right: 4px;
-                            spacing: 6px;
-                            alignment: start;
+                            height: max(mode-list-scroll.visible-height, root.driver-mode-rows.length * root.driver-mode-row-step + 24px);
 
-                            if root.pending-mode-labels.length > 0: FieldLabel {
-                                text: root.t("home.pending_modes");
+                            FieldLabel {
+                                x: 0px;
+                                y: 0px;
+                                width: 100%;
+                                height: 14px;
+                                text: root.t("home.driver_modes");
                             }
-                            for label[i] in root.pending-mode-labels: Rectangle {
-                                height: 28px;
-                                background: Theme.surface-inset;
-                                border-radius: Theme.radius-sm;
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    spacing: 6px;
-                                    Text {
-                                        text: label;
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.fs-small;
-                                        font-family: Theme.font-family;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                    }
-                                    if !root.driver-mode-busy: IconButton {
-                                        icon: "\u{E711}";
-                                        label: root.t("home.remove_pending_mode");
-                                        danger: true;
-                                        clicked => { root.remove-pending-mode(i); }
-                                    }
-                                }
-                            }
-
-                            FieldLabel { text: root.t("home.driver_modes"); }
                             if root.driver-mode-rows.length == 0: Rectangle {
+                                x: 0px;
+                                y: 20px;
+                                width: parent.width - 4px;
                                 height: 34px;
                                 background: Theme.surface-inset;
                                 border-radius: Theme.radius-sm;
@@ -1088,12 +1152,83 @@ export component AppWindow inherits Window {
                                 }
                             }
                             for row in root.driver-mode-rows: Rectangle {
+                                x: 0px;
+                                y: 20px + row.order-index * root.driver-mode-row-step;
+                                width: parent.width - 4px;
                                 height: 34px;
-                                background: Theme.surface-raised;
+                                background: (root.driver-mode-drag-source >= 0
+                                    && root.driver-mode-drag-target == row.order-index) ? Theme.selected-bg
+                                    : (row.active ? Theme.success-bg : Theme.surface-raised);
                                 border-radius: Theme.radius-sm;
+                                border-width: (root.driver-mode-drag-source >= 0
+                                    && root.driver-mode-drag-target == row.order-index) || row.active ? 1px : 0px;
+                                border-color: (root.driver-mode-drag-source >= 0
+                                    && root.driver-mode-drag-target == row.order-index) ? Theme.accent
+                                    : (row.active ? Theme.success : transparent);
+                                drop-shadow-blur: (root.driver-mode-drag-source >= 0
+                                    && root.driver-mode-drag-target == row.order-index) ? 4px : 0px;
+                                drop-shadow-color: Theme.shadow-soft;
                                 HorizontalLayout {
-                                    padding-left: 8px;
+                                    padding-left: 4px;
+                                    padding-right: 3px;
                                     spacing: 5px;
+                                    drag-handle := Rectangle {
+                                        width: 18px;
+                                        height: 100%;
+                                        background: transparent;
+                                        accessible-role: button;
+                                        accessible-label: root.t("home.reorder_mode");
+
+                                        Text {
+                                            width: 100%;
+                                            height: 100%;
+                                            text: "\u{E76F}";
+                                            color: drag-touch.pressed ? Theme.accent : Theme.text-muted;
+                                            font-family: Theme.icon-font;
+                                            font-size: 13px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+
+                                        drag-touch := TouchArea {
+                                            enabled: !root.driver-mode-busy && root.driver-mode-rows.length > 1;
+                                            mouse-cursor: self.enabled ? (self.pressed ? grabbing : grab) : default;
+                                            pointer-event(event) => {
+                                                if (event.button != PointerEventButton.left) {
+                                                    return;
+                                                }
+                                                if (event.kind == PointerEventKind.down) {
+                                                    root.driver-mode-drag-source = row.order-index;
+                                                    root.driver-mode-drag-target = row.order-index;
+                                                } else if (event.kind == PointerEventKind.up) {
+                                                    if (root.driver-mode-drag-source >= 0
+                                                        && root.driver-mode-drag-source != root.driver-mode-drag-target) {
+                                                        root.reorder-driver-mode(
+                                                            root.driver-mode-drag-source,
+                                                            root.driver-mode-drag-target,
+                                                        );
+                                                    }
+                                                    root.driver-mode-drag-source = -1;
+                                                    root.driver-mode-drag-target = -1;
+                                                } else if (event.kind == PointerEventKind.cancel) {
+                                                    root.driver-mode-drag-source = -1;
+                                                    root.driver-mode-drag-target = -1;
+                                                }
+                                            }
+                                            moved => {
+                                                if (self.pressed && root.driver-mode-drag-source >= 0) {
+                                                    root.driver-mode-drag-target = min(
+                                                        root.driver-mode-rows.length - 1,
+                                                        max(
+                                                            0,
+                                                            root.driver-mode-drag-source
+                                                                + round((self.mouse-y - self.pressed-y) / root.driver-mode-row-step),
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
                                     Text {
                                         text: row.label;
                                         color: Theme.text-primary;
@@ -1103,30 +1238,49 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 1;
                                         overflow: elide;
                                     }
+                                    if row.active: Text {
+                                        text: root.t("home.active_mode");
+                                        color: Theme.success;
+                                        font-size: Theme.fs-tiny;
+                                        font-weight: 700;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                    }
                                     Text {
-                                        text: row.owned ? root.t("home.valstretch_owned") : root.t("home.external_owned");
+                                        text: row.registered-existing ? root.t("home.driver_existing") : (row.owned ? root.t("home.valstretch_owned") : root.t("home.external_owned"));
                                         color: row.owned ? Theme.success : Theme.text-muted;
                                         font-size: Theme.fs-tiny;
                                         font-family: Theme.font-family;
                                         vertical-alignment: center;
                                     }
-                                    if !root.driver-mode-busy: IconButton {
-                                        icon: "\u{E72A}";
-                                        label: root.t("home.switch_mode");
-                                        accent: true;
-                                        clicked => { root.switch-driver-mode(row.id); }
+                                    if !root.driver-mode-busy: VerticalLayout {
+                                        alignment: center;
+                                        ActionButton {
+                                            width: 64px;
+                                            btn-height: 26px;
+                                            text: root.t("home.apply_mode");
+                                            kind: "primary";
+                                            enabled: !row.active;
+                                            clicked => { root.switch-driver-mode(row.id); }
+                                        }
                                     }
-                                    if !root.driver-mode-busy: IconButton {
-                                        icon: "\u{E74D}";
-                                        label: root.t("home.delete_mode");
-                                        danger: true;
-                                        clicked => {
-                                            if (row.owned) {
-                                                root.delete-driver-mode(row.id, false);
-                                            } else {
-                                                root.external-delete-id = row.id;
-                                                root.external-delete-label = row.label;
-                                                root.external-delete-visible = true;
+                                    if !root.driver-mode-busy: VerticalLayout {
+                                        alignment: center;
+                                        IconButton {
+                                            icon: "\u{E74D}";
+                                            label: row.registered-existing ? root.t("home.remove_existing_mode") : root.t("home.delete_mode");
+                                            enabled: !row.active;
+                                            danger: true;
+                                            clicked => {
+                                                if (row.registered-existing) {
+                                                    root.delete-driver-mode(row.id, false);
+                                                } else if (row.owned) {
+                                                    root.delete-driver-mode(row.id, false);
+                                                } else {
+                                                    root.external-delete-id = row.id;
+                                                    root.external-delete-label = row.label;
+                                                    root.external-delete-visible = true;
+                                                }
                                             }
                                         }
                                     }
@@ -1224,7 +1378,24 @@ export component AppWindow inherits Window {
                             // 分隔线
                             Rectangle { height: 1px; background: Theme.border; }
 
-                            // ① VALORANT 安装或配置目录
+                            // ① 分辨率实现路线
+                            VerticalLayout {
+                                spacing: 8px;
+                                AdvancedSectionLabel {
+                                    text: root.t("advanced.resolution_route");
+                                }
+                                ThemedSelect {
+                                    width: 100%;
+                                    options: root.resolution-route-options;
+                                    current <=> root.resolution-route;
+                                    enabled: !root.monitor-route-active && !root.auto-mode;
+                                }
+                            }
+
+                            // 分隔线
+                            Rectangle { height: 1px; background: Theme.border; }
+
+                            // ② VALORANT 安装或配置目录
                             if root.resolution-route == 0: VerticalLayout {
                                 spacing: 9px;
                                 config-path-title-row := HorizontalLayout {
@@ -1305,17 +1476,81 @@ export component AppWindow inherits Window {
                             // 分隔线
                             if root.resolution-route == 0: Rectangle { height: 1px; background: Theme.border; }
 
-                            // ② 分辨率实现路线
+                            // NVIDIA App 缩放设置
                             VerticalLayout {
+                                // Tips 向下越出本设置块，需要在高级设置列表这一层压住后续兄弟节点。
+                                z: 100;
                                 spacing: 8px;
-                                AdvancedSectionLabel {
-                                    text: root.t("advanced.resolution_route");
+                                AdvancedSectionLabel { text: root.t("advanced.nvidia_scaling"); }
+                                scaling-method-row := HorizontalLayout {
+                                    z: 102;
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.t("advanced.scaling_method");
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                    }
+                                    scaling-method-tips := Tips {
+                                        title: root.t("advanced.scaling_method");
+                                        text: root.t("advanced.scaling_method_tip");
+                                        anchor-height: 30px;
+                                        popup-x: -scaling-method-tips.x;
+                                        popup-width: scaling-method-row.width;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    ThemedSelect {
+                                        width: 148px;
+                                        options: root.scaling-method-options;
+                                        current <=> root.scaling-method;
+                                    }
                                 }
-                                ThemedSelect {
-                                    width: 100%;
-                                    options: root.resolution-route-options;
-                                    current <=> root.resolution-route;
-                                    enabled: !root.monitor-route-active && !root.auto-mode;
+                                scaling-device-row := HorizontalLayout {
+                                    z: 101;
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.t("advanced.scaling_device");
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                    }
+                                    scaling-device-tips := Tips {
+                                        title: root.t("advanced.scaling_device");
+                                        text: root.t("advanced.scaling_device_tip");
+                                        anchor-height: 30px;
+                                        popup-x: -scaling-device-tips.x;
+                                        popup-width: scaling-device-row.width;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    ThemedSelect {
+                                        width: 148px;
+                                        options: root.scaling-device-options;
+                                        current <=> root.scaling-device;
+                                    }
+                                }
+                                scaling-override-title-row := HorizontalLayout {
+                                    z: 100;
+                                    spacing: 8px;
+                                    AdvancedSectionLabel {
+                                        text: root.t("advanced.scaling_override");
+                                        vertical-alignment: center;
+                                    }
+                                    scaling-override-tips := Tips {
+                                        title: root.t("advanced.scaling_override");
+                                        text: root.t("advanced.scaling_override_tip");
+                                        anchor-height: 24px;
+                                        popup-x: -scaling-override-tips.x;
+                                        popup-width: scaling-override-title-row.width;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    ToggleSwitch {
+                                        checked <=> root.scaling-override;
+                                    }
+                                }
+                                AdvancedHintText {
+                                    text: root.t("advanced.scaling_settings_hint");
                                 }
                             }
 
@@ -1347,7 +1582,7 @@ export component AppWindow inherits Window {
                             }
 
                             // 分隔线
-                            Rectangle { height: 1px; background: Theme.border; }
+                            if root.resolution-route == 0: Rectangle { height: 1px; background: Theme.border; }
 
                             // ④ 鼠标灵敏度换算
                             VerticalLayout {
@@ -1469,41 +1704,6 @@ export component AppWindow inherits Window {
                             // 分隔线
                             Rectangle { height: 1px; background: Theme.border; }
 
-                            // NVIDIA 游戏缩放模式覆盖
-                            HorizontalLayout {
-                                // Tips 向下越出本设置块，需要在高级设置列表这一层压住后续兄弟节点。
-                                z: 100;
-                                spacing: 8px;
-                                VerticalLayout {
-                                    spacing: 2px;
-                                    horizontal-stretch: 1;
-                                    scaling-override-title-row := HorizontalLayout {
-                                        z: 100;
-                                        spacing: 6px;
-                                        AdvancedSectionLabel {
-                                            text: root.t("advanced.scaling_override");
-                                            vertical-alignment: center;
-                                        }
-                                        scaling-override-tips := Tips {
-                                            title: root.t("advanced.scaling_override");
-                                            text: root.t("advanced.scaling_override_tip");
-                                            popup-x: -scaling-override-tips.x;
-                                            popup-width: scaling-override-title-row.width;
-                                        }
-                                        Rectangle { horizontal-stretch: 1; }
-                                    }
-                                    AdvancedHintText {
-                                        text: root.t("advanced.scaling_override_hint");
-                                    }
-                                }
-                                ToggleSwitch {
-                                    checked <=> root.scaling-override;
-                                }
-                            }
-
-                            // 分隔线
-                            Rectangle { height: 1px; background: Theme.border; }
-
                             // 启动 / 托盘
                             VerticalLayout {
                                 spacing: 8px;
@@ -1578,25 +1778,9 @@ export component AppWindow inherits Window {
                                         checked <=> root.show-log;
                                     }
                                 }
-                                if root.show-log: Rectangle {
+                                if root.show-log: SelectableLogView {
                                     height: 130px;
-                                    border-radius: Theme.radius-md;
-                                    background: Theme.surface;
-                                    border-width: 1px;
-                                    border-color: Theme.border;
-                                    clip: true;
-                                    ScrollView {
-                                        VerticalLayout {
-                                            padding: 8px;
-                                            Text {
-                                                text: root.log-text;
-                                                color: Theme.text-secondary;
-                                                font-size: Theme.fs-small;
-                                                font-family: Theme.font-family;
-                                                wrap: word-wrap;
-                                            }
-                                        }
-                                    }
+                                    text: root.log-text;
                                 }
                             }
                         }
@@ -2227,27 +2411,24 @@ export component AppWindow inherits Window {
 
                     HorizontalLayout {
                         width: 100%;
-                        height: 58px;
+                        height: 122px;
 
                         Rectangle { horizontal-stretch: 1; }
                         Rectangle {
                             width: 230px;
-                            height: 58px;
+                            height: 122px;
                             border-radius: Theme.radius-sm;
-                            border-width: 1px;
-                            border-color: kofi-touch.has-hover ? Theme.accent : Theme.border-strong;
-                            background: kofi-touch.pressed ? Theme.surface-pressed : (kofi-touch.has-hover ? Theme.accent-soft : Theme.surface);
+                            background: kofi-touch.pressed ? Theme.surface-pressed : (kofi-touch.has-hover ? Theme.accent-soft : transparent);
                             clip: true;
                             animate background { duration: Theme.motion-100; }
-                            animate border-color { duration: Theme.motion-100; }
 
                             Image {
-                                x: 10px;
-                                y: 8px;
-                                width: parent.width - 20px;
-                                height: parent.height - 16px;
+                                width: parent.width;
+                                height: parent.height;
                                 image-fit: contain;
-                                source: @image-url("../assets/pay/support_me_on_kofi_blue.png");
+                                source: kofi-touch.has-hover
+                                    ? @image-url("../assets/pay/support_me_on_kofi_badge_red.png")
+                                    : @image-url("../assets/pay/support_me_on_kofi_badge_blue.png");
                             }
 
                             kofi-touch := TouchArea {
@@ -2396,13 +2577,19 @@ export component ToastWindow inherits Window {
     background: transparent;
     always-on-top: true;
     title: "VS-Toast";
-    width: 380px;
-    height: 64px;
+    width: 420px;
+    height: 76px;
 
     in property <string> text;
     in property <ToastKind> kind: info;
     in-out property <bool> shown: false;
+    // Rust 读取该逻辑像素高度，同时调整 Slint 与原生 HWND，避免换行内容被窗口裁切。
+    out property <float> required-height: (toast.content-height + 20px) / 1px;
+    out property <bool> hovered: toast.hovered;
     callback dismiss();
+    callback hover-state-changed(bool);
+
+    changed hovered => { root.hover-state-changed(root.hovered); }
 
     // 由 Rust 同步主面板的明暗状态（通知窗口有独立的 Theme 实例）。
     in-out property <bool> dark-mode: true;
@@ -2410,7 +2597,7 @@ export component ToastWindow inherits Window {
         Theme.dark-mode = root.dark-mode;
     }
 
-    Toast {
+    toast := Toast {
         x: 14px;
         y: 10px;
         width: parent.width - 28px;

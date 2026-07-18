@@ -151,32 +151,25 @@ CCD 适合读取和恢复拓扑、精确绑定 source/target，并携带精确�
 
 CCD 是身份绑定和恢复的真相来源之一，不负责替代 NVIDIA custom display API。
 
-### 4.3 NVAPI custom display
+### 4.3 NVIDIA App CT 与 NVAPI 枚举
 
-这是推荐的创建路线。公开 NVAPI SDK 提供 custom display 相关接口，核心能力包括：
+实机验证表明，只调用公开 NVAPI 的 `TryCustomDisplay` / `SaveCustomDisplay` 会把 timing 写入 `CustomDisplay` 目录，却不一定把逻辑分辨率发布到 NVIDIA App 的 unsupported-resolution cache。此时 `NvAPI_DISP_EnumCustomDisplay` 能看到模式，但 NVIDIA App 和 Windows `EnumDisplaySettingsW` 都看不到，模式无法应用。
 
-- 根据目标宽高、刷新率和 timing 试用 custom display；
-- 保存通过试用的 custom display；
-- 撤销试用；
-- 删除指定 custom display；
-- 生成或查询 timing。
-
-预计使用的公开入口包括 `NvAPI_DISP_GetDisplayIdByDisplayName`、`NvAPI_DISP_GetTiming`、`NvAPI_DISP_EnumCustomDisplay`、`NvAPI_DISP_TryCustomDisplay`、`NvAPI_DISP_SaveCustomDisplay`、`NvAPI_DISP_RevertCustomDisplayTrial` 和 `NvAPI_DISP_DeleteCustomDisplay`。具体签名、结构版本与允许的调用顺序仍必须以实际选定的 NVAPI SDK 为准。
-
-实现时应以当前 NVAPI SDK 的 `nvapi.h`、结构版本宏和官方示例为准，不能凭内存手写结构布局。现有 `src/scaling.rs` 只手写了当前使用的少量函数 ID 和结构，不能据此推断 custom display 结构在所有驱动上的布局。
-
-PoC 需要验证下列候选调用链，最终顺序以 NVAPI SDK 语义和实测为准：
+当前实现使用已安装 NVIDIA App `nvcpl.dll` 的 custom timing API完成创建和删除，NVAPI 只负责 display ID 映射与 custom catalog 精确枚举。创建链路为：
 
 ```text
 解析并锁定 NVIDIA display ID
-  -> 生成 NV_CUSTOM_DISPLAY timing
-  -> TryCustomDisplay
-  -> 读取当前实际模式并验证宽/高/刷新率
-  -> SaveCustomDisplay
-  -> 重新枚举模式并验证模式可见
+  -> NvCplApiCTCalc（驱动 AUTO timing policy）
+  -> NvCplApiCTTest(Set)
+  -> NvCplApiCTTest(Save)
+  -> AddUnsupportedResolutionToCache（写入逻辑宽高）
+  -> FlushUnsupportedResolutionCacheToStorage
+  -> RefreshPersistedUnsupportedResolutionsCache
+  -> NVAPI custom catalog 精确枚举验证
+  -> EnumDisplaySettingsW + CDS_TEST 验证 Windows 模式
 ```
 
-失败或恢复时只能删除本次事务创建、且 fingerprint 完全匹配的模式。若相同模式在操作前已存在，事务必须记录 `created_by_us = false`，不得删除用户原有模式。
+`CTCalc` 返回的后端扫描宽度可以按 timing 单元对齐，例如逻辑 1980×1440 对应后端 1984×1440；两者不应被要求相等。unsupported-resolution cache 必须写逻辑 1980×1440，不能写后端宽度。任一步失败只用 `NvCplApiCTDelete` 删除本次事务创建且 fingerprint 匹配的 timing。删除用户选择的 custom timing 也使用 CTDelete，避免 unsupported-resolution cache 残留。
 
 ### 4.4 EDID override
 

@@ -1,10 +1,11 @@
 //! 当前主显示器的 NVIDIA/AMD 自定义模式管理。
 
 use crate::custom_resolution::{self, CustomModeFingerprint, CustomResolutionSpec};
+use crate::display::{self, AvailableDisplayMode};
 use crate::display_target::{self, DisplayTargetProbe, ProbeMapping, RationalRefreshRate};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,9 @@ use crate::amd_adl::{AmdAdl, AmdCustomMode, AmdDisplayTarget, AmdModeIdentity};
 
 const REGISTRY_SCHEMA_VERSION: u32 = 1;
 const REGISTRY_FILE_NAME: &str = "custom-mode-registry.json";
+const MODE_ORDER_SCHEMA_VERSION: u32 = 1;
+const MODE_ORDER_FILE_NAME: &str = "driver-mode-order.json";
+const ACTIVE_MODE_REFRESH_TOLERANCE_HZ: f64 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,12 +49,34 @@ pub struct DriverDisplayTarget {
 pub struct CustomModeRequest {
     pub width: u32,
     pub height: u32,
+    refresh_hz: Option<u32>,
 }
 
 impl CustomModeRequest {
+    /// 创建跟随当前主显示器刷新率的模式请求，供预设分辨率使用。
     pub fn new(width: u32, height: u32) -> Self {
-        Self { width, height }
+        Self {
+            width,
+            height,
+            refresh_hz: None,
+        }
     }
+
+    /// 创建使用明确整数刷新率的模式请求，供自定义分辨率使用。
+    pub fn with_refresh_rate(width: u32, height: u32, refresh_hz: u32) -> Self {
+        Self {
+            width,
+            height,
+            refresh_hz: Some(refresh_hz),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ResolvedCustomModeRequest {
+    width: u32,
+    height: u32,
+    refresh_hz: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,10 +85,35 @@ pub struct CustomModeDescriptor {
     pub vendor: GpuVendor,
     pub width: u32,
     pub height: u32,
+    pub bits_per_pixel: u32,
     pub refresh_numerator: u32,
     pub refresh_denominator: u32,
     pub refresh_label: String,
     pub owned_by_valstretch: bool,
+    pub registered_existing: bool,
+}
+
+impl CustomModeDescriptor {
+    pub(crate) fn requires_custom_mode_publication(&self) -> bool {
+        !self.registered_existing
+    }
+
+    pub fn is_active_on(&self, target: &DriverDisplayTarget) -> bool {
+        let Some(mode_refresh) = RationalRefreshRate {
+            numerator: self.refresh_numerator,
+            denominator: self.refresh_denominator,
+        }
+        .as_hz() else {
+            return false;
+        };
+        let Some(target_refresh) = target.refresh_rate.as_hz() else {
+            return false;
+        };
+
+        self.width == target.current_width
+            && self.height == target.current_height
+            && (mode_refresh - target_refresh).abs() <= ACTIVE_MODE_REFRESH_TOLERANCE_HZ
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,12 +122,52 @@ pub struct DriverModeCatalog {
     pub modes: Vec<CustomModeDescriptor>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateModesResult {
+    pub catalog: DriverModeCatalog,
+    pub created_count: usize,
+    pub reused_count: usize,
+    pub already_added_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteModeOutcome {
+    DriverCustomModeDeleted,
+    ExistingModeUnregistered,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteModeResult {
+    pub catalog: DriverModeCatalog,
+    pub outcome: DeleteModeOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct ExistingModeIdentity {
+    width: u32,
+    height: u32,
+    bits_per_pixel: u32,
+    display_frequency: u32,
+}
+
+impl From<AvailableDisplayMode> for ExistingModeIdentity {
+    fn from(mode: AvailableDisplayMode) -> Self {
+        Self {
+            width: mode.width,
+            height: mode.height,
+            bits_per_pixel: mode.bits_per_pixel,
+            display_frequency: mode.display_frequency,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "vendor", content = "mode", rename_all = "snake_case")]
 enum ModeIdentity {
     Nvidia(CustomModeFingerprint),
     #[cfg(windows)]
     Amd(AmdModeIdentity),
+    Existing(ExistingModeIdentity),
 }
 
 #[derive(Debug)]
@@ -135,19 +226,18 @@ enum BackendSession {
     Nvidia {
         display_id: u32,
         depth: u32,
-        refresh_rate: RationalRefreshRate,
     },
     #[cfg(windows)]
     Amd {
         adl: AmdAdl,
         target: AmdDisplayTarget,
-        refresh_hz: u32,
     },
 }
 
 struct PrimarySession {
     target: DriverDisplayTarget,
     backend: BackendSession,
+    bits_per_pixel: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,21 +271,59 @@ impl Default for CustomModeRegistry {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DriverModeOrder {
+    schema_version: u32,
+    mode_ids: Vec<String>,
+}
+
+impl Default for DriverModeOrder {
+    fn default() -> Self {
+        Self {
+            schema_version: MODE_ORDER_SCHEMA_VERSION,
+            mode_ids: Vec::new(),
+        }
+    }
+}
+
 pub fn enumerate_primary_modes() -> Result<DriverModeCatalog> {
     let mut session = open_primary_session()?;
     catalog_for_session(&mut session)
 }
 
-pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<DriverModeCatalog> {
+pub fn save_primary_mode_order(mode_ids: &[String]) -> Result<()> {
+    let order = DriverModeOrder {
+        schema_version: MODE_ORDER_SCHEMA_VERSION,
+        mode_ids: mode_ids.to_vec(),
+    };
+    save_mode_order_to_path(&mode_order_path()?, &order)
+}
+
+pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<CreateModesResult> {
     validate_requests(requests)?;
     let mut session = open_primary_session()?;
-    let prepared = session.prepare_modes(requests)?;
+    let current_refresh_hz = round_refresh_rate(session.target.refresh_rate)?;
+    let requests = resolve_requests(requests, current_refresh_hz)?;
+    let available = display::enumerate_display_modes(&session.target.gdi_device_name)?;
+    let (missing_requests, reused_modes) =
+        partition_creation_requests(&requests, &available, session.bits_per_pixel);
+    for mode in &reused_modes {
+        display::validate_display_mode_for_device(&session.target.gdi_device_name, *mode)
+            .with_context(|| {
+                format!(
+                    "驱动已有模式 {}x{} {}bpp @{}Hz 无法应用",
+                    mode.width, mode.height, mode.bits_per_pixel, mode.display_frequency
+                )
+            })?;
+    }
+    let prepared = session.prepare_modes(&missing_requests)?;
     let registry_path = registry_path()?;
     let mut registry = load_registry_from_path(&registry_path)?;
     validate_registry(&registry)?;
     let registry_target = session.registry_target();
     let existing = session.enumerate_modes()?;
-    reconcile_registry(&mut registry, &registry_target, &existing);
+    reconcile_registry(&mut registry, &registry_target, &existing, &available);
 
     let mut created = Vec::with_capacity(prepared.len());
     for mode in prepared {
@@ -219,6 +347,8 @@ pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<DriverMode
             identity: mode.identity(),
         });
     }
+    let (reused_count, already_added_count) =
+        register_reused_modes(&mut registry, &registry_target, &reused_modes);
     if let Err(error) = save_registry_to_path(&registry_path, &registry) {
         let rollback = session.rollback_modes(&created);
         return match rollback {
@@ -229,20 +359,96 @@ pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<DriverMode
         };
     }
 
-    catalog_for_session(&mut session)
+    Ok(CreateModesResult {
+        catalog: catalog_for_session(&mut session)?,
+        created_count: created.len(),
+        reused_count,
+        already_added_count,
+    })
 }
 
-pub fn delete_primary_mode(mode_id: &str, confirm_external: bool) -> Result<DriverModeCatalog> {
+/// 确保所选 custom mode 已发布到 Windows 显示模式目录。
+///
+/// 旧版本可能只保存了 NVIDIA custom timing；这种模式会出现在 ValStretch 列表中，
+/// 但 `EnumDisplaySettingsW` 看不到。应用前通过 NVIDIA App cache 补发一次即可修复。
+pub fn ensure_primary_mode_published(mode_id: &str) -> Result<()> {
     if mode_id.is_empty() {
         bail!("custom mode ID 不能为空");
     }
     let mut session = open_primary_session()?;
+    let modes = session.enumerate_modes()?;
+    let matches = modes
+        .iter()
+        .filter(|mode| stable_mode_id(&mode.identity()) == mode_id)
+        .collect::<Vec<_>>();
+    let [mode] = matches.as_slice() else {
+        bail!(
+            "发布前 custom mode ID 应精确匹配 1 项，实际为 {}",
+            matches.len()
+        );
+    };
+    let (width, height) = mode.dimensions();
+    let display_frequency = round_refresh_rate(mode.refresh_rate())?;
+    let windows_mode = AvailableDisplayMode {
+        width,
+        height,
+        bits_per_pixel: session.bits_per_pixel,
+        display_frequency,
+    };
+    let available = display::enumerate_display_modes(&session.target.gdi_device_name)?;
+    if available.contains(&windows_mode) {
+        return display::validate_display_mode_for_device(
+            &session.target.gdi_device_name,
+            windows_mode,
+        );
+    }
+
+    match mode {
+        BackendMode::Nvidia(fingerprint) => {
+            custom_resolution::publish_existing_custom_mode(fingerprint).with_context(|| {
+                format!("补发 NVIDIA 逻辑分辨率 {width}x{height}@{display_frequency}Hz 失败")
+            })?;
+        }
+        #[cfg(windows)]
+        BackendMode::Amd(_) => bail!(
+            "AMD custom mode {width}x{height}@{display_frequency}Hz 未发布到 Windows 模式目录"
+        ),
+    }
+
+    display::validate_display_mode_for_device(&session.target.gdi_device_name, windows_mode)
+        .with_context(|| {
+            format!(
+                "NVIDIA cache 已刷新，但 Windows 仍未发布 {width}x{height} {}bpp @{display_frequency}Hz",
+                session.bits_per_pixel
+            )
+        })
+}
+
+pub fn delete_primary_mode(mode_id: &str, confirm_external: bool) -> Result<DeleteModeResult> {
+    if mode_id.is_empty() {
+        bail!("显示模式 ID 不能为空");
+    }
+    let mut session = open_primary_session()?;
+    let catalog = catalog_for_session(&mut session)?;
+    ensure_catalog_mode_deletable(&catalog, mode_id)?;
     let registry_path = registry_path()?;
     let mut registry = load_registry_from_path(&registry_path)?;
     validate_registry(&registry)?;
     let registry_target = session.registry_target();
+
+    if mode_id.starts_with("existing-") {
+        unregister_existing_mode(&mut registry, &registry_target, mode_id)?;
+        save_registry_to_path(&registry_path, &registry)
+            .context("从 ValStretch 列表移除驱动已有模式失败")?;
+        return Ok(DeleteModeResult {
+            catalog: catalog_for_session(&mut session)?,
+            outcome: DeleteModeOutcome::ExistingModeUnregistered,
+        });
+    }
+
     let modes = session.enumerate_modes()?;
-    reconcile_registry(&mut registry, &registry_target, &modes);
+    let available = display::enumerate_display_modes(&session.target.gdi_device_name)?;
+    reconcile_registry(&mut registry, &registry_target, &modes, &available);
 
     let matches = modes
         .iter()
@@ -266,7 +472,33 @@ pub fn delete_primary_mode(mode_id: &str, confirm_external: bool) -> Result<Driv
         .retain(|entry| !(entry.target == registry_target && entry.identity == identity));
     save_registry_to_path(&registry_path, &registry)
         .context("custom mode 已删除，但更新归属 registry 失败")?;
-    catalog_for_session(&mut session)
+    Ok(DeleteModeResult {
+        catalog: catalog_for_session(&mut session)?,
+        outcome: DeleteModeOutcome::DriverCustomModeDeleted,
+    })
+}
+
+fn ensure_catalog_mode_deletable(catalog: &DriverModeCatalog, mode_id: &str) -> Result<()> {
+    let matches = catalog
+        .modes
+        .iter()
+        .filter(|mode| mode.id == mode_id)
+        .collect::<Vec<_>>();
+    let [mode] = matches.as_slice() else {
+        bail!(
+            "删除前显示模式 ID 应精确匹配 1 项，实际为 {}",
+            matches.len()
+        );
+    };
+    if mode.is_active_on(&catalog.target) {
+        bail!(
+            "显示模式 {}x{} · {} 正在使用，不能删除或从列表移除；请先应用其他分辨率",
+            mode.width,
+            mode.height,
+            mode.refresh_label
+        );
+    }
+    Ok(())
 }
 
 impl PrimarySession {
@@ -291,38 +523,36 @@ impl PrimarySession {
         }
     }
 
-    fn prepare_modes(&mut self, requests: &[CustomModeRequest]) -> Result<Vec<PreparedMode>> {
+    fn prepare_modes(
+        &mut self,
+        requests: &[ResolvedCustomModeRequest],
+    ) -> Result<Vec<PreparedMode>> {
         match &mut self.backend {
-            BackendSession::Nvidia {
-                display_id,
-                depth,
-                refresh_rate,
-            } => requests
+            BackendSession::Nvidia { display_id, depth } => requests
                 .iter()
                 .map(|request| {
                     let spec = CustomResolutionSpec::new(
                         request.width,
                         request.height,
                         *depth,
-                        *refresh_rate,
+                        RationalRefreshRate {
+                            numerator: request.refresh_hz,
+                            denominator: 1,
+                        },
                     );
                     let expected = custom_resolution::prepare_custom_mode(*display_id, spec)?;
                     Ok(PreparedMode::Nvidia { spec, expected })
                 })
                 .collect(),
             #[cfg(windows)]
-            BackendSession::Amd {
-                adl,
-                target,
-                refresh_hz,
-            } => requests
+            BackendSession::Amd { adl, target } => requests
                 .iter()
                 .map(|request| {
-                    adl.validate_mode(target, request.width, request.height, *refresh_hz)?;
+                    adl.validate_mode(target, request.width, request.height, request.refresh_hz)?;
                     Ok(PreparedMode::Amd {
                         width: request.width,
                         height: request.height,
-                        refresh_hz: *refresh_hz,
+                        refresh_hz: request.refresh_hz,
                     })
                 })
                 .collect(),
@@ -330,28 +560,42 @@ impl PrimarySession {
     }
 
     fn create_prepared(&mut self, prepared: PreparedMode) -> Result<BackendMode> {
+        let gdi_device_name = self.target.gdi_device_name.clone();
+        let bits_per_pixel = self.bits_per_pixel;
         match (&mut self.backend, prepared) {
             (
                 BackendSession::Nvidia { display_id, .. },
                 PreparedMode::Nvidia { spec, expected },
             ) => {
-                custom_resolution::create_and_apply_prepared_custom_mode(
+                let actual = custom_resolution::create_and_apply_prepared_custom_mode(
                     *display_id,
                     spec,
                     &expected,
                 )?;
-                if let Err(error) = custom_resolution::revert_custom_display_trial(*display_id) {
-                    let cleanup = custom_resolution::delete_custom_mode(*display_id, &expected);
+                let display_frequency = round_refresh_rate(RationalRefreshRate {
+                    numerator: actual.physical_refresh_millihz,
+                    denominator: 1000,
+                })?;
+                let windows_mode = AvailableDisplayMode {
+                    width: actual.width,
+                    height: actual.height,
+                    bits_per_pixel,
+                    display_frequency,
+                };
+                if let Err(error) =
+                    display::validate_display_mode_for_device(&gdi_device_name, windows_mode)
+                {
+                    let cleanup = custom_resolution::delete_custom_mode(*display_id, &actual);
                     return match cleanup {
                         Ok(()) => Err(error).context(
-                            "NVIDIA custom mode 已保存但撤销 trial 失败；保存项已删除",
+                            "NVIDIA custom timing 已保存，但逻辑分辨率未发布到 Windows；保存项已删除",
                         ),
                         Err(cleanup_error) => bail!(
-                            "NVIDIA custom mode 已保存但撤销 trial 失败: {error:#}；删除保存项也失败: {cleanup_error:#}"
+                            "NVIDIA custom timing 已保存，但逻辑分辨率未发布到 Windows: {error:#}；删除保存项也失败: {cleanup_error:#}"
                         ),
                     };
                 }
-                Ok(BackendMode::Nvidia(expected))
+                Ok(BackendMode::Nvidia(actual))
             }
             #[cfg(windows)]
             (
@@ -402,7 +646,8 @@ fn catalog_for_session(session: &mut PrimarySession) -> Result<DriverModeCatalog
     validate_registry(&registry)?;
     let registry_target = session.registry_target();
     let modes = session.enumerate_modes()?;
-    let changed = reconcile_registry(&mut registry, &registry_target, &modes);
+    let available = display::enumerate_display_modes(&session.target.gdi_device_name)?;
+    let changed = reconcile_registry(&mut registry, &registry_target, &modes, &available);
     if changed {
         save_registry_to_path(&registry_path, &registry)?;
     }
@@ -422,15 +667,26 @@ fn catalog_for_session(session: &mut PrimarySession) -> Result<DriverModeCatalog
                 vendor: session.target.vendor,
                 width,
                 height,
+                bits_per_pixel: session.bits_per_pixel,
                 refresh_numerator: refresh.numerator,
                 refresh_denominator: refresh.denominator,
                 refresh_label: format_refresh_rate(refresh),
                 owned_by_valstretch: owned,
+                registered_existing: false,
             }
         })
         .collect::<Vec<_>>();
-    descriptors.sort_by_key(|mode| (mode.width, mode.height, mode.refresh_numerator));
+    append_registered_existing_modes(
+        &mut descriptors,
+        &registry,
+        &registry_target,
+        &available,
+        session.target.vendor,
+    )?;
     ensure_unique_ids(&descriptors)?;
+    sort_modes_newest_first(&mut descriptors, &registry, &registry_target);
+    let saved_order = load_mode_order_from_path(&mode_order_path()?)?;
+    apply_saved_mode_order(&mut descriptors, &saved_order);
     Ok(DriverModeCatalog {
         target: session.target.clone(),
         modes: descriptors,
@@ -456,8 +712,8 @@ fn open_primary_session() -> Result<PrimarySession> {
             backend: BackendSession::Nvidia {
                 display_id,
                 depth: probe.bits_per_pixel,
-                refresh_rate: probe.refresh_rate,
             },
+            bits_per_pixel: probe.bits_per_pixel,
         });
     }
 
@@ -475,14 +731,10 @@ fn open_primary_session() -> Result<PrimarySession> {
             .with_context(|| {
                 format!("主显示器不是可用的 NVIDIA 目标（{nvidia_error}），AMD 映射也失败")
             })?;
-        let refresh_hz = round_refresh_rate(probe.refresh_rate)?;
         Ok(PrimarySession {
             target: public_target(&probe, GpuVendor::Amd),
-            backend: BackendSession::Amd {
-                adl,
-                target,
-                refresh_hz,
-            },
+            backend: BackendSession::Amd { adl, target },
+            bits_per_pixel: probe.bits_per_pixel,
         })
     }
 
@@ -522,15 +774,44 @@ fn validate_requests(requests: &[CustomModeRequest]) -> Result<()> {
                 request.height
             );
         }
+        if let Some(refresh_hz) = request.refresh_hz {
+            if !(1..=1000).contains(&refresh_hz) {
+                bail!("custom mode 刷新率必须在 1..=1000 Hz，当前为 {refresh_hz} Hz");
+            }
+        }
         if !seen.insert(*request) {
             bail!(
-                "待创建列表包含重复分辨率: {}x{}",
+                "待创建列表包含重复模式: {}x{}",
                 request.width,
                 request.height
             );
         }
     }
     Ok(())
+}
+
+fn resolve_requests(
+    requests: &[CustomModeRequest],
+    current_refresh_hz: u32,
+) -> Result<Vec<ResolvedCustomModeRequest>> {
+    if !(1..=1000).contains(&current_refresh_hz) {
+        bail!("主显示器刷新率必须在 1..=1000 Hz，当前为 {current_refresh_hz} Hz");
+    }
+
+    let mut resolved = Vec::with_capacity(requests.len());
+    let mut seen = HashSet::with_capacity(requests.len());
+    for request in requests {
+        let request = ResolvedCustomModeRequest {
+            width: request.width,
+            height: request.height,
+            refresh_hz: request.refresh_hz.unwrap_or(current_refresh_hz),
+        };
+        // 预设与自定义项解析后完全相同时自动去重；不同刷新率仍是不同模式。
+        if seen.insert(request) {
+            resolved.push(request);
+        }
+    }
+    Ok(resolved)
 }
 
 fn round_refresh_rate(refresh: RationalRefreshRate) -> Result<u32> {
@@ -547,15 +828,117 @@ fn round_refresh_rate(refresh: RationalRefreshRate) -> Result<u32> {
     Ok(rounded)
 }
 
-fn format_refresh_rate(refresh: RationalRefreshRate) -> String {
-    if refresh.denominator == 0 {
-        return "invalid".to_string();
+fn append_registered_existing_modes(
+    descriptors: &mut Vec<CustomModeDescriptor>,
+    registry: &CustomModeRegistry,
+    target: &RegistryTarget,
+    available: &[AvailableDisplayMode],
+    vendor: GpuVendor,
+) -> Result<()> {
+    for entry in registry
+        .entries
+        .iter()
+        .filter(|entry| entry.target == *target)
+    {
+        let ModeIdentity::Existing(identity) = &entry.identity else {
+            continue;
+        };
+        let Some(mode) = available
+            .iter()
+            .find(|mode| ExistingModeIdentity::from(**mode) == *identity)
+        else {
+            continue;
+        };
+        let already_listed = descriptors.iter().any(|descriptor| {
+            descriptor.width == mode.width
+                && descriptor.height == mode.height
+                && descriptor.bits_per_pixel == mode.bits_per_pixel
+                && round_refresh_rate(RationalRefreshRate {
+                    numerator: descriptor.refresh_numerator,
+                    denominator: descriptor.refresh_denominator,
+                })
+                .is_ok_and(|frequency| frequency == mode.display_frequency)
+        });
+        if already_listed {
+            continue;
+        }
+        let refresh = RationalRefreshRate {
+            numerator: mode.display_frequency,
+            denominator: 1,
+        };
+        descriptors.push(CustomModeDescriptor {
+            id: stable_mode_id(&entry.identity),
+            vendor,
+            width: mode.width,
+            height: mode.height,
+            bits_per_pixel: mode.bits_per_pixel,
+            refresh_numerator: refresh.numerator,
+            refresh_denominator: refresh.denominator,
+            refresh_label: format_refresh_rate(refresh),
+            owned_by_valstretch: false,
+            registered_existing: true,
+        });
     }
-    let hz = refresh.numerator as f64 / refresh.denominator as f64;
-    if (hz - hz.round()).abs() < 0.0005 {
-        format!("{hz:.0} Hz")
-    } else {
-        format!("{hz:.3} Hz")
+    Ok(())
+}
+
+fn available_mode_matches_request(
+    mode: &AvailableDisplayMode,
+    request: ResolvedCustomModeRequest,
+    bits_per_pixel: u32,
+) -> bool {
+    mode.width == request.width
+        && mode.height == request.height
+        && mode.bits_per_pixel == bits_per_pixel
+        && mode.display_frequency == request.refresh_hz
+}
+
+fn partition_creation_requests(
+    requests: &[ResolvedCustomModeRequest],
+    available: &[AvailableDisplayMode],
+    bits_per_pixel: u32,
+) -> (Vec<ResolvedCustomModeRequest>, Vec<AvailableDisplayMode>) {
+    let mut missing = Vec::new();
+    let mut reused = Vec::new();
+    for request in requests {
+        match available
+            .iter()
+            .copied()
+            .find(|mode| available_mode_matches_request(mode, *request, bits_per_pixel))
+        {
+            Some(mode) => reused.push(mode),
+            None => missing.push(*request),
+        }
+    }
+    (missing, reused)
+}
+
+fn register_reused_modes(
+    registry: &mut CustomModeRegistry,
+    target: &RegistryTarget,
+    reused_modes: &[AvailableDisplayMode],
+) -> (usize, usize) {
+    let mut reused_count = 0;
+    let mut already_added_count = 0;
+    for mode in reused_modes {
+        let entry = RegistryEntry {
+            target: target.clone(),
+            identity: ModeIdentity::Existing((*mode).into()),
+        };
+        if registry.entries.contains(&entry) {
+            already_added_count += 1;
+        } else {
+            registry.entries.push(entry);
+            reused_count += 1;
+        }
+    }
+    (reused_count, already_added_count)
+}
+
+fn format_refresh_rate(refresh: RationalRefreshRate) -> String {
+    match round_refresh_rate(refresh) {
+        Ok(refresh_hz) => format!("{refresh_hz} Hz"),
+        Err(_) => "invalid".to_string(),
     }
 }
 
@@ -568,6 +951,7 @@ fn stable_mode_id(identity: &ModeIdentity) -> String {
         ModeIdentity::Nvidia(_) => format!("nvidia-{hash:016x}"),
         #[cfg(windows)]
         ModeIdentity::Amd(_) => format!("amd-{hash:016x}"),
+        ModeIdentity::Existing(_) => format!("existing-{hash:016x}"),
     }
 }
 
@@ -581,9 +965,65 @@ fn ensure_unique_ids(modes: &[CustomModeDescriptor]) -> Result<()> {
     Ok(())
 }
 
+fn sort_modes_newest_first(
+    modes: &mut [CustomModeDescriptor],
+    registry: &CustomModeRegistry,
+    target: &RegistryTarget,
+) {
+    let registry_positions = registry
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.target == *target)
+        .map(|(index, entry)| (stable_mode_id(&entry.identity), index))
+        .collect::<HashMap<_, _>>();
+    let discovery_positions = modes
+        .iter()
+        .enumerate()
+        .map(|(index, mode)| (mode.id.clone(), index))
+        .collect::<HashMap<_, _>>();
+
+    modes.sort_by(|a, b| {
+        match (
+            registry_positions.get(&a.id),
+            registry_positions.get(&b.id),
+        ) {
+            (Some(a), Some(b)) => b.cmp(a),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => discovery_positions[&b.id].cmp(&discovery_positions[&a.id]),
+        }
+    });
+}
+
+fn apply_saved_mode_order(modes: &mut [CustomModeDescriptor], order: &DriverModeOrder) {
+    let saved_positions = order
+        .mode_ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id.as_str(), index))
+        .collect::<HashMap<_, _>>();
+
+    // 新创建或新发现的模式不在保存顺序中，保持默认创建顺序并整体置顶。
+    modes.sort_by(
+        |a, b| match (saved_positions.get(a.id.as_str()), saved_positions.get(b.id.as_str())) {
+            (Some(a), Some(b)) => a.cmp(b),
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (None, None) => std::cmp::Ordering::Equal,
+        },
+    );
+}
+
 fn registry_path() -> Result<PathBuf> {
     dirs::config_dir()
         .map(|root| root.join("valstretch").join(REGISTRY_FILE_NAME))
+        .context("无法获取用户配置目录")
+}
+
+fn mode_order_path() -> Result<PathBuf> {
+    dirs::config_dir()
+        .map(|root| root.join("valstretch").join(MODE_ORDER_FILE_NAME))
         .context("无法获取用户配置目录")
 }
 
@@ -610,6 +1050,49 @@ fn save_registry_to_path(path: &Path, registry: &CustomModeRegistry) -> Result<(
         .with_context(|| format!("保存 custom mode registry 失败: {}", path.display()))
 }
 
+fn load_mode_order_from_path(path: &Path) -> Result<DriverModeOrder> {
+    if !path.exists() {
+        return Ok(DriverModeOrder::default());
+    }
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("读取 driver mode 排序失败: {}", path.display()))?;
+    let order = serde_json::from_str(&text)
+        .with_context(|| format!("解析 driver mode 排序失败: {}", path.display()))?;
+    validate_mode_order(&order)?;
+    Ok(order)
+}
+
+fn save_mode_order_to_path(path: &Path, order: &DriverModeOrder) -> Result<()> {
+    validate_mode_order(order)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("创建 driver mode 排序目录失败: {}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(order).context("序列化 driver mode 排序失败")?;
+    fs::write(path, text)
+        .with_context(|| format!("保存 driver mode 排序失败: {}", path.display()))
+}
+
+fn validate_mode_order(order: &DriverModeOrder) -> Result<()> {
+    if order.schema_version != MODE_ORDER_SCHEMA_VERSION {
+        bail!(
+            "driver mode 排序 schema 不兼容: expected {}, actual {}",
+            MODE_ORDER_SCHEMA_VERSION,
+            order.schema_version
+        );
+    }
+    let mut unique = HashSet::with_capacity(order.mode_ids.len());
+    for id in &order.mode_ids {
+        if id.is_empty() {
+            bail!("driver mode 排序包含空 ID");
+        }
+        if !unique.insert(id) {
+            bail!("driver mode 排序包含重复 ID: {id}");
+        }
+    }
+    Ok(())
+}
+
 fn validate_registry(registry: &CustomModeRegistry) -> Result<()> {
     if registry.schema_version != REGISTRY_SCHEMA_VERSION {
         bail!(
@@ -633,17 +1116,99 @@ fn reconcile_registry(
     registry: &mut CustomModeRegistry,
     target: &RegistryTarget,
     modes: &[BackendMode],
+    available: &[AvailableDisplayMode],
 ) -> bool {
     let before = registry.entries.len();
     registry.entries.retain(|entry| {
-        entry.target != *target || modes.iter().any(|mode| mode.identity() == entry.identity)
+        entry.target != *target
+            || match &entry.identity {
+                ModeIdentity::Existing(identity) => available
+                    .iter()
+                    .any(|mode| ExistingModeIdentity::from(*mode) == *identity),
+                _ => modes.iter().any(|mode| mode.identity() == entry.identity),
+            }
     });
     registry.entries.len() != before
+}
+
+fn unregister_existing_mode(
+    registry: &mut CustomModeRegistry,
+    target: &RegistryTarget,
+    mode_id: &str,
+) -> Result<()> {
+    let matches = registry
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            (entry.target == *target
+                && matches!(entry.identity, ModeIdentity::Existing(_))
+                && stable_mode_id(&entry.identity) == mode_id)
+                .then_some(index)
+        })
+        .collect::<Vec<_>>();
+    let [index] = matches.as_slice() else {
+        bail!(
+            "驱动已有模式 ID 应精确匹配 1 个 ValStretch 登记项，实际为 {}",
+            matches.len()
+        );
+    };
+    registry.entries.remove(*index);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_registry_target() -> RegistryTarget {
+        RegistryTarget {
+            vendor: GpuVendor::Nvidia,
+            gdi_device_name: r"\\.\DISPLAY1".to_string(),
+            monitor_device_path: "monitor-path".to_string(),
+        }
+    }
+
+    fn registry_with_existing_mode(mode: AvailableDisplayMode) -> CustomModeRegistry {
+        CustomModeRegistry {
+            schema_version: REGISTRY_SCHEMA_VERSION,
+            entries: vec![RegistryEntry {
+                target: test_registry_target(),
+                identity: ModeIdentity::Existing(mode.into()),
+            }],
+        }
+    }
+
+    fn test_mode_descriptor(id: String, width: u32, height: u32) -> CustomModeDescriptor {
+        CustomModeDescriptor {
+            id,
+            vendor: GpuVendor::Nvidia,
+            width,
+            height,
+            bits_per_pixel: 32,
+            refresh_numerator: 240,
+            refresh_denominator: 1,
+            refresh_label: "240 Hz".to_string(),
+            owned_by_valstretch: true,
+            registered_existing: false,
+        }
+    }
+
+    fn test_driver_target(
+        width: u32,
+        height: u32,
+        refresh_rate: RationalRefreshRate,
+    ) -> DriverDisplayTarget {
+        DriverDisplayTarget {
+            vendor: GpuVendor::Nvidia,
+            gdi_device_name: r"\\.\DISPLAY1".to_string(),
+            monitor_name: "Test Monitor".to_string(),
+            current_width: width,
+            current_height: height,
+            refresh_rate,
+            monitor_device_path: "monitor-path".to_string(),
+        }
+    }
 
     #[test]
     fn rejects_duplicate_batch_requests() {
@@ -678,6 +1243,488 @@ mod tests {
     }
 
     #[test]
+    fn refresh_labels_are_displayed_as_integers() {
+        assert_eq!(
+            format_refresh_rate(RationalRefreshRate {
+                numerator: 239_992,
+                denominator: 1_000,
+            }),
+            "240 Hz"
+        );
+        assert_eq!(
+            format_refresh_rate(RationalRefreshRate {
+                numerator: 143_500,
+                denominator: 1_000,
+            }),
+            "144 Hz"
+        );
+    }
+
+    #[test]
+    fn default_mode_order_places_latest_registry_entry_first() {
+        let target = test_registry_target();
+        let older_identity = ModeIdentity::Existing(
+            AvailableDisplayMode {
+                width: 1440,
+                height: 1080,
+                bits_per_pixel: 32,
+                display_frequency: 240,
+            }
+            .into(),
+        );
+        let newer_identity = ModeIdentity::Existing(
+            AvailableDisplayMode {
+                width: 1980,
+                height: 1440,
+                bits_per_pixel: 32,
+                display_frequency: 240,
+            }
+            .into(),
+        );
+        let registry = CustomModeRegistry {
+            schema_version: REGISTRY_SCHEMA_VERSION,
+            entries: vec![
+                RegistryEntry {
+                    target: target.clone(),
+                    identity: older_identity.clone(),
+                },
+                RegistryEntry {
+                    target: target.clone(),
+                    identity: newer_identity.clone(),
+                },
+            ],
+        };
+        let older_id = stable_mode_id(&older_identity);
+        let newer_id = stable_mode_id(&newer_identity);
+        let mut modes = vec![
+            test_mode_descriptor(older_id.clone(), 1440, 1080),
+            test_mode_descriptor("nvidia-external".to_string(), 1280, 960),
+            test_mode_descriptor(newer_id.clone(), 1980, 1440),
+        ];
+
+        sort_modes_newest_first(&mut modes, &registry, &target);
+
+        assert_eq!(
+            modes.iter().map(|mode| mode.id.as_str()).collect::<Vec<_>>(),
+            vec![newer_id.as_str(), older_id.as_str(), "nvidia-external"]
+        );
+    }
+
+    #[test]
+    fn saved_drag_order_is_preserved_and_new_modes_are_prepended() {
+        let mut modes = vec![
+            test_mode_descriptor("new".to_string(), 1980, 1440),
+            test_mode_descriptor("older".to_string(), 1440, 1080),
+            test_mode_descriptor("oldest".to_string(), 1280, 960),
+        ];
+        let order = DriverModeOrder {
+            schema_version: MODE_ORDER_SCHEMA_VERSION,
+            mode_ids: vec!["oldest".to_string(), "older".to_string()],
+        };
+
+        apply_saved_mode_order(&mut modes, &order);
+
+        assert_eq!(
+            modes.iter().map(|mode| mode.id.as_str()).collect::<Vec<_>>(),
+            vec!["new", "oldest", "older"]
+        );
+    }
+
+    #[test]
+    fn mode_order_round_trip_is_strict() {
+        let path = std::env::temp_dir().join(format!(
+            "valstretch-driver-mode-order-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let order = DriverModeOrder {
+            schema_version: MODE_ORDER_SCHEMA_VERSION,
+            mode_ids: vec!["newer".to_string(), "older".to_string()],
+        };
+
+        save_mode_order_to_path(&path, &order).unwrap();
+        assert_eq!(load_mode_order_from_path(&path).unwrap(), order);
+        fs::remove_file(&path).unwrap();
+
+        let invalid = DriverModeOrder {
+            schema_version: MODE_ORDER_SCHEMA_VERSION,
+            mode_ids: vec!["duplicate".to_string(), "duplicate".to_string()],
+        };
+        assert!(validate_mode_order(&invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("重复"));
+    }
+
+    #[test]
+    fn custom_refresh_override_is_resolved_per_mode() {
+        let requests = [
+            CustomModeRequest::new(1440, 1080),
+            CustomModeRequest::with_refresh_rate(1280, 960, 144),
+        ];
+
+        assert_eq!(
+            resolve_requests(&requests, 240).unwrap(),
+            vec![
+                ResolvedCustomModeRequest {
+                    width: 1440,
+                    height: 1080,
+                    refresh_hz: 240,
+                },
+                ResolvedCustomModeRequest {
+                    width: 1280,
+                    height: 960,
+                    refresh_hz: 144,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn resolved_requests_deduplicate_only_the_same_refresh_rate() {
+        let requests = [
+            CustomModeRequest::new(1440, 1080),
+            CustomModeRequest::with_refresh_rate(1440, 1080, 240),
+            CustomModeRequest::with_refresh_rate(1440, 1080, 144),
+        ];
+
+        assert_eq!(
+            resolve_requests(&requests, 240).unwrap(),
+            vec![
+                ResolvedCustomModeRequest {
+                    width: 1440,
+                    height: 1080,
+                    refresh_hz: 240,
+                },
+                ResolvedCustomModeRequest {
+                    width: 1440,
+                    height: 1080,
+                    refresh_hz: 144,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_custom_refresh_outside_driver_range() {
+        let error =
+            validate_requests(&[CustomModeRequest::with_refresh_rate(1440, 1080, 0)]).unwrap_err();
+
+        assert!(error.to_string().contains("1..=1000"));
+    }
+
+    #[test]
+    fn existing_windows_mode_matches_creation_request() {
+        let mode = AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        };
+
+        assert!(available_mode_matches_request(
+            &mode,
+            ResolvedCustomModeRequest {
+                width: 1440,
+                height: 1080,
+                refresh_hz: 240,
+            },
+            32,
+        ));
+        assert!(!available_mode_matches_request(
+            &mode,
+            ResolvedCustomModeRequest {
+                width: 1440,
+                height: 1080,
+                refresh_hz: 239,
+            },
+            32,
+        ));
+        assert!(!available_mode_matches_request(
+            &mode,
+            ResolvedCustomModeRequest {
+                width: 1440,
+                height: 1080,
+                refresh_hz: 240,
+            },
+            16,
+        ));
+    }
+
+    #[test]
+    fn existing_windows_mode_is_reused_without_custom_creation() {
+        let requests = [ResolvedCustomModeRequest {
+            width: 1440,
+            height: 1080,
+            refresh_hz: 240,
+        }];
+        let available = [AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        }];
+
+        let (missing, reused) = partition_creation_requests(&requests, &available, 32);
+
+        assert!(missing.is_empty());
+        assert_eq!(reused, available);
+    }
+
+    #[test]
+    fn first_registration_of_existing_windows_mode_counts_as_reused() {
+        let mode = AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        };
+        let target = test_registry_target();
+        let mut registry = CustomModeRegistry::default();
+
+        let (reused_count, already_added_count) =
+            register_reused_modes(&mut registry, &target, &[mode]);
+
+        assert_eq!((reused_count, already_added_count), (1, 0));
+        assert_eq!(registry, registry_with_existing_mode(mode));
+    }
+
+    #[test]
+    fn repeated_registration_of_existing_windows_mode_counts_as_already_added() {
+        let mode = AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        };
+        let target = test_registry_target();
+        let mut registry = registry_with_existing_mode(mode);
+        let original = registry.clone();
+
+        let (reused_count, already_added_count) =
+            register_reused_modes(&mut registry, &target, &[mode]);
+
+        assert_eq!((reused_count, already_added_count), (0, 1));
+        assert_eq!(registry, original);
+    }
+
+    #[test]
+    fn reused_mode_registration_reports_new_and_duplicate_entries_separately() {
+        let existing = AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        };
+        let new = AvailableDisplayMode {
+            width: 1280,
+            height: 960,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        };
+        let target = test_registry_target();
+        let mut registry = registry_with_existing_mode(existing);
+
+        let (reused_count, already_added_count) =
+            register_reused_modes(&mut registry, &target, &[existing, new]);
+
+        assert_eq!((reused_count, already_added_count), (1, 1));
+        assert_eq!(registry.entries.len(), 2);
+        validate_registry(&registry).unwrap();
+    }
+
+    #[test]
+    fn windows_modes_are_hidden_until_user_adds_them() {
+        let available = [AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        }];
+        let mut descriptors = Vec::new();
+        let registry = CustomModeRegistry::default();
+        let target = test_registry_target();
+
+        append_registered_existing_modes(
+            &mut descriptors,
+            &registry,
+            &target,
+            &available,
+            GpuVendor::Nvidia,
+        )
+        .unwrap();
+
+        assert!(descriptors.is_empty());
+    }
+
+    #[test]
+    fn user_added_windows_mode_is_listed_as_registered_existing() {
+        let available = [AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        }];
+        let registry = registry_with_existing_mode(available[0]);
+        let target = test_registry_target();
+        let mut descriptors = Vec::new();
+
+        append_registered_existing_modes(
+            &mut descriptors,
+            &registry,
+            &target,
+            &available,
+            GpuVendor::Nvidia,
+        )
+        .unwrap();
+
+        assert_eq!(descriptors.len(), 1);
+        assert_eq!((descriptors[0].width, descriptors[0].height), (1440, 1080));
+        assert_eq!(descriptors[0].bits_per_pixel, 32);
+        assert!(!descriptors[0].owned_by_valstretch);
+        assert!(descriptors[0].registered_existing);
+        assert!(descriptors[0].id.starts_with("existing-"));
+    }
+
+    #[test]
+    fn registered_existing_mode_does_not_require_custom_catalog_publication() {
+        let mut descriptor = CustomModeDescriptor {
+            id: "existing-test".to_string(),
+            vendor: GpuVendor::Nvidia,
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            refresh_numerator: 240,
+            refresh_denominator: 1,
+            refresh_label: "240 Hz".to_string(),
+            owned_by_valstretch: false,
+            registered_existing: true,
+        };
+
+        assert!(!descriptor.requires_custom_mode_publication());
+
+        descriptor.registered_existing = false;
+        assert!(descriptor.requires_custom_mode_publication());
+    }
+
+    #[test]
+    fn active_mode_cannot_be_deleted() {
+        let target = test_driver_target(
+            1440,
+            1080,
+            RationalRefreshRate {
+                numerator: 239_992,
+                denominator: 1_000,
+            },
+        );
+        let mode = CustomModeDescriptor {
+            id: "existing-active".to_string(),
+            vendor: GpuVendor::Nvidia,
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            refresh_numerator: 240,
+            refresh_denominator: 1,
+            refresh_label: "240 Hz".to_string(),
+            owned_by_valstretch: false,
+            registered_existing: true,
+        };
+        assert!(mode.is_active_on(&target));
+        let catalog = DriverModeCatalog {
+            target,
+            modes: vec![mode],
+        };
+
+        assert!(ensure_catalog_mode_deletable(&catalog, "existing-active")
+            .unwrap_err()
+            .to_string()
+            .contains("正在使用"));
+
+        let mut inactive_catalog = catalog;
+        inactive_catalog.target.current_width = 2560;
+        inactive_catalog.target.current_height = 1440;
+        assert!(ensure_catalog_mode_deletable(&inactive_catalog, "existing-active").is_ok());
+    }
+
+    #[test]
+    fn registered_existing_mode_is_removed_only_for_current_target() {
+        let mode = AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        };
+        let target = test_registry_target();
+        let other_target = RegistryTarget {
+            monitor_device_path: "other-monitor-path".to_string(),
+            ..target.clone()
+        };
+        let identity = ModeIdentity::Existing(mode.into());
+        let mut registry = CustomModeRegistry {
+            schema_version: REGISTRY_SCHEMA_VERSION,
+            entries: vec![
+                RegistryEntry {
+                    target: target.clone(),
+                    identity: identity.clone(),
+                },
+                RegistryEntry {
+                    target: other_target.clone(),
+                    identity: identity.clone(),
+                },
+            ],
+        };
+
+        unregister_existing_mode(&mut registry, &target, &stable_mode_id(&identity)).unwrap();
+
+        assert_eq!(
+            registry.entries,
+            vec![RegistryEntry {
+                target: other_target,
+                identity,
+            }]
+        );
+    }
+
+    #[test]
+    fn custom_mode_takes_precedence_over_same_windows_mode() {
+        let mut descriptors = vec![CustomModeDescriptor {
+            id: "nvidia-custom".to_string(),
+            vendor: GpuVendor::Nvidia,
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            refresh_numerator: 239_992,
+            refresh_denominator: 1000,
+            refresh_label: "240 Hz".to_string(),
+            owned_by_valstretch: true,
+            registered_existing: false,
+        }];
+        let available = [AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        }];
+        let registry = registry_with_existing_mode(available[0]);
+        let target = test_registry_target();
+
+        append_registered_existing_modes(
+            &mut descriptors,
+            &registry,
+            &target,
+            &available,
+            GpuVendor::Nvidia,
+        )
+        .unwrap();
+
+        assert_eq!(descriptors.len(), 1);
+        assert!(!descriptors[0].registered_existing);
+    }
+
+    #[test]
     fn registry_rejects_unknown_schema() {
         let registry = CustomModeRegistry {
             schema_version: 99,
@@ -699,7 +1746,12 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let registry = CustomModeRegistry::default();
+        let registry = registry_with_existing_mode(AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        });
         save_registry_to_path(&path, &registry).unwrap();
         assert_eq!(load_registry_from_path(&path).unwrap(), registry);
         fs::remove_file(path).unwrap();
@@ -711,5 +1763,56 @@ mod tests {
     fn primary_driver_service_read_only_probe() {
         let catalog = enumerate_primary_modes().expect("enumerate primary driver custom modes");
         eprintln!("catalog={catalog:#?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "compares the installed driver custom catalog with Windows display modes"]
+    fn primary_1980_mode_publication_read_only_probe() {
+        let mut session = open_primary_session().expect("open primary driver session");
+        let custom_modes = session
+            .enumerate_modes()
+            .expect("enumerate driver custom modes");
+        let windows_modes = display::enumerate_display_modes(&session.target.gdi_device_name)
+            .expect("enumerate Windows display modes");
+
+        let relevant_custom = custom_modes
+            .iter()
+            .filter(|mode| {
+                let (width, height) = mode.dimensions();
+                height == 1440 && (width == 1980 || width == 1984)
+            })
+            .collect::<Vec<_>>();
+        let relevant_windows = windows_modes
+            .iter()
+            .filter(|mode| mode.height == 1440 && (mode.width == 1980 || mode.width == 1984))
+            .collect::<Vec<_>>();
+
+        eprintln!("target={:#?}", session.target);
+        eprintln!("custom={relevant_custom:#?}");
+        eprintln!("windows={relevant_windows:#?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "tests the installed driver acceptance of the primary 1440x1080 mode"]
+    fn primary_existing_1440_mode_read_only_probe() {
+        let session = open_primary_session().expect("open primary driver session");
+        let frequency = round_refresh_rate(session.target.refresh_rate).expect("round refresh");
+        let request = ResolvedCustomModeRequest {
+            width: 1440,
+            height: 1080,
+            refresh_hz: frequency,
+        };
+        let available = display::enumerate_display_modes(&session.target.gdi_device_name)
+            .expect("enumerate Windows display modes");
+        let mode = available
+            .into_iter()
+            .find(|mode| available_mode_matches_request(mode, request, session.bits_per_pixel))
+            .expect("1440x1080 mode at the current refresh must already exist");
+
+        display::validate_display_mode_for_device(&session.target.gdi_device_name, mode)
+            .expect("driver must accept the exact existing mode");
+        eprintln!("validated existing mode: {mode:?}");
     }
 }

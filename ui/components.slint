@@ -1,6 +1,7 @@
 // 可复用的主题化组件，组件拆分与
 // TouchArea 悬停 / 按下反馈、animate 过渡、选中态等交互写法。
 
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 // 字段小标题：低对比度小号文本，用于分区标签（如「目标分辨率」「屏幕通知」）。
@@ -11,36 +12,110 @@ export component FieldLabel inherits Text {
     font-family: Theme.font-family;
 }
 
+// 只读、可选区复制的运行日志视图。使用原生 TextInput 保留鼠标拖选、Ctrl+C 与
+// 文本光标行为，外层滚动和视觉样式继续跟随应用主题。
+export component SelectableLogView inherits Rectangle {
+    in property <string> text;
+    out property <bool> has-focus: log-input.has-focus;
+
+    forward-focus: log-input;
+    background: Theme.surface;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: root.has-focus ? Theme.border-highlight : Theme.border;
+    clip: true;
+
+    animate border-color { duration: Theme.motion-120; easing: ease-out; }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: @tr("Copy");
+                enabled: !root.text.is-empty;
+                activated => { log-input.copy(); }
+            }
+            MenuItem {
+                title: @tr("Select All");
+                enabled: !root.text.is-empty;
+                activated => { log-input.select-all(); }
+            }
+        }
+
+        log-scroll := ScrollView {
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            height: parent.height - 16px;
+            viewport-width: self.visible-width;
+            viewport-height: max(self.visible-height, log-input.preferred-height);
+
+            log-input := TextInput {
+                text: root.text;
+                color: Theme.text-secondary;
+                font-size: Theme.fs-small;
+                font-family: Theme.font-family;
+                selection-background-color: Theme.accent-soft;
+                selection-foreground-color: Theme.accent-text;
+                read-only: true;
+                single-line: false;
+                wrap: word-wrap;
+                page-height: log-scroll.visible-height;
+                accessible-role: none;
+
+                cursor-position-changed(position) => {
+                    if (position.y + log-scroll.viewport-y < 8px) {
+                        log-scroll.viewport-y = min(0px, max(log-scroll.visible-height - self.height, -position.y + 8px));
+                    } else if (position.y + log-scroll.viewport-y > log-scroll.visible-height - 28px) {
+                        log-scroll.viewport-y = min(0px, max(log-scroll.visible-height - self.height, log-scroll.visible-height - position.y - 28px));
+                    }
+                }
+            }
+        }
+    }
+
+    accessible-role: text-input;
+    accessible-value: root.text;
+    accessible-read-only: true;
+}
+
 // 悬浮提示：内容绘制在同一窗口内，避免原生 PopupWindow 抢走图标的悬浮状态。
 export component Tips inherits Rectangle {
     in property <string> title;
     in property <string> text;
     in property <length> popup-x: 0px;
     in property <length> popup-width: 320px;
+    in property <length> anchor-height: 20px;
     // 提示卡固定高度（软渲染下不依赖自适应）；文字较长的使用点可调高，默认 64px。
     in property <length> popup-height: 64px;
     property <bool> hovered: touch.has-hover;
 
     width: 20px;
-    height: 20px;
-    border-radius: 10px;
-    background: root.hovered ? Theme.accent-soft : transparent;
+    height: root.anchor-height;
+    z: 1000;
 
-    animate background { duration: Theme.motion-100; easing: ease-out; }
+    indicator := Rectangle {
+        width: 20px;
+        height: 20px;
+        y: (root.height - self.height) / 2;
+        border-radius: 10px;
+        background: root.hovered ? Theme.accent-soft : transparent;
 
-    Text {
-        width: 100%;
-        height: 100%;
-        text: "\u{E946}";
-        color: root.hovered ? Theme.accent : Theme.text-muted;
-        font-size: 14px;
-        font-family: Theme.icon-font;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
+        animate background { duration: Theme.motion-100; easing: ease-out; }
 
-    touch := TouchArea {
-        mouse-cursor: help;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "\u{E946}";
+            color: root.hovered ? Theme.accent : Theme.text-muted;
+            font-size: 14px;
+            font-family: Theme.icon-font;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: help;
+        }
     }
 
     Rectangle {
@@ -151,6 +226,8 @@ export component ActionButton inherits Rectangle {
     in property <length> btn-height: 34px;     // 可选：放大为主 CTA（如 44px）
     callback clicked();
 
+    forward-focus: control-focus;
+
     property <bool> is-primary: kind == "primary";
     property <bool> clickable: root.force-touch-enabled || root.enabled;
     property <bool> hovered: touch.has-hover && root.clickable;
@@ -202,8 +279,15 @@ export component ActionButton inherits Rectangle {
         enabled: root.clickable;
         mouse-cursor: root.clickable ? pointer : default;
         clicked => {
+            control-focus.focus();
             root.clicked();
         }
+    }
+
+    control-focus := FocusScope {
+        x: 0px;
+        width: 0px;
+        enabled: root.clickable;
     }
 
     accessible-role: button;
@@ -537,7 +621,9 @@ export component CompactSpinBox inherits Rectangle {
     animate background, border-color { duration: Theme.motion-120; easing: ease-out; }
 
     changed value => {
-        root.set-text-to-value();
+        if !value-input.has-focus {
+            root.set-text-to-value();
+        }
     }
 
     function set-text-to-value() {
@@ -548,9 +634,16 @@ export component CompactSpinBox inherits Rectangle {
         root.value = min(root.maximum, max(root.minimum, new-value));
     }
 
-    function finish-editing() {
-        value-input.clear-focus();
+    function commit-input() {
+        if value-input.text.is-float() {
+            root.update-value(value-input.text.to-float());
+        }
         root.set-text-to-value();
+    }
+
+    public function finish-editing() {
+        root.commit-input();
+        value-input.clear-focus();
     }
 
     HorizontalLayout {
@@ -570,23 +663,16 @@ export component CompactSpinBox inherits Rectangle {
                 font-family: Theme.font-family;
                 vertical-alignment: center;
                 horizontal-alignment: left;
+                input-type: InputType.number;
                 enabled: root.enabled;
 
                 accepted => {
-                    root.set-text-to-value();
-                }
-
-                edited => {
-                    if self.text.is-float() {
-                        root.update-value(self.text.to-float());
-                    } else if self.text != "" {
-                        root.set-text-to-value();
-                    }
+                    root.finish-editing();
                 }
 
                 changed has-focus => {
                     if !self.has-focus {
-                        root.set-text-to-value();
+                        root.commit-input();
                     }
                 }
             }
@@ -621,6 +707,7 @@ export component CompactSpinBox inherits Rectangle {
                         enabled: root.enabled && root.value < root.maximum;
                         mouse-cursor: self.enabled ? pointer : default;
                         clicked => {
+                            value-input.focus();
                             root.finish-editing();
                             root.update-value(root.value + root.step);
                         }
@@ -646,6 +733,7 @@ export component CompactSpinBox inherits Rectangle {
                         enabled: root.enabled && root.value > root.minimum;
                         mouse-cursor: self.enabled ? pointer : default;
                         clicked => {
+                            value-input.focus();
                             root.finish-editing();
                             root.update-value(root.value - root.step);
                         }
@@ -663,6 +751,8 @@ export component CompactCheckBox inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled();
 
+    forward-focus: control-focus;
+
     height: 24px;
     opacity: root.enabled ? 1.0 : 0.55;
     background: transparent;
@@ -671,30 +761,34 @@ export component CompactCheckBox inherits Rectangle {
         spacing: 6px;
         alignment: start;
 
-        Rectangle {
+        indicator-layout := VerticalLayout {
             width: 16px;
-            height: 16px;
-            vertical-stretch: 0;
-            border-radius: 3px;
-            border-width: 1px;
-            border-color: root.checked ? Theme.accent : Theme.border-highlight;
-            background: root.checked ? Theme.accent : Theme.surface-inset;
-            animate background, border-color { duration: Theme.motion-100; easing: ease-out; }
+            alignment: center;
 
-            if root.checked: Text {
-                text: "\u{E73E}";
-                font-family: Theme.icon-font;
-                font-size: 10px;
-                color: Theme.accent-text;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: root.checked ? Theme.accent : Theme.border-highlight;
+                background: root.checked ? Theme.accent : Theme.control-inset;
+                animate background, border-color { duration: Theme.motion-100; easing: ease-out; }
+
+                if root.checked: Text {
+                    text: "\u{E73E}";
+                    font-family: Theme.icon-font;
+                    font-size: 10px;
+                    color: Theme.accent-text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
 
         Text {
             text: root.text;
             color: root.enabled ? Theme.text-secondary : Theme.text-muted;
-            font-size: Theme.fs-tiny;
+            font-size: Theme.fs-small;
             font-family: Theme.font-family;
             vertical-alignment: center;
             horizontal-stretch: 1;
@@ -706,9 +800,16 @@ export component CompactCheckBox inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => {
+            control-focus.focus();
             root.checked = !root.checked;
             root.toggled();
         }
+    }
+
+    control-focus := FocusScope {
+        x: 0px;
+        width: 0px;
+        enabled: root.enabled;
     }
 
     accessible-role: checkbox;
@@ -765,6 +866,7 @@ export component ToggleSwitch inherits Rectangle {
 export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <string> label: "";
+    in property <bool> enabled: true;
     in property <bool> danger: false;     // 关闭按钮：悬停变红
     in property <bool> active: false;     // 选中态：主色软底
     in property <bool> accent: false;     // 强调按钮：常态使用品牌红
@@ -772,10 +874,13 @@ export component IconButton inherits Rectangle {
     in property <length> icon-size: 14px;
     callback clicked();
 
+    forward-focus: control-focus;
+
     width: 28px;
     height: 28px;
     border-radius: 6px;
-    property <bool> hovered: touch.has-hover && !root.force-idle;
+    opacity: root.enabled ? 1.0 : 0.45;
+    property <bool> hovered: touch.has-hover && root.enabled && !root.force-idle;
     background: root.hovered
         ? (root.danger ? #e81123 : Theme.hover-bg)
         : (root.active ? Theme.accent-soft : transparent);
@@ -791,17 +896,26 @@ export component IconButton inherits Rectangle {
         text: root.icon;
         font-family: Theme.icon-font;
         font-size: root.icon-size;
-        color: (root.danger && root.hovered) ? #ffffff
+        color: !root.enabled ? Theme.text-muted
+            : (root.danger && root.hovered) ? #ffffff
             : (root.active || root.accent ? Theme.accent : Theme.text-secondary);
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => {
+            control-focus.focus();
             root.clicked();
         }
+    }
+
+    control-focus := FocusScope {
+        x: 0px;
+        width: 0px;
+        enabled: root.enabled;
     }
 
     accessible-role: button;
@@ -822,6 +936,10 @@ export component Toast inherits Rectangle {
     in property <string> text;
     in property <ToastKind> kind: info;
     in property <bool> shown: false;
+    // 软件渲染下回退字体的字形边界可能略高于测得的行框；在布局首选高度之外
+    // 额外保留 4px，并把基础卡片提高到 56px，确保首行上沿和末行下沿都不被裁切。
+    out property <length> content-height: max(56px, content-layout.preferred-height + 4px);
+    out property <bool> hovered: hover-area.has-hover || close-ta.has-hover;
     callback dismiss();
 
     // 强调色：info 用品牌红，其余用语义色。
@@ -857,12 +975,16 @@ export component Toast inherits Rectangle {
         clip: true;
         animate x { duration: Theme.motion-240; easing: ease-out; }
 
-        HorizontalLayout {
+        hover-area := TouchArea { }
+
+        content-layout := HorizontalLayout {
             padding-left: 10px;
             padding-right: 6px;
+            padding-top: 10px;
+            padding-bottom: 10px;
             spacing: 10px;
 
-            // 类型图标色块（垂直居中）
+            // 图标随通知内容区域垂直居中；多行文本增高时仍保持视觉平衡。
             VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 0;
@@ -872,6 +994,10 @@ export component Toast inherits Rectangle {
                     border-radius: Theme.radius-sm;
                     background: root.chip-bg;
                     Text {
+                        // 图标字体的字形边界可能超出自身行框；占满色块后再居中，避免 DPI
+                        // 缩放时错误 / 警告等外圈被裁掉。
+                        width: 100%;
+                        height: 100%;
                         text: root.icon;
                         font-family: Theme.icon-font;
                         font-size: 13px;
@@ -882,17 +1008,24 @@ export component Toast inherits Rectangle {
                 }
             }
 
-            Text {
-                text: root.text;
-                color: Theme.text-primary;
-                font-size: Theme.fs-body;
-                font-family: Theme.font-family;
-                vertical-alignment: center;
+            message-layout := VerticalLayout {
                 horizontal-stretch: 1;
-                overflow: elide;
+                padding-top: 2px;
+                padding-bottom: 2px;
+
+                Text {
+                    text: root.text;
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-body;
+                    font-family: Theme.font-family;
+                    vertical-alignment: center;
+                    // 通知包含路径或驱动标识时可能没有自然的单词边界，按字符换行才能保证
+                    // 所有内容都进入布局测量，不会再被省略号截断。
+                    wrap: char-wrap;
+                }
             }
 
-            // 关闭按钮（铺满高度，文字垂直居中）
+            // 关闭按钮占满内容高度，单行和多行通知中都保持垂直居中。
             close-ta := TouchArea {
                 width: 28px;
                 mouse-cursor: pointer;

@@ -5,8 +5,118 @@
 //!
 //! 结构体布局严格按 nvapi.h 转录；版本字段 = `sizeof | (ver << 16)`：若大小与驱动不符，
 //! NVAPI 会返回 INCOMPATIBLE_STRUCT_VERSION 而非崩溃。
+
+/// NVIDIA App 的桌面缩放方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalingMethod {
+    Fullscreen,
+    AspectRatio,
+    NoScaling,
+    IntegerScaling,
+}
+
+impl ScalingMethod {
+    /// 高级设置下拉框顺序：纵横比、无缩放、全屏幕、整数缩放。
+    pub const fn from_ui_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::AspectRatio),
+            1 => Some(Self::NoScaling),
+            2 => Some(Self::Fullscreen),
+            3 => Some(Self::IntegerScaling),
+            _ => None,
+        }
+    }
+
+    pub const fn ui_index(self) -> i32 {
+        match self {
+            Self::AspectRatio => 0,
+            Self::NoScaling => 1,
+            Self::Fullscreen => 2,
+            Self::IntegerScaling => 3,
+        }
+    }
+
+    const fn from_driver_value(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::Fullscreen),
+            2 => Some(Self::AspectRatio),
+            3 => Some(Self::NoScaling),
+            4 => Some(Self::IntegerScaling),
+            _ => None,
+        }
+    }
+
+    const fn driver_value(self) -> u32 {
+        match self {
+            Self::Fullscreen => 1,
+            Self::AspectRatio => 2,
+            Self::NoScaling => 3,
+            Self::IntegerScaling => 4,
+        }
+    }
+}
+
+impl Default for ScalingMethod {
+    fn default() -> Self {
+        Self::Fullscreen
+    }
+}
+
+/// NVIDIA App 中执行缩放的设备。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalingDevice {
+    Gpu,
+    Display,
+}
+
+impl ScalingDevice {
+    /// 高级设置下拉框顺序：GPU、屏幕。
+    pub const fn from_ui_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::Gpu),
+            1 => Some(Self::Display),
+            _ => None,
+        }
+    }
+
+    pub const fn ui_index(self) -> i32 {
+        match self {
+            Self::Gpu => 0,
+            Self::Display => 1,
+        }
+    }
+
+    const fn from_driver_value(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::Gpu),
+            2 => Some(Self::Display),
+            _ => None,
+        }
+    }
+
+    const fn driver_value(self) -> u32 {
+        match self {
+            Self::Gpu => 1,
+            Self::Display => 2,
+        }
+    }
+}
+
+impl Default for ScalingDevice {
+    fn default() -> Self {
+        Self::Gpu
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NvidiaScalingSettings {
+    pub method: ScalingMethod,
+    pub device: ScalingDevice,
+}
+
 #[cfg(windows)]
 mod imp {
+    use super::{NvidiaScalingSettings, ScalingDevice, ScalingMethod};
     use anyhow::{anyhow, bail, Result};
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
@@ -33,9 +143,6 @@ mod imp {
     const NVCPL_SETTING_TIMING_SCALING_OVERRIDE: u32 = 0x67;
     const NVCPL_EXECUTE_COMMIT: u32 = 0x1_0000;
     const NVCPL_OK: i32 = 0;
-    const NVCPL_SCALING_METHOD_FULLSCREEN: u32 = 1;
-    const NVCPL_SCALING_MODE_GPU: u32 = 1;
-
     #[repr(C)]
     struct NvCplDisplayAddress {
         gpu_index: u32,
@@ -155,6 +262,32 @@ mod imp {
                     1 => Ok(true),
                     _ => bail!("NvCplApiGetSetting({setting_id:#x}) 返回无效布尔值 {value}"),
                 }
+            }
+        }
+
+        fn primary_scaling_settings(&self) -> Result<NvCplScalingSettings> {
+            unsafe {
+                let mut address = NvCplDisplayAddress {
+                    gpu_index: 0,
+                    display_index: 0,
+                };
+                let mut value = NvCplScalingSettings {
+                    scaling_method: 0,
+                    scaling_mode: 0,
+                };
+                let status = (self.get_setting)(
+                    NVCPL_SCOPE_DISPLAY,
+                    &mut address,
+                    NVCPL_SETTING_TIMING_SCALING_ADVANCED,
+                    (&mut value as *mut NvCplScalingSettings).cast(),
+                    std::mem::size_of::<NvCplScalingSettings>(),
+                );
+                if status != NVCPL_OK {
+                    bail!(
+                        "NvCplApiGetSetting({NVCPL_SETTING_TIMING_SCALING_ADVANCED:#x}) 返回错误码 {status}"
+                    );
+                }
+                Ok(value)
             }
         }
 
@@ -410,13 +543,31 @@ mod imp {
 
     /// 把 NVIDIA App 主显示器缩放设置明确设为“全屏幕 + GPU”。
     fn set_primary_fullscreen_gpu_scaling() -> Result<()> {
+        set_primary_scaling_settings(NvidiaScalingSettings::default())
+    }
+
+    /// 写入 NVIDIA App 主 GPU、主显示器的缩放方式与缩放设备。
+    pub fn set_primary_scaling_settings(settings: NvidiaScalingSettings) -> Result<()> {
         unsafe {
             let session = NvCplSession::open()?;
-            let mut settings = NvCplScalingSettings {
-                scaling_method: NVCPL_SCALING_METHOD_FULLSCREEN,
-                scaling_mode: NVCPL_SCALING_MODE_GPU,
+            let mut raw = NvCplScalingSettings {
+                scaling_method: settings.method.driver_value(),
+                scaling_mode: settings.device.driver_value(),
             };
-            session.apply_primary_setting(NVCPL_SETTING_TIMING_SCALING_ADVANCED, &mut settings)
+            session.apply_primary_setting(NVCPL_SETTING_TIMING_SCALING_ADVANCED, &mut raw)
+        }
+    }
+
+    /// 读取 NVIDIA App 主 GPU、主显示器的缩放方式与缩放设备。
+    pub fn get_primary_scaling_settings() -> Result<NvidiaScalingSettings> {
+        unsafe {
+            let session = NvCplSession::open()?;
+            let raw = session.primary_scaling_settings()?;
+            let method = ScalingMethod::from_driver_value(raw.scaling_method)
+                .ok_or_else(|| anyhow!("NVIDIA App 返回未知缩放模式 {}", raw.scaling_method))?;
+            let device = ScalingDevice::from_driver_value(raw.scaling_mode)
+                .ok_or_else(|| anyhow!("NVIDIA App 返回未知缩放设备 {}", raw.scaling_mode))?;
+            Ok(NvidiaScalingSettings { method, device })
         }
     }
 
@@ -440,6 +591,7 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    use super::NvidiaScalingSettings;
     use anyhow::Result;
 
     pub fn set_fullscreen_scaling() -> Result<usize> {
@@ -454,9 +606,20 @@ mod imp {
     pub fn get_primary_scaling_override() -> Result<bool> {
         Ok(false)
     }
+
+    pub fn set_primary_scaling_settings(_settings: NvidiaScalingSettings) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn get_primary_scaling_settings() -> Result<NvidiaScalingSettings> {
+        Ok(NvidiaScalingSettings::default())
+    }
 }
 
-pub use imp::{get_primary_scaling_override, set_fullscreen_scaling, set_primary_scaling_override};
+pub use imp::{
+    get_primary_scaling_override, get_primary_scaling_settings, set_fullscreen_scaling,
+    set_primary_scaling_override, set_primary_scaling_settings,
+};
 
 /// GPU 全屏缩放设置的结果，供调用方各自决定如何上报（日志 / 事件）。
 ///
@@ -484,5 +647,62 @@ pub fn apply_fullscreen_scaling() -> ScalingReport {
         Ok(n) if n > 0 => ScalingReport::Applied(n),
         Ok(_) => ScalingReport::NoTargets,
         Err(e) => ScalingReport::Failed(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaling_method_ui_and_driver_values_are_explicitly_mapped() {
+        let cases = [
+            (0, 2, ScalingMethod::AspectRatio),
+            (1, 3, ScalingMethod::NoScaling),
+            (2, 1, ScalingMethod::Fullscreen),
+            (3, 4, ScalingMethod::IntegerScaling),
+        ];
+
+        for (ui_index, driver_value, method) in cases {
+            assert_eq!(ScalingMethod::from_ui_index(ui_index), Some(method));
+            assert_eq!(method.ui_index(), ui_index);
+            assert_eq!(ScalingMethod::from_driver_value(driver_value), Some(method));
+            assert_eq!(method.driver_value(), driver_value);
+        }
+        assert_eq!(ScalingMethod::from_ui_index(4), None);
+        assert_eq!(ScalingMethod::from_driver_value(0), None);
+    }
+
+    #[test]
+    fn scaling_device_ui_and_driver_values_are_explicitly_mapped() {
+        let cases = [(0, 1, ScalingDevice::Gpu), (1, 2, ScalingDevice::Display)];
+
+        for (ui_index, driver_value, device) in cases {
+            assert_eq!(ScalingDevice::from_ui_index(ui_index), Some(device));
+            assert_eq!(device.ui_index(), ui_index);
+            assert_eq!(ScalingDevice::from_driver_value(driver_value), Some(device));
+            assert_eq!(device.driver_value(), driver_value);
+        }
+        assert_eq!(ScalingDevice::from_ui_index(2), None);
+        assert_eq!(ScalingDevice::from_driver_value(0), None);
+    }
+
+    #[test]
+    fn default_matches_valstretch_fullscreen_gpu_behavior() {
+        assert_eq!(
+            NvidiaScalingSettings::default(),
+            NvidiaScalingSettings {
+                method: ScalingMethod::Fullscreen,
+                device: ScalingDevice::Gpu,
+            }
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "reads the installed NVIDIA App driver settings"]
+    fn primary_scaling_settings_read_only_probe() {
+        let settings = get_primary_scaling_settings().unwrap();
+        println!("primary NVIDIA scaling settings: {settings:?}");
     }
 }

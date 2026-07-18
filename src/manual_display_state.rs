@@ -1,6 +1,6 @@
 //! 手动 custom mode 切换前的原始桌面模式持久化。
 
-use crate::display::{self, DisplayModeSnapshot};
+use crate::display::{self, AvailableDisplayMode, DisplayModeSnapshot};
 use crate::display_target::RationalRefreshRate;
 use crate::driver_modes;
 use anyhow::{bail, Context, Result};
@@ -51,6 +51,10 @@ pub fn switch_primary_mode(mode_id: &str) -> Result<DisplayModeSnapshot> {
         return Ok(current);
     }
 
+    if target_mode.requires_custom_mode_publication() {
+        driver_modes::ensure_primary_mode_published(mode_id)?;
+    }
+
     let path = state_path()?;
     let state = match load_state_from_path(&path)? {
         Some(state) => {
@@ -77,10 +81,14 @@ pub fn switch_primary_mode(mode_id: &str) -> Result<DisplayModeSnapshot> {
         }
     };
 
-    let actual = match display::set_resolution_for_device(
+    let actual = match display::set_display_mode_for_device(
         &catalog.target.gdi_device_name,
-        target_mode.width,
-        target_mode.height,
+        AvailableDisplayMode {
+            width: target_mode.width,
+            height: target_mode.height,
+            bits_per_pixel: target_mode.bits_per_pixel,
+            display_frequency: expected_frequency,
+        },
     ) {
         Ok(actual) => actual,
         Err(error) => return rollback_failed_switch(&path, &state.original, error),
@@ -276,6 +284,7 @@ mod tests {
             driver_modes::create_primary_modes(&[driver_modes::CustomModeRequest::new(1440, 1080)])
                 .expect("create primary driver mode");
         let created_mode = created
+            .catalog
             .modes
             .iter()
             .find(|mode| mode.width == 1440 && mode.height == 1080)
@@ -313,6 +322,7 @@ mod tests {
         assert_eq!(after_restore.expect("read restored display mode"), original);
         let after_delete = delete_result.expect("delete lifecycle custom mode");
         assert!(!after_delete
+            .catalog
             .modes
             .iter()
             .any(|mode| mode.id == created_mode.id));

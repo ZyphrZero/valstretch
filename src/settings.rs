@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 /// 自动模式进程轮询间隔的默认值（毫秒）。
 pub const DEFAULT_POLL_INTERVAL_MS: u32 = 250;
+/// 屏幕通知默认显示位置：顶部居中。
+pub const DEFAULT_NOTIFY_POSITION: i32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +53,10 @@ pub struct Settings {
     pub notify_duration_secs: u32,
     /// 自动模式进程轮询间隔（毫秒）。
     pub poll_interval_ms: u32,
+    /// NVIDIA App 缩放模式下拉框序号：0=纵横比 1=无缩放 2=全屏幕 3=整数缩放。
+    pub scaling_method: i32,
+    /// NVIDIA App 缩放设备下拉框序号：0=GPU 1=屏幕。
+    pub scaling_device: i32,
     /// NVIDIA App 的游戏/程序缩放模式覆盖状态。
     pub scaling_override: bool,
     /// 是否已阅读并确认使用须知（首次启动展示一次）。
@@ -68,6 +74,8 @@ pub enum SettingsValidationError {
     NotifyPosition { value: i32 },
     NotifyDuration { value: u32 },
     PollInterval { value: u32 },
+    ScalingMethod { value: i32 },
+    ScalingDevice { value: i32 },
     AbsolutePath { name: &'static str, value: String },
     AutoModeRequiresRegionPath,
     StartupMinimizedRequiresStartup,
@@ -85,6 +93,8 @@ impl SettingsValidationError {
             Self::NotifyPosition { .. } => "validation.notify_position",
             Self::NotifyDuration { .. } => "validation.notify_duration",
             Self::PollInterval { .. } => "validation.poll_interval",
+            Self::ScalingMethod { .. } => "validation.scaling_method",
+            Self::ScalingDevice { .. } => "validation.scaling_device",
             Self::AbsolutePath { .. } => "validation.absolute_path",
             Self::AutoModeRequiresRegionPath => "validation.auto_mode_requires_region_path",
             Self::StartupMinimizedRequiresStartup => {
@@ -101,7 +111,9 @@ impl SettingsValidationError {
             | Self::Language { value }
             | Self::ConfigRegion { value }
             | Self::ManualConfigRegion { value }
-            | Self::NotifyPosition { value } => vec![value.to_string()],
+            | Self::NotifyPosition { value }
+            | Self::ScalingMethod { value }
+            | Self::ScalingDevice { value } => vec![value.to_string()],
             Self::NotifyDuration { value } => vec![value.to_string()],
             Self::PollInterval { value } => vec![value.to_string()],
             Self::AbsolutePath { name, value } => vec![name.to_string(), value.clone()],
@@ -144,9 +156,11 @@ impl Default for Settings {
             startup_minimized_to_tray: false,
             close_to_tray: false,
             notify_enabled: true,
-            notify_position: 0,
+            notify_position: DEFAULT_NOTIFY_POSITION,
             notify_duration_secs: 3,
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+            scaling_method: 2,
+            scaling_device: 0,
             scaling_override: false,
             disclaimer_seen: false,
         }
@@ -173,7 +187,6 @@ mod tests {
             "show_log": false,
             "dark_mode": false,
             "notify_enabled": true,
-            "notify_position": 0,
             "notify_duration_secs": 3
         }"#,
         )
@@ -188,8 +201,11 @@ mod tests {
         assert_eq!(settings.startup_minimized_to_tray, false);
         assert_eq!(settings.close_to_tray, false);
         assert_eq!(settings.language, default_language());
+        assert_eq!(settings.scaling_method, 2);
+        assert_eq!(settings.scaling_device, 0);
         assert!(!settings.scaling_override);
         assert_eq!(settings.resolution_route, 0);
+        assert_eq!(settings.notify_position, 4);
 
         let repaired = std::fs::read_to_string(&path).unwrap();
         let saved: Settings = serde_json::from_str(&repaired).unwrap();
@@ -199,6 +215,11 @@ mod tests {
     #[test]
     fn default_language_is_supported() {
         assert!(matches!(default_language(), 0 | 1));
+    }
+
+    #[test]
+    fn screen_notifications_default_to_top_center() {
+        assert_eq!(Settings::default().notify_position, 4);
     }
 
     #[test]
@@ -336,6 +357,18 @@ mod tests {
         .validate()
         .is_err());
         assert!(Settings {
+            scaling_method: 4,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            scaling_device: 2,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
             auto_mode: true,
             ..Settings::default()
         }
@@ -455,7 +488,12 @@ impl Settings {
             )?,
             close_to_tray: load_field(obj, "close_to_tray", false, &mut repaired)?,
             notify_enabled: load_field(obj, "notify_enabled", true, &mut repaired)?,
-            notify_position: load_field(obj, "notify_position", 0, &mut repaired)?,
+            notify_position: load_field(
+                obj,
+                "notify_position",
+                DEFAULT_NOTIFY_POSITION,
+                &mut repaired,
+            )?,
             notify_duration_secs: load_field(obj, "notify_duration_secs", 3, &mut repaired)?,
             poll_interval_ms: load_field(
                 obj,
@@ -463,6 +501,8 @@ impl Settings {
                 DEFAULT_POLL_INTERVAL_MS,
                 &mut repaired,
             )?,
+            scaling_method: load_field(obj, "scaling_method", 2, &mut repaired)?,
+            scaling_device: load_field(obj, "scaling_device", 0, &mut repaired)?,
             scaling_override: load_field(obj, "scaling_override", false, &mut repaired)?,
             disclaimer_seen: load_field(obj, "disclaimer_seen", false, &mut repaired)?,
         };
@@ -549,6 +589,20 @@ impl Settings {
             .into());
         }
 
+        if !(0..=3).contains(&self.scaling_method) {
+            return Err(SettingsValidationError::ScalingMethod {
+                value: self.scaling_method,
+            }
+            .into());
+        }
+
+        if !(0..=1).contains(&self.scaling_device) {
+            return Err(SettingsValidationError::ScalingDevice {
+                value: self.scaling_device,
+            }
+            .into());
+        }
+
         if self.resolution_route == 0 {
             validate_resolution("width", self.width)?;
             validate_resolution("height", self.height)?;
@@ -612,6 +666,8 @@ fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Re
         "notify_position",
         "notify_duration_secs",
         "poll_interval_ms",
+        "scaling_method",
+        "scaling_device",
         "scaling_override",
         "disclaimer_seen",
     ];
