@@ -213,6 +213,8 @@ qres.exe --width 1440 --height 1080 --refresh 240 --persist
 
 此时正式应用调用使用 `CDS_UPDATEREGISTRY`。`--persist` 修改的是 Windows 显示设置，不是 `%APPDATA%\valstretch\settings.json`。
 
+如果 Windows 返回 `DISP_CHANGE_RESTART`，目标模式已经写入显示设置，但当前会话没有立即切换。QRes 会明确报告“需要重启 Windows 后生效”并返回退出码 `1`；这不是无副作用的普通失败，重启前应根据需要重新选择原模式或更新持久化设置。
+
 `--persist` 必须和至少一个模式字段一起使用，不能单独使用，也不能与 `--current`、`--list`、`--help` 或 `--version` 组合。
 
 动态和持久化模式都不会自动恢复。QRes 进程退出不代表桌面模式会立即恢复；需要恢复时必须再次调用 QRes 切换到原模式，或使用 Windows/ValStretch 的显式恢复操作。
@@ -247,8 +249,8 @@ qres.exe --width 1440 --height 1080 --refresh 240 --persist
 1. 从主显示器模式目录重新查找宽、高、色深和刷新率完全匹配的 `DEVMODEW`。
 2. 使用 `CDS_TEST` 调用 `ChangeDisplaySettingsExW`，驱动拒绝时不执行正式应用。
 3. 使用动态标志 `0` 或持久化标志 `CDS_UPDATEREGISTRY` 正式应用。
-4. 检查正式调用的返回值。
-5. 再次读取主显示器当前模式。
+4. 分类正式调用结果：成功时继续验证；`CDS_UPDATEREGISTRY` 返回 `DISP_CHANGE_RESTART` 时明确报告“已写入但需要重启”；其他返回码视为失败。
+5. 仅在立即应用成功后再次读取主显示器当前模式。
 6. 逐字段比较实际模式与目标模式；任一字段不一致都返回错误。
 
 如果目标已是当前模式且没有指定 `--persist`，QRes 不调用显示切换 API，输出：
@@ -266,7 +268,7 @@ QRes 只使用 `PCWSTR::null()` 所代表的主显示器，不接受显示设备
 | 退出码 | 含义 |
 | --- | --- |
 | `0` | 成功，包括帮助、版本、查看、枚举、切换成功和动态 no-op |
-| `1` | 执行阶段失败，例如 Windows API 调用失败、驱动没有精确模式、测试/应用失败或回读不一致 |
+| `1` | 执行阶段未立即完成，例如 Windows API 调用失败、驱动没有精确模式、测试/应用失败、持久化写入后要求重启或回读不一致 |
 | `2` | 命令行参数或 Unicode 参数转换失败 |
 
 参数错误会同时输出帮助。执行错误通过 `anyhow` 上下文输出调用阶段，例如：
@@ -295,6 +297,7 @@ cargo test --no-default-features --lib
 - 数值格式与范围。
 - 从当前模式补齐省略字段。
 - 精确驱动模式匹配。
+- 动态/持久化 Win32 flags 映射及 `DISP_CHANGE_RESTART` 分类。
 
 ### 二进制类型检查
 

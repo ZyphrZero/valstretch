@@ -17,6 +17,12 @@ pub enum DisplayModePersistence {
     Registry,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayModeApplyResult {
+    Applied(AvailableDisplayMode),
+    RestartRequired(AvailableDisplayMode),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisplayModeSnapshot {
@@ -52,7 +58,9 @@ impl DisplayModeSnapshot {
 
 #[cfg(windows)]
 mod imp {
-    use super::{AvailableDisplayMode, DisplayModePersistence, DisplayModeSnapshot};
+    use super::{
+        AvailableDisplayMode, DisplayModeApplyResult, DisplayModePersistence, DisplayModeSnapshot,
+    };
     use anyhow::{anyhow, bail, Context, Result};
     use core::mem::size_of;
     use windows::core::PCWSTR;
@@ -60,9 +68,10 @@ mod imp {
     use windows::Win32::Graphics::Gdi::{
         ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_TEST, CDS_TYPE, CDS_UPDATEREGISTRY,
         DEVMODEW, DEVMODEW_0, DEVMODEW_0_1, DEVMODEW_1, DEVMODE_DISPLAY_FIXED_OUTPUT,
-        DEVMODE_DISPLAY_ORIENTATION, DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFIXEDOUTPUT,
-        DM_DISPLAYFLAGS, DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH,
-        DM_POSITION, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
+        DEVMODE_DISPLAY_ORIENTATION, DISP_CHANGE_RESTART, DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL,
+        DM_DISPLAYFIXEDOUTPUT, DM_DISPLAYFLAGS, DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION,
+        DM_PELSHEIGHT, DM_PELSWIDTH, DM_POSITION, ENUM_CURRENT_SETTINGS,
+        ENUM_DISPLAY_SETTINGS_MODE,
     };
 
     fn fresh_devmode() -> DEVMODEW {
@@ -298,7 +307,7 @@ mod imp {
     pub fn set_primary_display_mode(
         target: AvailableDisplayMode,
         persistence: DisplayModePersistence,
-    ) -> Result<AvailableDisplayMode> {
+    ) -> Result<DisplayModeApplyResult> {
         let device = PCWSTR::null();
         let devmode = find_display_mode(
             device,
@@ -320,14 +329,16 @@ mod imp {
             );
         }
 
-        unsafe {
-            apply_devmode(device, &devmode, target.width, target.height, persistence)?;
+        let outcome =
+            unsafe { apply_devmode(device, &devmode, target.width, target.height, persistence)? };
+        if outcome == DevModeApplyOutcome::RestartRequired {
+            return Ok(DisplayModeApplyResult::RestartRequired(target));
         }
         let actual = get_primary_display_mode()?;
         if actual != target {
             bail!("主显示模式切换后验证不一致: expected={target:?}, actual={actual:?}");
         }
-        Ok(actual)
+        Ok(DisplayModeApplyResult::Applied(actual))
     }
 
     pub fn set_resolution(width: u32, height: u32) -> Result<()> {
@@ -343,6 +354,7 @@ mod imp {
                 height,
                 DisplayModePersistence::Dynamic,
             )
+            .map(|_| ())
         }
     }
 
@@ -425,33 +437,89 @@ mod imp {
         Ok(())
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum DevModeApplyOutcome {
+        Applied,
+        RestartRequired,
+        Failed(i32),
+    }
+
+    fn persistence_flags(persistence: DisplayModePersistence) -> CDS_TYPE {
+        match persistence {
+            DisplayModePersistence::Dynamic => CDS_TYPE(0),
+            DisplayModePersistence::Registry => CDS_UPDATEREGISTRY,
+        }
+    }
+
+    fn classify_apply_result(
+        result: i32,
+        persistence: DisplayModePersistence,
+    ) -> DevModeApplyOutcome {
+        if result == DISP_CHANGE_SUCCESSFUL.0 {
+            DevModeApplyOutcome::Applied
+        } else if result == DISP_CHANGE_RESTART.0 && persistence == DisplayModePersistence::Registry
+        {
+            DevModeApplyOutcome::RestartRequired
+        } else {
+            DevModeApplyOutcome::Failed(result)
+        }
+    }
+
     unsafe fn apply_devmode(
         device: PCWSTR,
         mode: &DEVMODEW,
         width: u32,
         height: u32,
         persistence: DisplayModePersistence,
-    ) -> Result<()> {
-        let flags = match persistence {
-            DisplayModePersistence::Dynamic => CDS_TYPE(0),
-            DisplayModePersistence::Registry => CDS_UPDATEREGISTRY,
-        };
+    ) -> Result<DevModeApplyOutcome> {
+        let flags = persistence_flags(persistence);
         let result =
             ChangeDisplaySettingsExW(device, Some(mode as *const DEVMODEW), None, flags, None);
-        if result == DISP_CHANGE_SUCCESSFUL {
-            Ok(())
-        } else {
-            Err(anyhow!(
+        match classify_apply_result(result.0, persistence) {
+            DevModeApplyOutcome::Failed(code) => Err(anyhow!(
                 "切换到 {width}x{height} 失败 (ChangeDisplaySettingsExW 返回码 {})",
-                result.0
-            ))
+                code
+            )),
+            outcome => Ok(outcome),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn persistence_maps_to_the_expected_win32_flags() {
+            assert_eq!(persistence_flags(DisplayModePersistence::Dynamic).0, 0);
+            assert_eq!(
+                persistence_flags(DisplayModePersistence::Registry),
+                CDS_UPDATEREGISTRY
+            );
+        }
+
+        #[test]
+        fn registry_restart_is_distinct_from_success_and_failure() {
+            assert_eq!(
+                classify_apply_result(DISP_CHANGE_SUCCESSFUL.0, DisplayModePersistence::Registry),
+                DevModeApplyOutcome::Applied
+            );
+            assert_eq!(
+                classify_apply_result(DISP_CHANGE_RESTART.0, DisplayModePersistence::Registry),
+                DevModeApplyOutcome::RestartRequired
+            );
+            assert_eq!(
+                classify_apply_result(DISP_CHANGE_RESTART.0, DisplayModePersistence::Dynamic),
+                DevModeApplyOutcome::Failed(DISP_CHANGE_RESTART.0)
+            );
         }
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
-    use super::{AvailableDisplayMode, DisplayModePersistence, DisplayModeSnapshot};
+    use super::{
+        AvailableDisplayMode, DisplayModeApplyResult, DisplayModePersistence, DisplayModeSnapshot,
+    };
     use anyhow::{bail, Result};
     use std::sync::{LazyLock, Mutex};
 
@@ -527,7 +595,7 @@ mod imp {
     pub fn set_primary_display_mode(
         _target: AvailableDisplayMode,
         _persistence: DisplayModePersistence,
-    ) -> Result<AvailableDisplayMode> {
+    ) -> Result<DisplayModeApplyResult> {
         bail!("主显示器模式切换仅支持 Windows")
     }
 

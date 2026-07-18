@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use std::process::ExitCode;
-use vs::display::{self, DisplayModePersistence};
+use vs::display::{self, DisplayModeApplyResult, DisplayModePersistence};
 use vs::qres::{self, Command};
 
 fn main() -> ExitCode {
@@ -70,8 +70,17 @@ fn execute(command: Command) -> Result<()> {
                 return Ok(());
             }
 
-            let actual = display::set_primary_display_mode(target, request.persistence)
+            let result = display::set_primary_display_mode(target, request.persistence)
                 .context("应用主显示器模式失败")?;
+            let actual = match result {
+                DisplayModeApplyResult::Applied(actual) => actual,
+                DisplayModeApplyResult::RestartRequired(requested) => {
+                    anyhow::bail!(
+                        "Windows 已将 {} 写入显示设置，但当前无法立即应用；需要重启 Windows 后生效",
+                        qres::format_mode(requested)
+                    )
+                }
+            };
             let policy = match request.persistence {
                 DisplayModePersistence::Dynamic => "动态应用",
                 DisplayModePersistence::Registry => "已写入 Windows 显示设置",
