@@ -983,17 +983,14 @@ fn sort_modes_newest_first(
         .map(|(index, mode)| (mode.id.clone(), index))
         .collect::<HashMap<_, _>>();
 
-    modes.sort_by(|a, b| {
-        match (
-            registry_positions.get(&a.id),
-            registry_positions.get(&b.id),
-        ) {
+    modes.sort_by(
+        |a, b| match (registry_positions.get(&a.id), registry_positions.get(&b.id)) {
             (Some(a), Some(b)) => b.cmp(a),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => discovery_positions[&b.id].cmp(&discovery_positions[&a.id]),
-        }
-    });
+        },
+    );
 }
 
 fn apply_saved_mode_order(modes: &mut [CustomModeDescriptor], order: &DriverModeOrder) {
@@ -1005,14 +1002,17 @@ fn apply_saved_mode_order(modes: &mut [CustomModeDescriptor], order: &DriverMode
         .collect::<HashMap<_, _>>();
 
     // 新创建或新发现的模式不在保存顺序中，保持默认创建顺序并整体置顶。
-    modes.sort_by(
-        |a, b| match (saved_positions.get(a.id.as_str()), saved_positions.get(b.id.as_str())) {
+    modes.sort_by(|a, b| {
+        match (
+            saved_positions.get(a.id.as_str()),
+            saved_positions.get(b.id.as_str()),
+        ) {
             (Some(a), Some(b)) => a.cmp(b),
             (Some(_), None) => std::cmp::Ordering::Greater,
             (None, Some(_)) => std::cmp::Ordering::Less,
             (None, None) => std::cmp::Ordering::Equal,
-        },
-    );
+        }
+    });
 }
 
 fn registry_path() -> Result<PathBuf> {
@@ -1069,8 +1069,7 @@ fn save_mode_order_to_path(path: &Path, order: &DriverModeOrder) -> Result<()> {
             .with_context(|| format!("创建 driver mode 排序目录失败: {}", parent.display()))?;
     }
     let text = serde_json::to_string_pretty(order).context("序列化 driver mode 排序失败")?;
-    fs::write(path, text)
-        .with_context(|| format!("保存 driver mode 排序失败: {}", path.display()))
+    fs::write(path, text).with_context(|| format!("保存 driver mode 排序失败: {}", path.display()))
 }
 
 fn validate_mode_order(order: &DriverModeOrder) -> Result<()> {
@@ -1305,7 +1304,10 @@ mod tests {
         sort_modes_newest_first(&mut modes, &registry, &target);
 
         assert_eq!(
-            modes.iter().map(|mode| mode.id.as_str()).collect::<Vec<_>>(),
+            modes
+                .iter()
+                .map(|mode| mode.id.as_str())
+                .collect::<Vec<_>>(),
             vec![newer_id.as_str(), older_id.as_str(), "nvidia-external"]
         );
     }
@@ -1325,7 +1327,10 @@ mod tests {
         apply_saved_mode_order(&mut modes, &order);
 
         assert_eq!(
-            modes.iter().map(|mode| mode.id.as_str()).collect::<Vec<_>>(),
+            modes
+                .iter()
+                .map(|mode| mode.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["new", "oldest", "older"]
         );
     }

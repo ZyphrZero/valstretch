@@ -1,6 +1,6 @@
 # ValStretch 技术文档
 
-本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`。禁用 Monitor 路线的实施阶段、完成标准和实机验证记录见 [`monitor-disable-route-plan.md`](monitor-disable-route-plan.md)。
+本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`。Rust QRes 的独立构建、CLI 接口和显示模式语义见 [`qres.md`](qres.md)；禁用 Monitor 路线的实施阶段、完成标准和实机验证记录见 [`monitor-disable-route-plan.md`](monitor-disable-route-plan.md)。
 
 ## 项目定位
 
@@ -23,6 +23,7 @@ valstretch/
 │   └── svg/
 ├── docs/
 │   ├── technical.md
+│   ├── qres.md
 │   ├── monitor-disable-route-plan.md
 │   └── monitor-disable-route-analysis.md
 ├── scripts/
@@ -33,11 +34,13 @@ valstretch/
     ├── lib.rs
     ├── main.rs
     ├── bin/
-    │   └── display-probe.rs
+    │   ├── display-probe.rs
+    │   └── qres.rs
     ├── config.rs
     ├── display.rs
     ├── display_target.rs
     ├── process.rs
+    ├── qres.rs
     ├── monitor.rs
     ├── monitor_disable_route.rs
     ├── monitor_device.rs
@@ -59,6 +62,7 @@ valstretch/
 - `src/display.rs`：读取和切换桌面分辨率。
 - `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备、主显示 GDI 名称与 NVIDIA display ID。
 - `src/process.rs`：检测 VALORANT 进程，并根据进程路径判断区服。
+- `src/qres.rs` / `src/bin/qres.rs`：Rust QRes 的严格命令行解析、精确主显示模式选择和独立 CLI 入口。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
 - `src/monitor_disable_route.rs`：禁用全部 present 且 started 的 Monitor devnode，持久化原设备状态，并通过正常退出、`Drop` 与独立 watchdog 尽力恢复本次禁用的设备。
 - `src/monitor_device.rs` / `src/custom_resolution.rs`：管理 Monitor devnode，并通过 NVIDIA App CT API 保存/删除 custom timing、发布逻辑模式，再用 NVAPI 精确枚举驱动目录。

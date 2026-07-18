@@ -11,6 +11,12 @@ pub struct AvailableDisplayMode {
     pub display_frequency: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayModePersistence {
+    Dynamic,
+    Registry,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisplayModeSnapshot {
@@ -46,17 +52,17 @@ impl DisplayModeSnapshot {
 
 #[cfg(windows)]
 mod imp {
-    use super::{AvailableDisplayMode, DisplayModeSnapshot};
+    use super::{AvailableDisplayMode, DisplayModePersistence, DisplayModeSnapshot};
     use anyhow::{anyhow, bail, Context, Result};
     use core::mem::size_of;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::POINTL;
     use windows::Win32::Graphics::Gdi::{
-        ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_TEST, CDS_TYPE, DEVMODEW, DEVMODEW_0,
-        DEVMODEW_0_1, DEVMODEW_1, DEVMODE_DISPLAY_FIXED_OUTPUT, DEVMODE_DISPLAY_ORIENTATION,
-        DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFIXEDOUTPUT, DM_DISPLAYFLAGS,
-        DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH, DM_POSITION,
-        ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
+        ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_TEST, CDS_TYPE, CDS_UPDATEREGISTRY,
+        DEVMODEW, DEVMODEW_0, DEVMODEW_0_1, DEVMODEW_1, DEVMODE_DISPLAY_FIXED_OUTPUT,
+        DEVMODE_DISPLAY_ORIENTATION, DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFIXEDOUTPUT,
+        DM_DISPLAYFLAGS, DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH,
+        DM_POSITION, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
     };
 
     fn fresh_devmode() -> DEVMODEW {
@@ -100,28 +106,24 @@ mod imp {
         }
     }
 
-    pub fn get_current_resolution() -> Result<(u32, u32)> {
-        let mode = read_devmode(PCWSTR::null())?;
-        Ok((mode.dmPelsWidth, mode.dmPelsHeight))
+    fn available_mode_from_devmode(mode: &DEVMODEW) -> Result<AvailableDisplayMode> {
+        let available = AvailableDisplayMode {
+            width: mode.dmPelsWidth,
+            height: mode.dmPelsHeight,
+            bits_per_pixel: mode.dmBitsPerPel,
+            display_frequency: mode.dmDisplayFrequency,
+        };
+        if available.width == 0
+            || available.height == 0
+            || available.bits_per_pixel == 0
+            || available.display_frequency == 0
+        {
+            bail!("当前显示模式包含无效的零值字段: {available:?}");
+        }
+        Ok(available)
     }
 
-    pub fn get_display_mode(gdi_device_name: &str) -> Result<DisplayModeSnapshot> {
-        if gdi_device_name.is_empty() {
-            bail!("GDI 设备名不能为空");
-        }
-        let name = wide(gdi_device_name);
-        let mode = read_devmode(PCWSTR(name.as_ptr()))?;
-        let snapshot = snapshot_from_devmode(gdi_device_name.to_string(), &mode);
-        snapshot.validate()?;
-        Ok(snapshot)
-    }
-
-    pub fn enumerate_display_modes(gdi_device_name: &str) -> Result<Vec<AvailableDisplayMode>> {
-        if gdi_device_name.is_empty() {
-            bail!("GDI 设备名不能为空");
-        }
-        let name = wide(gdi_device_name);
-        let device = PCWSTR(name.as_ptr());
+    fn enumerate_modes(device: PCWSTR) -> Result<Vec<AvailableDisplayMode>> {
         let mut modes = Vec::new();
         let mut index = 0u32;
         loop {
@@ -161,6 +163,39 @@ mod imp {
         });
         modes.dedup();
         Ok(modes)
+    }
+
+    pub fn get_current_resolution() -> Result<(u32, u32)> {
+        let mode = read_devmode(PCWSTR::null())?;
+        Ok((mode.dmPelsWidth, mode.dmPelsHeight))
+    }
+
+    pub fn get_primary_display_mode() -> Result<AvailableDisplayMode> {
+        let mode = read_devmode(PCWSTR::null())?;
+        available_mode_from_devmode(&mode)
+    }
+
+    pub fn get_display_mode(gdi_device_name: &str) -> Result<DisplayModeSnapshot> {
+        if gdi_device_name.is_empty() {
+            bail!("GDI 设备名不能为空");
+        }
+        let name = wide(gdi_device_name);
+        let mode = read_devmode(PCWSTR(name.as_ptr()))?;
+        let snapshot = snapshot_from_devmode(gdi_device_name.to_string(), &mode);
+        snapshot.validate()?;
+        Ok(snapshot)
+    }
+
+    pub fn enumerate_display_modes(gdi_device_name: &str) -> Result<Vec<AvailableDisplayMode>> {
+        if gdi_device_name.is_empty() {
+            bail!("GDI 设备名不能为空");
+        }
+        let name = wide(gdi_device_name);
+        enumerate_modes(PCWSTR(name.as_ptr()))
+    }
+
+    pub fn enumerate_primary_display_modes() -> Result<Vec<AvailableDisplayMode>> {
+        enumerate_modes(PCWSTR::null())
     }
 
     fn find_display_mode(
@@ -241,7 +276,13 @@ mod imp {
             mode.display_frequency,
         )?;
         unsafe {
-            apply_devmode(device, &devmode, mode.width, mode.height)?;
+            apply_devmode(
+                device,
+                &devmode,
+                mode.width,
+                mode.height,
+                DisplayModePersistence::Dynamic,
+            )?;
         }
         let actual = get_display_mode(gdi_device_name)?;
         if actual.width != mode.width
@@ -254,13 +295,54 @@ mod imp {
         Ok(actual)
     }
 
+    pub fn set_primary_display_mode(
+        target: AvailableDisplayMode,
+        persistence: DisplayModePersistence,
+    ) -> Result<AvailableDisplayMode> {
+        let device = PCWSTR::null();
+        let devmode = find_display_mode(
+            device,
+            target.width,
+            target.height,
+            target.bits_per_pixel,
+            target.display_frequency,
+        )?;
+        let test_result =
+            unsafe { ChangeDisplaySettingsExW(device, Some(&devmode), None, CDS_TEST, None) };
+        if test_result != DISP_CHANGE_SUCCESSFUL {
+            bail!(
+                "驱动拒绝测试主显示模式 {}x{} {}bpp @{}Hz (ChangeDisplaySettingsExW 返回码 {})",
+                target.width,
+                target.height,
+                target.bits_per_pixel,
+                target.display_frequency,
+                test_result.0
+            );
+        }
+
+        unsafe {
+            apply_devmode(device, &devmode, target.width, target.height, persistence)?;
+        }
+        let actual = get_primary_display_mode()?;
+        if actual != target {
+            bail!("主显示模式切换后验证不一致: expected={target:?}, actual={actual:?}");
+        }
+        Ok(actual)
+    }
+
     pub fn set_resolution(width: u32, height: u32) -> Result<()> {
         unsafe {
             let mut mode = read_devmode(PCWSTR::null())?;
             mode.dmPelsWidth = width;
             mode.dmPelsHeight = height;
             mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
-            apply_devmode(PCWSTR::null(), &mode, width, height)
+            apply_devmode(
+                PCWSTR::null(),
+                &mode,
+                width,
+                height,
+                DisplayModePersistence::Dynamic,
+            )
         }
     }
 
@@ -278,7 +360,13 @@ mod imp {
             mode.dmPelsWidth = width;
             mode.dmPelsHeight = height;
             mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
-            apply_devmode(PCWSTR(name.as_ptr()), &mode, width, height)?;
+            apply_devmode(
+                PCWSTR(name.as_ptr()),
+                &mode,
+                width,
+                height,
+                DisplayModePersistence::Dynamic,
+            )?;
         }
         let actual = get_display_mode(gdi_device_name)?;
         if actual.width != width || actual.height != height {
@@ -326,6 +414,7 @@ mod imp {
                 &mode,
                 snapshot.width,
                 snapshot.height,
+                DisplayModePersistence::Dynamic,
             )?;
         }
 
@@ -341,14 +430,14 @@ mod imp {
         mode: &DEVMODEW,
         width: u32,
         height: u32,
+        persistence: DisplayModePersistence,
     ) -> Result<()> {
-        let result = ChangeDisplaySettingsExW(
-            device,
-            Some(mode as *const DEVMODEW),
-            None,
-            CDS_TYPE(0),
-            None,
-        );
+        let flags = match persistence {
+            DisplayModePersistence::Dynamic => CDS_TYPE(0),
+            DisplayModePersistence::Registry => CDS_UPDATEREGISTRY,
+        };
+        let result =
+            ChangeDisplaySettingsExW(device, Some(mode as *const DEVMODEW), None, flags, None);
         if result == DISP_CHANGE_SUCCESSFUL {
             Ok(())
         } else {
@@ -362,8 +451,8 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::{AvailableDisplayMode, DisplayModeSnapshot};
-    use anyhow::Result;
+    use super::{AvailableDisplayMode, DisplayModePersistence, DisplayModeSnapshot};
+    use anyhow::{bail, Result};
     use std::sync::{LazyLock, Mutex};
 
     static FAKE_MODE: LazyLock<Mutex<DisplayModeSnapshot>> = LazyLock::new(|| {
@@ -386,6 +475,10 @@ mod imp {
         Ok((mode.width, mode.height))
     }
 
+    pub fn get_primary_display_mode() -> Result<AvailableDisplayMode> {
+        bail!("主显示器模式读取仅支持 Windows")
+    }
+
     pub fn get_display_mode(gdi_device_name: &str) -> Result<DisplayModeSnapshot> {
         let mode = FAKE_MODE.lock().unwrap().clone();
         anyhow::ensure!(
@@ -403,6 +496,10 @@ mod imp {
             bits_per_pixel: mode.bits_per_pixel,
             display_frequency: mode.display_frequency,
         }])
+    }
+
+    pub fn enumerate_primary_display_modes() -> Result<Vec<AvailableDisplayMode>> {
+        bail!("主显示器模式枚举仅支持 Windows")
     }
 
     pub fn validate_display_mode_for_device(
@@ -425,6 +522,13 @@ mod imp {
         mode.bits_per_pixel = target.bits_per_pixel;
         mode.display_frequency = target.display_frequency;
         Ok(mode.clone())
+    }
+
+    pub fn set_primary_display_mode(
+        _target: AvailableDisplayMode,
+        _persistence: DisplayModePersistence,
+    ) -> Result<AvailableDisplayMode> {
+        bail!("主显示器模式切换仅支持 Windows")
     }
 
     pub fn set_resolution(width: u32, height: u32) -> Result<()> {
@@ -457,8 +561,9 @@ mod imp {
 }
 
 pub use imp::{
-    enumerate_display_modes, get_current_resolution, get_display_mode, restore_display_mode,
-    set_display_mode_for_device, set_resolution, set_resolution_for_device,
+    enumerate_display_modes, enumerate_primary_display_modes, get_current_resolution,
+    get_display_mode, get_primary_display_mode, restore_display_mode, set_display_mode_for_device,
+    set_primary_display_mode, set_resolution, set_resolution_for_device,
     validate_display_mode_for_device,
 };
 

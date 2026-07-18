@@ -440,8 +440,8 @@ mod imp {
             let mut timing = nvcpl_timing_request(spec)?;
             let status = unsafe { (self.calc)(&mut address, &mut timing) };
             if status != NVCPL_OK {
-                let refresh_hz = spec.refresh_rate.numerator as f64
-                    / spec.refresh_rate.denominator as f64;
+                let refresh_hz =
+                    spec.refresh_rate.numerator as f64 / spec.refresh_rate.denominator as f64;
                 bail!(
                     "NvCplApiCTCalc(AUTO, {}x{}@{refresh_hz:.6}Hz) 返回错误码 {status}；NVIDIA 驱动/显示器未接受该刷新率，未写入或修改 custom mode",
                     spec.width,
