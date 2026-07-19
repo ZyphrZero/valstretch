@@ -1398,6 +1398,21 @@ FullscreenMode=0\n",
         (root, ini)
     }
 
+    fn make_test_file_writable(path: &std::path::Path) {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
+        {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+        }
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+
     fn resolved(id: &str, width: u32, height: u32) -> ResolvedDriverMode {
         ResolvedDriverMode {
             mode_id: id.to_string(),
@@ -1496,9 +1511,7 @@ FullscreenMode=0\n",
         assert!(detail.contains("配置文件为只读，无法修改"));
         assert!(detail.contains(&ini.display().to_string()));
 
-        let mut permissions = std::fs::metadata(&ini).unwrap().permissions();
-        permissions.set_readonly(false);
-        std::fs::set_permissions(&ini, permissions).unwrap();
+        make_test_file_writable(&ini);
         let _ = std::fs::remove_dir_all(root);
     }
 

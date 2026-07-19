@@ -49,7 +49,7 @@ pub struct Settings {
     pub show_log: bool,
     /// 是否使用暗色主题。
     pub dark_mode: bool,
-    /// 界面语言：0=中文 1=英文。
+    /// 界面语言：0=简体中文 1=英文 2=繁中（台湾）3=繁中（香港）4=日语 5=韩语 6=俄语。
     pub language: i32,
     /// 是否写入 Windows 开机自启动项。
     pub launch_at_startup: bool,
@@ -198,6 +198,406 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// 配置文件路径：<config_dir>/valstretch/settings.json
+    fn path() -> Result<PathBuf> {
+        dirs::config_dir()
+            .map(|d| d.join("valstretch").join("settings.json"))
+            .context("无法获取用户配置目录")
+    }
+
+    /// 读取并校验设置。
+    ///
+    /// 首次启动无配置文件时使用内置初始值。
+    /// 若配置文件存在但缺少新字段，会用默认值补齐并回写到磁盘。
+    pub fn load() -> Result<Self> {
+        let p = Self::path()?;
+        Self::load_from_path(&p)
+    }
+
+    fn load_from_path(p: &Path) -> Result<Self> {
+        if !p.exists() {
+            let settings = Self::default();
+            settings.validate()?;
+            return Ok(settings);
+        }
+
+        let s =
+            std::fs::read_to_string(p).with_context(|| format!("读取设置失败: {}", p.display()))?;
+        let value: serde_json::Value =
+            serde_json::from_str(&s).with_context(|| format!("解析设置失败: {}", p.display()))?;
+        let obj = value
+            .as_object()
+            .with_context(|| format!("设置文件必须是 JSON 对象: {}", p.display()))?;
+        reject_unknown_fields(obj)?;
+
+        let mut repaired = false;
+        let mut settings = Settings {
+            config_root: load_field(obj, "config_root", String::new(), &mut repaired)?,
+            config_root_cn: load_field(obj, "config_root_cn", String::new(), &mut repaired)?,
+            config_root_intl: load_field(obj, "config_root_intl", String::new(), &mut repaired)?,
+            config_region: load_field(obj, "config_region", 0, &mut repaired)?,
+            manual_config_region: load_field(obj, "manual_config_region", 0, &mut repaired)?,
+            monitor_auto_region: load_field(obj, "monitor_auto_region", 0, &mut repaired)?,
+            monitor_auto_target_mode_id: load_field(
+                obj,
+                "monitor_auto_target_mode_id",
+                String::new(),
+                &mut repaired,
+            )?,
+            monitor_auto_guide_delay_ms: load_field(
+                obj,
+                "monitor_auto_guide_delay_ms",
+                DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS,
+                &mut repaired,
+            )?,
+            width: load_field(obj, "width", 1440, &mut repaired)?,
+            height: load_field(obj, "height", 1080, &mut repaired)?,
+            resolution_route: load_field(obj, "resolution_route", 1, &mut repaired)?,
+            auto_mode: load_field(obj, "auto_mode", false, &mut repaired)?,
+            mode: load_field(obj, "mode", 0, &mut repaired)?,
+            show_log: load_field(obj, "show_log", false, &mut repaired)?,
+            dark_mode: load_field(obj, "dark_mode", true, &mut repaired)?,
+            language: load_field(obj, "language", default_language(), &mut repaired)?,
+            launch_at_startup: load_field(obj, "launch_at_startup", false, &mut repaired)?,
+            startup_minimized_to_tray: load_field(
+                obj,
+                "startup_minimized_to_tray",
+                false,
+                &mut repaired,
+            )?,
+            close_to_tray: load_field(obj, "close_to_tray", false, &mut repaired)?,
+            notify_enabled: load_field(obj, "notify_enabled", true, &mut repaired)?,
+            notify_position: load_field(
+                obj,
+                "notify_position",
+                DEFAULT_NOTIFY_POSITION,
+                &mut repaired,
+            )?,
+            notify_duration_secs: load_field(obj, "notify_duration_secs", 3, &mut repaired)?,
+            poll_interval_ms: load_field(
+                obj,
+                "poll_interval_ms",
+                DEFAULT_POLL_INTERVAL_MS,
+                &mut repaired,
+            )?,
+            scaling_method: load_field(obj, "scaling_method", 2, &mut repaired)?,
+            scaling_device: load_field(obj, "scaling_device", 0, &mut repaired)?,
+            scaling_override: load_field(obj, "scaling_override", false, &mut repaired)?,
+            disclaimer_seen: load_field(obj, "disclaimer_seen", false, &mut repaired)?,
+        };
+        if settings.resolution_route == 1
+            && settings.auto_mode
+            && (settings.mode != 0
+                || (settings.config_root_cn.is_empty() && settings.config_root_intl.is_empty())
+                || settings.monitor_auto_target_mode_id.is_empty())
+        {
+            settings.auto_mode = false;
+            repaired = true;
+            log::info!("Monitor 自动模式设置缺少完整前置字段，已关闭并等待用户重新开启");
+        }
+        settings
+            .validate()
+            .with_context(|| format!("设置文件校验失败: {}", p.display()))?;
+
+        if repaired {
+            if let Err(e) = settings.save_to_path(p) {
+                log::warn!("自动修复设置文件失败: {e:#}");
+            }
+        }
+
+        Ok(settings)
+    }
+
+    /// 校验配置值。失败时返回错误，不修正、不兼容、不回退。
+    pub fn validate(&self) -> Result<()> {
+        if self.resolution_route != 0 && self.resolution_route != 1 {
+            return Err(SettingsValidationError::ResolutionRoute {
+                value: self.resolution_route,
+            }
+            .into());
+        }
+
+        if self.mode != 0 && self.mode != 1 {
+            return Err(SettingsValidationError::Mode { value: self.mode }.into());
+        }
+
+        if !(0..=6).contains(&self.language) {
+            return Err(SettingsValidationError::Language {
+                value: self.language,
+            }
+            .into());
+        }
+
+        if self.config_region != 0 && self.config_region != 1 {
+            return Err(SettingsValidationError::ConfigRegion {
+                value: self.config_region,
+            }
+            .into());
+        }
+
+        if self.manual_config_region != 0 && self.manual_config_region != 1 {
+            return Err(SettingsValidationError::ManualConfigRegion {
+                value: self.manual_config_region,
+            }
+            .into());
+        }
+
+        if !(0..=5).contains(&self.notify_position) {
+            return Err(SettingsValidationError::NotifyPosition {
+                value: self.notify_position,
+            }
+            .into());
+        }
+
+        if !(1..=20).contains(&self.notify_duration_secs) {
+            return Err(SettingsValidationError::NotifyDuration {
+                value: self.notify_duration_secs,
+            }
+            .into());
+        }
+
+        if !(50..=10000).contains(&self.poll_interval_ms) {
+            return Err(SettingsValidationError::PollInterval {
+                value: self.poll_interval_ms,
+            }
+            .into());
+        }
+
+        if self.monitor_auto_region != 0 && self.monitor_auto_region != 1 {
+            return Err(SettingsValidationError::MonitorAutoRegion {
+                value: self.monitor_auto_region,
+            }
+            .into());
+        }
+
+        if !(MIN_MONITOR_AUTO_GUIDE_DELAY_MS..=MAX_MONITOR_AUTO_GUIDE_DELAY_MS)
+            .contains(&self.monitor_auto_guide_delay_ms)
+        {
+            return Err(SettingsValidationError::MonitorAutoGuideDelay {
+                value: self.monitor_auto_guide_delay_ms,
+            }
+            .into());
+        }
+
+        if !(0..=3).contains(&self.scaling_method) {
+            return Err(SettingsValidationError::ScalingMethod {
+                value: self.scaling_method,
+            }
+            .into());
+        }
+
+        if !(0..=1).contains(&self.scaling_device) {
+            return Err(SettingsValidationError::ScalingDevice {
+                value: self.scaling_device,
+            }
+            .into());
+        }
+
+        validate_optional_absolute_path("config_root", &self.config_root)?;
+        validate_optional_absolute_path("config_root_cn", &self.config_root_cn)?;
+        validate_optional_absolute_path("config_root_intl", &self.config_root_intl)?;
+        if self.monitor_auto_target_mode_id.len() > 128
+            || self
+                .monitor_auto_target_mode_id
+                .chars()
+                .any(char::is_control)
+        {
+            bail!("monitor_auto_target_mode_id 格式无效");
+        }
+
+        if self.resolution_route == 0 {
+            validate_resolution("width", self.width)?;
+            validate_resolution("height", self.height)?;
+            if self.auto_mode
+                && self.config_root.is_empty()
+                && self.config_root_cn.is_empty()
+                && self.config_root_intl.is_empty()
+            {
+                return Err(SettingsValidationError::AutoModeRequiresRegionPath.into());
+            }
+        } else if self.auto_mode {
+            if self.mode != 0 {
+                bail!("禁用 Monitor 自动模式开启时首页必须处于自动视图");
+            }
+            if self.config_root_cn.is_empty() && self.config_root_intl.is_empty() {
+                return Err(SettingsValidationError::MonitorAutoModeRequiresRegionPath.into());
+            }
+            if self.monitor_auto_target_mode_id.is_empty() {
+                return Err(SettingsValidationError::MonitorAutoModeRequiresTarget.into());
+            }
+        }
+
+        if self.startup_minimized_to_tray && !self.launch_at_startup {
+            return Err(SettingsValidationError::StartupMinimizedRequiresStartup.into());
+        }
+
+        Ok(())
+    }
+
+    /// 保存设置。保存前先校验，失败时不写入。
+    pub fn save(&self) -> Result<()> {
+        let p = Self::path()?;
+        self.save_to_path(&p)
+    }
+
+    fn save_to_path(&self, p: &Path) -> Result<()> {
+        self.validate()?;
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("创建设置目录失败: {}", parent.display()))?;
+        }
+        let s = serde_json::to_string_pretty(self).context("序列化设置失败")?;
+        std::fs::write(p, s).with_context(|| format!("保存设置失败: {}", p.display()))?;
+        Ok(())
+    }
+}
+
+fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
+    const ALLOWED_FIELDS: &[&str] = &[
+        "config_root",
+        "config_root_cn",
+        "config_root_intl",
+        "config_region",
+        "manual_config_region",
+        "monitor_auto_region",
+        "monitor_auto_target_mode_id",
+        "monitor_auto_guide_delay_ms",
+        "width",
+        "height",
+        "resolution_route",
+        "auto_mode",
+        "mode",
+        "show_log",
+        "dark_mode",
+        "language",
+        "launch_at_startup",
+        "startup_minimized_to_tray",
+        "close_to_tray",
+        "notify_enabled",
+        "notify_position",
+        "notify_duration_secs",
+        "poll_interval_ms",
+        "scaling_method",
+        "scaling_device",
+        "scaling_override",
+        "disclaimer_seen",
+    ];
+
+    for key in obj.keys() {
+        if !ALLOWED_FIELDS.contains(&key.as_str()) {
+            bail!("设置文件包含未知字段: {key}");
+        }
+    }
+
+    Ok(())
+}
+
+fn load_field<T>(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: T,
+    repaired: &mut bool,
+) -> Result<T>
+where
+    T: DeserializeOwned,
+{
+    match obj.get(key) {
+        Some(serde_json::Value::Null) => bail!("{key} 不能为 null"),
+        Some(value) => {
+            let parsed: T = serde_json::from_value(value.clone())
+                .with_context(|| format!("{key} 类型不正确"))?;
+            Ok(parsed)
+        }
+        None => {
+            *repaired = true;
+            Ok(default)
+        }
+    }
+}
+
+#[cfg(test)]
+fn temp_settings_dir(tag: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!("valstretch-settings-{tag}-{stamp}"))
+}
+
+fn validate_optional_absolute_path(name: &'static str, value: &str) -> Result<()> {
+    if !value.is_empty() && !Path::new(value).is_absolute() {
+        return Err(SettingsValidationError::AbsolutePath {
+            name,
+            value: value.to_string(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn validate_resolution(name: &'static str, value: u32) -> Result<()> {
+    if !(1..=16000).contains(&value) {
+        return Err(SettingsValidationError::ResolutionRange { name, value }.into());
+    }
+    Ok(())
+}
+
+fn default_language() -> i32 {
+    system_language_index()
+}
+
+#[cfg(windows)]
+fn system_language_index() -> i32 {
+    use windows::Win32::Globalization::GetUserDefaultUILanguage;
+
+    language_index_from_windows_lang_id(unsafe { GetUserDefaultUILanguage() })
+}
+
+#[cfg(any(windows, test))]
+fn language_index_from_windows_lang_id(lang_id: u16) -> i32 {
+    match lang_id {
+        0x0804 | 0x1004 => 0,
+        0x0404 => 2,
+        0x0c04 | 0x1404 => 3,
+        0x0411 => 4,
+        0x0412 => 5,
+        0x0419 => 6,
+        _ => 1,
+    }
+}
+
+#[cfg(not(windows))]
+fn system_language_index() -> i32 {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()))
+        .map_or(1, |locale| language_index_from_locale(&locale))
+}
+
+#[cfg(any(not(windows), test))]
+fn language_index_from_locale(locale: &str) -> i32 {
+    let normalized = locale
+        .split(['.', '@'])
+        .next()
+        .unwrap_or(locale)
+        .trim()
+        .to_ascii_lowercase()
+        .replace('_', "-");
+
+    match normalized.as_str() {
+        "zh" | "zh-cn" | "zh-sg" | "zh-hans" | "zh-hans-cn" | "zh-hans-sg" => 0,
+        "zh-tw" | "zh-hant" | "zh-hant-tw" => 2,
+        "zh-hk" | "zh-mo" | "zh-hant-hk" | "zh-hant-mo" => 3,
+        _ => match normalized.split('-').next() {
+            Some("ja") => 4,
+            Some("ko") => 5,
+            Some("ru") => 6,
+            _ => 1,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,9 +634,9 @@ mod tests {
             settings.monitor_auto_guide_delay_ms,
             DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS
         );
-        assert_eq!(settings.launch_at_startup, false);
-        assert_eq!(settings.startup_minimized_to_tray, false);
-        assert_eq!(settings.close_to_tray, false);
+        assert!(!settings.launch_at_startup);
+        assert!(!settings.startup_minimized_to_tray);
+        assert!(!settings.close_to_tray);
         assert_eq!(settings.language, default_language());
         assert_eq!(settings.scaling_method, 2);
         assert_eq!(settings.scaling_device, 0);
@@ -251,7 +651,29 @@ mod tests {
 
     #[test]
     fn default_language_is_supported() {
-        assert!(matches!(default_language(), 0 | 1));
+        assert!((0..=6).contains(&default_language()));
+    }
+
+    #[test]
+    fn locale_names_map_to_supported_languages() {
+        assert_eq!(language_index_from_locale("zh_CN.UTF-8"), 0);
+        assert_eq!(language_index_from_locale("en-US"), 1);
+        assert_eq!(language_index_from_locale("zh-TW"), 2);
+        assert_eq!(language_index_from_locale("zh_Hant_HK"), 3);
+        assert_eq!(language_index_from_locale("ja_JP"), 4);
+        assert_eq!(language_index_from_locale("ko_KR"), 5);
+        assert_eq!(language_index_from_locale("ru_RU.UTF-8"), 6);
+    }
+
+    #[test]
+    fn windows_language_ids_map_to_supported_languages() {
+        assert_eq!(language_index_from_windows_lang_id(0x0804), 0);
+        assert_eq!(language_index_from_windows_lang_id(0x0409), 1);
+        assert_eq!(language_index_from_windows_lang_id(0x0404), 2);
+        assert_eq!(language_index_from_windows_lang_id(0x0c04), 3);
+        assert_eq!(language_index_from_windows_lang_id(0x0411), 4);
+        assert_eq!(language_index_from_windows_lang_id(0x0412), 5);
+        assert_eq!(language_index_from_windows_lang_id(0x0419), 6);
     }
 
     #[test]
@@ -359,7 +781,7 @@ mod tests {
         .validate()
         .is_err());
         assert!(Settings {
-            language: 2,
+            language: 7,
             ..Settings::default()
         }
         .validate()
@@ -584,374 +1006,4 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(rewritten, loaded);
     }
-}
-
-impl Settings {
-    /// 配置文件路径：<config_dir>/valstretch/settings.json
-    fn path() -> Result<PathBuf> {
-        dirs::config_dir()
-            .map(|d| d.join("valstretch").join("settings.json"))
-            .context("无法获取用户配置目录")
-    }
-
-    /// 读取并校验设置。
-    ///
-    /// 首次启动无配置文件时使用内置初始值。
-    /// 若配置文件存在但缺少新字段，会用默认值补齐并回写到磁盘。
-    pub fn load() -> Result<Self> {
-        let p = Self::path()?;
-        Self::load_from_path(&p)
-    }
-
-    fn load_from_path(p: &Path) -> Result<Self> {
-        if !p.exists() {
-            let settings = Self::default();
-            settings.validate()?;
-            return Ok(settings);
-        }
-
-        let s =
-            std::fs::read_to_string(p).with_context(|| format!("读取设置失败: {}", p.display()))?;
-        let value: serde_json::Value =
-            serde_json::from_str(&s).with_context(|| format!("解析设置失败: {}", p.display()))?;
-        let obj = value
-            .as_object()
-            .with_context(|| format!("设置文件必须是 JSON 对象: {}", p.display()))?;
-        reject_unknown_fields(obj)?;
-
-        let mut repaired = false;
-        let mut settings = Settings {
-            config_root: load_field(obj, "config_root", String::new(), &mut repaired)?,
-            config_root_cn: load_field(obj, "config_root_cn", String::new(), &mut repaired)?,
-            config_root_intl: load_field(obj, "config_root_intl", String::new(), &mut repaired)?,
-            config_region: load_field(obj, "config_region", 0, &mut repaired)?,
-            manual_config_region: load_field(obj, "manual_config_region", 0, &mut repaired)?,
-            monitor_auto_region: load_field(obj, "monitor_auto_region", 0, &mut repaired)?,
-            monitor_auto_target_mode_id: load_field(
-                obj,
-                "monitor_auto_target_mode_id",
-                String::new(),
-                &mut repaired,
-            )?,
-            monitor_auto_guide_delay_ms: load_field(
-                obj,
-                "monitor_auto_guide_delay_ms",
-                DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS,
-                &mut repaired,
-            )?,
-            width: load_field(obj, "width", 1440, &mut repaired)?,
-            height: load_field(obj, "height", 1080, &mut repaired)?,
-            resolution_route: load_field(obj, "resolution_route", 1, &mut repaired)?,
-            auto_mode: load_field(obj, "auto_mode", false, &mut repaired)?,
-            mode: load_field(obj, "mode", 0, &mut repaired)?,
-            show_log: load_field(obj, "show_log", false, &mut repaired)?,
-            dark_mode: load_field(obj, "dark_mode", true, &mut repaired)?,
-            language: load_field(obj, "language", default_language(), &mut repaired)?,
-            launch_at_startup: load_field(obj, "launch_at_startup", false, &mut repaired)?,
-            startup_minimized_to_tray: load_field(
-                obj,
-                "startup_minimized_to_tray",
-                false,
-                &mut repaired,
-            )?,
-            close_to_tray: load_field(obj, "close_to_tray", false, &mut repaired)?,
-            notify_enabled: load_field(obj, "notify_enabled", true, &mut repaired)?,
-            notify_position: load_field(
-                obj,
-                "notify_position",
-                DEFAULT_NOTIFY_POSITION,
-                &mut repaired,
-            )?,
-            notify_duration_secs: load_field(obj, "notify_duration_secs", 3, &mut repaired)?,
-            poll_interval_ms: load_field(
-                obj,
-                "poll_interval_ms",
-                DEFAULT_POLL_INTERVAL_MS,
-                &mut repaired,
-            )?,
-            scaling_method: load_field(obj, "scaling_method", 2, &mut repaired)?,
-            scaling_device: load_field(obj, "scaling_device", 0, &mut repaired)?,
-            scaling_override: load_field(obj, "scaling_override", false, &mut repaired)?,
-            disclaimer_seen: load_field(obj, "disclaimer_seen", false, &mut repaired)?,
-        };
-        if settings.resolution_route == 1 && settings.auto_mode {
-            if settings.mode != 0
-                || (settings.config_root_cn.is_empty() && settings.config_root_intl.is_empty())
-                || settings.monitor_auto_target_mode_id.is_empty()
-            {
-                settings.auto_mode = false;
-                repaired = true;
-                log::info!("Monitor 自动模式设置缺少完整前置字段，已关闭并等待用户重新开启");
-            }
-        }
-        settings
-            .validate()
-            .with_context(|| format!("设置文件校验失败: {}", p.display()))?;
-
-        if repaired {
-            if let Err(e) = settings.save_to_path(p) {
-                log::warn!("自动修复设置文件失败: {e:#}");
-            }
-        }
-
-        Ok(settings)
-    }
-
-    /// 校验配置值。失败时返回错误，不修正、不兼容、不回退。
-    pub fn validate(&self) -> Result<()> {
-        if self.resolution_route != 0 && self.resolution_route != 1 {
-            return Err(SettingsValidationError::ResolutionRoute {
-                value: self.resolution_route,
-            }
-            .into());
-        }
-
-        if self.mode != 0 && self.mode != 1 {
-            return Err(SettingsValidationError::Mode { value: self.mode }.into());
-        }
-
-        if self.language != 0 && self.language != 1 {
-            return Err(SettingsValidationError::Language {
-                value: self.language,
-            }
-            .into());
-        }
-
-        if self.config_region != 0 && self.config_region != 1 {
-            return Err(SettingsValidationError::ConfigRegion {
-                value: self.config_region,
-            }
-            .into());
-        }
-
-        if self.manual_config_region != 0 && self.manual_config_region != 1 {
-            return Err(SettingsValidationError::ManualConfigRegion {
-                value: self.manual_config_region,
-            }
-            .into());
-        }
-
-        if !(0..=5).contains(&self.notify_position) {
-            return Err(SettingsValidationError::NotifyPosition {
-                value: self.notify_position,
-            }
-            .into());
-        }
-
-        if !(1..=20).contains(&self.notify_duration_secs) {
-            return Err(SettingsValidationError::NotifyDuration {
-                value: self.notify_duration_secs,
-            }
-            .into());
-        }
-
-        if !(50..=10000).contains(&self.poll_interval_ms) {
-            return Err(SettingsValidationError::PollInterval {
-                value: self.poll_interval_ms,
-            }
-            .into());
-        }
-
-        if self.monitor_auto_region != 0 && self.monitor_auto_region != 1 {
-            return Err(SettingsValidationError::MonitorAutoRegion {
-                value: self.monitor_auto_region,
-            }
-            .into());
-        }
-
-        if !(MIN_MONITOR_AUTO_GUIDE_DELAY_MS..=MAX_MONITOR_AUTO_GUIDE_DELAY_MS)
-            .contains(&self.monitor_auto_guide_delay_ms)
-        {
-            return Err(SettingsValidationError::MonitorAutoGuideDelay {
-                value: self.monitor_auto_guide_delay_ms,
-            }
-            .into());
-        }
-
-        if !(0..=3).contains(&self.scaling_method) {
-            return Err(SettingsValidationError::ScalingMethod {
-                value: self.scaling_method,
-            }
-            .into());
-        }
-
-        if !(0..=1).contains(&self.scaling_device) {
-            return Err(SettingsValidationError::ScalingDevice {
-                value: self.scaling_device,
-            }
-            .into());
-        }
-
-        validate_optional_absolute_path("config_root", &self.config_root)?;
-        validate_optional_absolute_path("config_root_cn", &self.config_root_cn)?;
-        validate_optional_absolute_path("config_root_intl", &self.config_root_intl)?;
-        if self.monitor_auto_target_mode_id.len() > 128
-            || self
-                .monitor_auto_target_mode_id
-                .chars()
-                .any(char::is_control)
-        {
-            bail!("monitor_auto_target_mode_id 格式无效");
-        }
-
-        if self.resolution_route == 0 {
-            validate_resolution("width", self.width)?;
-            validate_resolution("height", self.height)?;
-            if self.auto_mode
-                && self.config_root.is_empty()
-                && self.config_root_cn.is_empty()
-                && self.config_root_intl.is_empty()
-            {
-                return Err(SettingsValidationError::AutoModeRequiresRegionPath.into());
-            }
-        } else if self.auto_mode {
-            if self.mode != 0 {
-                bail!("禁用 Monitor 自动模式开启时首页必须处于自动视图");
-            }
-            if self.config_root_cn.is_empty() && self.config_root_intl.is_empty() {
-                return Err(SettingsValidationError::MonitorAutoModeRequiresRegionPath.into());
-            }
-            if self.monitor_auto_target_mode_id.is_empty() {
-                return Err(SettingsValidationError::MonitorAutoModeRequiresTarget.into());
-            }
-        }
-
-        if self.startup_minimized_to_tray && !self.launch_at_startup {
-            return Err(SettingsValidationError::StartupMinimizedRequiresStartup.into());
-        }
-
-        Ok(())
-    }
-
-    /// 保存设置。保存前先校验，失败时不写入。
-    pub fn save(&self) -> Result<()> {
-        let p = Self::path()?;
-        self.save_to_path(&p)
-    }
-
-    fn save_to_path(&self, p: &Path) -> Result<()> {
-        self.validate()?;
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("创建设置目录失败: {}", parent.display()))?;
-        }
-        let s = serde_json::to_string_pretty(self).context("序列化设置失败")?;
-        std::fs::write(&p, s).with_context(|| format!("保存设置失败: {}", p.display()))?;
-        Ok(())
-    }
-}
-
-fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
-    const ALLOWED_FIELDS: &[&str] = &[
-        "config_root",
-        "config_root_cn",
-        "config_root_intl",
-        "config_region",
-        "manual_config_region",
-        "monitor_auto_region",
-        "monitor_auto_target_mode_id",
-        "monitor_auto_guide_delay_ms",
-        "width",
-        "height",
-        "resolution_route",
-        "auto_mode",
-        "mode",
-        "show_log",
-        "dark_mode",
-        "language",
-        "launch_at_startup",
-        "startup_minimized_to_tray",
-        "close_to_tray",
-        "notify_enabled",
-        "notify_position",
-        "notify_duration_secs",
-        "poll_interval_ms",
-        "scaling_method",
-        "scaling_device",
-        "scaling_override",
-        "disclaimer_seen",
-    ];
-
-    for key in obj.keys() {
-        if !ALLOWED_FIELDS.contains(&key.as_str()) {
-            bail!("设置文件包含未知字段: {key}");
-        }
-    }
-
-    Ok(())
-}
-
-fn load_field<T>(
-    obj: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-    default: T,
-    repaired: &mut bool,
-) -> Result<T>
-where
-    T: DeserializeOwned,
-{
-    match obj.get(key) {
-        Some(serde_json::Value::Null) => bail!("{key} 不能为 null"),
-        Some(value) => {
-            let parsed: T = serde_json::from_value(value.clone())
-                .with_context(|| format!("{key} 类型不正确"))?;
-            Ok(parsed)
-        }
-        None => {
-            *repaired = true;
-            Ok(default)
-        }
-    }
-}
-
-#[cfg(test)]
-fn temp_settings_dir(tag: &str) -> PathBuf {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("valstretch-settings-{tag}-{stamp}"))
-}
-
-fn validate_optional_absolute_path(name: &'static str, value: &str) -> Result<()> {
-    if !value.is_empty() && !Path::new(value).is_absolute() {
-        return Err(SettingsValidationError::AbsolutePath {
-            name,
-            value: value.to_string(),
-        }
-        .into());
-    }
-    Ok(())
-}
-
-fn validate_resolution(name: &'static str, value: u32) -> Result<()> {
-    if !(1..=16000).contains(&value) {
-        return Err(SettingsValidationError::ResolutionRange { name, value }.into());
-    }
-    Ok(())
-}
-
-fn default_language() -> i32 {
-    if system_language_is_chinese() {
-        0
-    } else {
-        1
-    }
-}
-
-#[cfg(windows)]
-fn system_language_is_chinese() -> bool {
-    use windows::Win32::Globalization::GetUserDefaultUILanguage;
-
-    let lang_id = unsafe { GetUserDefaultUILanguage() };
-    (lang_id & 0x03ff) == 0x0004
-}
-
-#[cfg(not(windows))]
-fn system_language_is_chinese() -> bool {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().any(|key| {
-        std::env::var(key)
-            .map(|value| value.to_ascii_lowercase().starts_with("zh"))
-            .unwrap_or(false)
-    })
 }

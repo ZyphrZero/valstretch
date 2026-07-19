@@ -1,6 +1,6 @@
 import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, CompactCheckBox, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, SelectableLogView, Tips, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
+import { ActionButton, CompactCheckBox, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, SelectableLogView, Tips, TipsOverlayState, TipsOverlay, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
 
 // 分辨率预设：宽 / 高。
 struct Preset {
@@ -217,7 +217,6 @@ export component AppWindow inherits Window {
     in-out property <int> resolution-route: 1;
     in-out property <bool> monitor-route-active: false;
     in-out property <bool> driver-mode-busy: false;
-    in-out property <int> monitor-auto-region: 0;
     in-out property <string> monitor-auto-target-mode-id;
     in-out property <int> monitor-auto-guide-delay-ms: 1000;
     in property <string> monitor-auto-phase-key: "monitor_auto.phase_disabled";
@@ -265,13 +264,14 @@ export component AppWindow inherits Window {
     in-out property <bool> driver-hotkey-has-binding: false;
     in-out property <bool> auto-mode: false;
     in-out property <int> language: 0;
+    in-out property <bool> translations-ready: false;
 
     pure callback translate(int, string, [string]) -> string;
     function t(key: string) -> string {
-        return root.translate(root.language, key, []);
+        return root.translations-ready ? root.translate(root.language, key, []) : "";
     }
     function ta(key: string, args: [string]) -> string {
-        return root.translate(root.language, key, args);
+        return root.translations-ready ? root.translate(root.language, key, args) : "";
     }
 
     in property <string> status-text: root.t("status.idle");
@@ -421,9 +421,7 @@ export component AppWindow inherits Window {
     in-out property <bool> dark-mode: true;
     in-out property <bool> theme-transition-active: false;
     in-out property <image> theme-transition-image;
-    in-out property <float> theme-ripple-radius: 0.0;
-    in-out property <length> theme-ripple-x: 324px;
-    in-out property <length> theme-ripple-y: 17px;
+    in-out property <float> theme-transition-progress: 0.0;
 
     public function sync-theme(dark: bool, instant: bool) {
         root.dark-mode = dark;
@@ -468,7 +466,15 @@ export component AppWindow inherits Window {
     in-out property <int> scaling-device: 0;
     in-out property <bool> scaling-override: false;
     // 通知位置下拉选项
-    property <[string]> language-options: [root.t("settings.languages.zh_cn"), root.t("settings.languages.en")];
+    property <[string]> language-options: [
+        root.t("settings.languages.zh_cn"),
+        root.t("settings.languages.en"),
+        root.t("settings.languages.zh_tw"),
+        root.t("settings.languages.zh_hk"),
+        root.t("settings.languages.ja"),
+        root.t("settings.languages.ko"),
+        root.t("settings.languages.ru"),
+    ];
     property <[string]> mode-options: [
         root.t("mode.auto"),
         root.t("mode.manual"),
@@ -539,7 +545,6 @@ export component AppWindow inherits Window {
         root.persist-settings();
     }
     changed manual-config-region => { root.persist-settings(); }
-    changed monitor-auto-region => { root.persist-settings(); }
     changed monitor-auto-target-mode-id => { root.persist-settings(); }
     changed monitor-auto-guide-delay-ms => { root.persist-settings(); }
     changed show-log => { root.persist-settings(); }
@@ -746,8 +751,6 @@ export component AppWindow inherits Window {
                                 force-idle: root.theme-transition-active;
                                 clicked => {
                                     if (!root.theme-transition-active) {
-                                        root.theme-ripple-x = theme-button.absolute-position.x - root.absolute-position.x + theme-button.width / 2;
-                                        root.theme-ripple-y = theme-button.absolute-position.y - root.absolute-position.y + theme-button.height / 2;
                                         root.theme-toggled(!root.dark-mode);
                                     }
                                 }
@@ -1208,7 +1211,6 @@ export component AppWindow inherits Window {
                         y: 178px;
                         width: 100%;
                         height: 30px;
-                        z: 100;
                         spacing: 6px;
                         Text {
                             text: root.t("monitor_auto.guide_delay_label");
@@ -1248,7 +1250,6 @@ export component AppWindow inherits Window {
                         y: 78px + root.driver-manager-mode-offset;
                         width: 100%;
                         height: 14px;
-                        z: 100;
                         spacing: 6px;
                         FieldLabel {
                             text: root.t("home.presets");
@@ -1837,7 +1838,10 @@ export component AppWindow inherits Window {
                     ScrollView {
                         width: 100%;
                         height: 100%;
+                        viewport-width: self.visible-width;
+                        scrolled => { TipsOverlayState.visible = false; }
                         VerticalLayout {
+                            width: parent.width;
                             padding: 12px;
                             spacing: 14px;
 
@@ -1878,7 +1882,7 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 1;
                                     }
                                     ThemedSelect {
-                                        width: 138px;
+                                        width: 160px;
                                         options: root.language-options;
                                         current <=> root.language;
                                     }
@@ -1909,7 +1913,6 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 spacing: 9px;
                                 config-path-title-row := HorizontalLayout {
-                                    z: 100;
                                     spacing: 6px;
                                     AdvancedSectionLabel {
                                         text: root.t("advanced.config_path_label");
@@ -1990,12 +1993,9 @@ export component AppWindow inherits Window {
 
                             // NVIDIA App 缩放设置
                             VerticalLayout {
-                                // Tips 向下越出本设置块，需要在高级设置列表这一层压住后续兄弟节点。
-                                z: 100;
                                 spacing: 8px;
                                 AdvancedSectionLabel { text: root.t("advanced.nvidia_scaling"); }
                                 scaling-method-row := HorizontalLayout {
-                                    z: 102;
                                     spacing: 8px;
                                     Text {
                                         text: root.t("advanced.scaling_method");
@@ -2019,7 +2019,6 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 scaling-device-row := HorizontalLayout {
-                                    z: 101;
                                     spacing: 8px;
                                     Text {
                                         text: root.t("advanced.scaling_device");
@@ -2043,11 +2042,12 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 scaling-override-title-row := HorizontalLayout {
-                                    z: 100;
                                     spacing: 8px;
                                     AdvancedSectionLabel {
                                         text: root.t("advanced.scaling_override");
                                         vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
                                     }
                                     scaling-override-tips := Tips {
                                         title: root.t("advanced.scaling_override");
@@ -2056,7 +2056,6 @@ export component AppWindow inherits Window {
                                         popup-x: -scaling-override-tips.x;
                                         popup-width: scaling-override-title-row.width;
                                     }
-                                    Rectangle { horizontal-stretch: 1; }
                                     ToggleSwitch {
                                         checked <=> root.scaling-override;
                                     }
@@ -2200,11 +2199,11 @@ export component AppWindow inherits Window {
                                         font-family: Theme.font-family;
                                         vertical-alignment: center;
                                     }
-                                    ActionButton {
-                                        width: 72px;
+                                    monitor-frequency-reset-button := ActionButton {
+                                        width: 84px;
                                         btn-height: 30px;
                                         text: root.t("advanced.reset");
-                                        icon: "\u{E72C}";
+                                        icon: "\u{E777}";
                                         clicked => {
                                             // 与 settings.rs DEFAULT_POLL_INTERVAL_MS 保持一致
                                             root.poll-interval-ms = 250;
@@ -2302,7 +2301,7 @@ export component AppWindow inherits Window {
             }
         }
 
-        // —— 明暗切换涟漪层 ——
+        // —— 明暗切换交叉淡化层：旧主题截图覆盖在新主题上并逐渐透明 ——
         if root.theme-transition-active: Rectangle {
             x: 0px;
             y: 0px;
@@ -2315,6 +2314,7 @@ export component AppWindow inherits Window {
                 height: 100%;
                 source: root.theme-transition-image;
                 image-fit: fill;
+                opacity: 1.0 - root.theme-transition-progress;
             }
         }
     }
@@ -2929,18 +2929,17 @@ export component AppWindow inherits Window {
                         Rectangle {
                             width: 230px;
                             height: 122px;
-                            border-radius: Theme.radius-sm;
-                            background: kofi-touch.pressed ? Theme.surface-pressed : (kofi-touch.has-hover ? Theme.accent-soft : transparent);
-                            clip: true;
-                            animate background { duration: Theme.motion-100; }
+                            background: transparent;
 
                             Image {
                                 width: parent.width;
                                 height: parent.height;
                                 image-fit: contain;
+                                opacity: kofi-touch.pressed ? 0.82 : 1.0;
                                 source: kofi-touch.has-hover
                                     ? @image-url("../assets/pay/support_me_on_kofi_badge_red.png")
                                     : @image-url("../assets/pay/support_me_on_kofi_badge_blue.png");
+                                animate opacity { duration: Theme.motion-100; }
                             }
 
                             kofi-touch := TouchArea {
@@ -3291,6 +3290,10 @@ export component AppWindow inherits Window {
             }
         }
     }
+
+    // Tips 的唯一绘制面：声明在所有页面和 Dialog 之后，始终位于同窗口最高层。
+    TipsOverlay {}
+
 }
 
 // 独立的屏幕通知窗口：无边框、透明、置顶。由 Rust 定位到屏幕角落、控制显示/隐藏，

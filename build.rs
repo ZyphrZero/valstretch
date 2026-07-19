@@ -2,6 +2,16 @@ use std::collections::HashSet;
 use std::fs;
 use toml::Value;
 
+const TRANSLATION_PATHS: &[&str] = &[
+    "assets/i18n/zh-CN.toml",
+    "assets/i18n/en.toml",
+    "assets/i18n/zh-TW.toml",
+    "assets/i18n/zh-HK.toml",
+    "assets/i18n/ja.toml",
+    "assets/i18n/ko.toml",
+    "assets/i18n/ru.toml",
+];
+
 fn main() {
     verify_translations();
     slint_build::compile("ui/app-window.slint").expect("Slint 界面编译失败");
@@ -14,22 +24,28 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=icon.rc");
     println!("cargo:rerun-if-changed=assets/logo/valorant.ico");
-    println!("cargo:rerun-if-changed=assets/i18n/en.toml");
-    println!("cargo:rerun-if-changed=assets/i18n/zh-CN.toml");
+    for path in TRANSLATION_PATHS {
+        println!("cargo:rerun-if-changed={path}");
+    }
 }
 
 fn verify_translations() {
-    let base = read_translation_keys("assets/i18n/zh-CN.toml");
-    let en = read_translation_keys("assets/i18n/en.toml");
+    let base_path = TRANSLATION_PATHS[0];
+    let base = read_translation_keys(base_path);
 
-    let missing_in_en: Vec<_> = base.difference(&en).cloned().collect();
-    let extra_in_en: Vec<_> = en.difference(&base).cloned().collect();
+    for path in &TRANSLATION_PATHS[1..] {
+        let keys = read_translation_keys(path);
+        let mut missing: Vec<_> = base.difference(&keys).cloned().collect();
+        let mut extra: Vec<_> = keys.difference(&base).cloned().collect();
+        missing.sort();
+        extra.sort();
 
-    if !missing_in_en.is_empty() || !extra_in_en.is_empty() {
-        panic!(
-            "i18n key mismatch: missing in en.toml: {:?}; extra in en.toml: {:?}",
-            missing_in_en, extra_in_en
-        );
+        if !missing.is_empty() || !extra.is_empty() {
+            panic!(
+                "i18n key mismatch in {path} against {base_path}: missing: {:?}; extra: {:?}",
+                missing, extra
+            );
+        }
     }
 }
 

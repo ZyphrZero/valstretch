@@ -32,7 +32,7 @@ pub struct MonitorConfig {
     pub width: u32,
     pub height: u32,
     pub poll_interval: Duration,
-    /// UI language state: 0=Chinese, 1=English.
+    /// UI language index; see `i18n::Language::from_index`.
     pub language: Arc<AtomicI32>,
 }
 

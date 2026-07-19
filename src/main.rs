@@ -44,9 +44,8 @@ const TOAST_WIDTH: f32 = 420.0;
 const TOAST_HEIGHT: f32 = 76.0;
 const TOAST_MARGIN: f32 = 24.0;
 const TOAST_TIMEOUT_TICK: Duration = Duration::from_millis(50);
-const THEME_RIPPLE_DURATION: Duration = Duration::from_millis(420);
-const THEME_RIPPLE_FRAME: Duration = Duration::from_millis(33);
-const THEME_RIPPLE_INITIAL_RADIUS: f32 = 24.0;
+const THEME_CROSSFADE_DURATION: Duration = Duration::from_millis(280);
+const THEME_CROSSFADE_FRAME: Duration = Duration::from_millis(8);
 const PICK_FOLDER_HELPER_ARG: &str = "--valstretch-internal-pick-folder";
 
 enum AutoMonitorHandle {
@@ -366,6 +365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
         i18n::tr(Language::from_index(language), key.as_str(), &args).into()
     });
+    ui.set_translations_ready(true);
 
     // 独立的屏幕通知窗口（懒显示；创建时已设为不激活、不进入任务栏）。
     let toast = ToastWindow::new()?;
@@ -395,7 +395,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_config_root_intl(config_root_intl.clone().into());
     ui.set_config_region(saved.config_region);
     ui.set_manual_config_region(saved.manual_config_region);
-    ui.set_monitor_auto_region(saved.monitor_auto_region);
     ui.set_monitor_auto_target_mode_id(saved.monitor_auto_target_mode_id.clone().into());
     ui.set_monitor_auto_guide_delay_ms(saved.monitor_auto_guide_delay_ms as i32);
     ui.set_config_root(active_config_root.clone().into());
@@ -624,7 +623,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             );
                         }
                     } else {
-                        clear_region_ini_files(&ui, region);
+                        update_region_ini_files(&ui, region, &[]);
                         push_log(&ui, &format_auto_configure_not_found(&ui, &region_name));
                     }
 
@@ -1476,11 +1475,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // 手动切换：需要弹通知反馈给用户。
             set_auto_mode(
                 &ui,
-                &monitor_slot,
-                &monitor_disable_slot,
-                &language_state,
-                &driver_hotkey_state,
-                &tray_state,
+                AutoModeRuntime {
+                    monitor_slot: &monitor_slot,
+                    monitor_disable_slot: &monitor_disable_slot,
+                    language_state: &language_state,
+                    driver_hotkey_state: &driver_hotkey_state,
+                    tray_state: &tray_state,
+                },
                 checked,
                 true,
             );
@@ -1876,7 +1877,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let theme_anim_gen = Arc::new(AtomicU64::new(0));
     let theme_anim_timer: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
 
-    // ---- 明暗切换：主窗口做涟漪过渡，并把主题同步到独立的通知窗口 ----
+    // ---- 明暗切换：主窗口做交叉淡化，并把主题同步到独立的通知窗口 ----
     {
         let toast_weak = toast.as_weak();
         let ui_weak = ui.as_weak();
@@ -1893,7 +1894,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let my_gen = theme_anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
-            ui.set_theme_ripple_radius(0.0);
             let old_snapshot = match ui.window().take_snapshot() {
                 Ok(mut buffer) => {
                     make_opaque(&mut buffer);
@@ -1911,7 +1911,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             if let Some(old_snapshot) = old_snapshot {
-                start_theme_ripple(
+                start_theme_crossfade(
                     &ui,
                     old_snapshot,
                     dark,
@@ -2032,11 +2032,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            if matches!(event, winit::event::WindowEvent::Focused(true)) {
-                if let Some(ui) = ui_weak.upgrade() {
-                    refresh_driver_modes_async(&ui, false);
-                }
-            }
             EventResult::Propagate
         });
     }
@@ -2095,11 +2090,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // 状态文案仍会更新（面板显示当前状态），仅不触发屏幕通知。
                 set_auto_mode(
                     &ui,
-                    &monitor_slot,
-                    &monitor_disable_slot,
-                    &language_state,
-                    &driver_hotkey_state,
-                    &tray_state,
+                    AutoModeRuntime {
+                        monitor_slot: &monitor_slot,
+                        monitor_disable_slot: &monitor_disable_slot,
+                        language_state: &language_state,
+                        driver_hotkey_state: &driver_hotkey_state,
+                        tray_state: &tray_state,
+                    },
                     true,
                     false,
                 );
@@ -2717,25 +2714,14 @@ fn game_region(region: i32) -> vs::process::GameRegion {
     }
 }
 
-fn set_region_config_status(ui: &AppWindow, region: i32, files_len: usize) {
+fn update_region_ini_files(ui: &AppWindow, region: i32, files: &[PathBuf]) {
     match region {
-        0 => ui.set_config_ready_cn(files_len > 0),
-        1 => ui.set_config_ready_intl(files_len > 0),
+        0 => ui.set_config_ready_cn(!files.is_empty()),
+        1 => ui.set_config_ready_intl(!files.is_empty()),
         _ => {}
     }
-}
-
-fn set_region_ini_files(ui: &AppWindow, region: i32, files: &[PathBuf]) {
-    set_region_config_status(ui, region, files.len());
     if ui.get_config_region() == region {
         set_ini_files(ui, files);
-    }
-}
-
-fn clear_region_ini_files(ui: &AppWindow, region: i32) {
-    set_region_config_status(ui, region, 0);
-    if ui.get_config_region() == region {
-        set_ini_files(ui, &[]);
     }
 }
 
@@ -2746,7 +2732,7 @@ fn refresh_ini_files_for_region(ui: &AppWindow, region: i32) -> Vec<PathBuf> {
     } else {
         config::find_ini_files(&root, game_region(region))
     };
-    set_region_ini_files(ui, region, &files);
+    update_region_ini_files(ui, region, &files);
     files
 }
 
@@ -2772,57 +2758,44 @@ fn refresh_auto_mode_after_config_root_changed(
         save_settings(ui);
         return;
     }
+    let runtime = AutoModeRuntime {
+        monitor_slot,
+        monitor_disable_slot,
+        language_state,
+        driver_hotkey_state,
+        tray_state,
+    };
     if refresh_all_region_config_status(ui) {
-        set_auto_mode(
-            ui,
-            monitor_slot,
-            monitor_disable_slot,
-            language_state,
-            driver_hotkey_state,
-            tray_state,
-            false,
-            false,
-        );
-        set_auto_mode(
-            ui,
-            monitor_slot,
-            monitor_disable_slot,
-            language_state,
-            driver_hotkey_state,
-            tray_state,
-            true,
-            false,
-        );
+        set_auto_mode(ui, runtime, false, false);
+        set_auto_mode(ui, runtime, true, false);
         push_log(ui, &t(ui, "runtime.path_refreshed"));
     } else {
-        set_auto_mode(
-            ui,
-            monitor_slot,
-            monitor_disable_slot,
-            language_state,
-            driver_hotkey_state,
-            tray_state,
-            false,
-            true,
-        );
+        set_auto_mode(ui, runtime, false, true);
         push_log(ui, &t(ui, "runtime.all_paths_unavailable"));
     }
+}
+
+#[derive(Clone, Copy)]
+struct AutoModeRuntime<'a> {
+    monitor_slot: &'a Rc<RefCell<Option<AutoMonitorHandle>>>,
+    monitor_disable_slot: &'a Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
+    language_state: &'a Arc<AtomicI32>,
+    driver_hotkey_state: &'a Rc<RefCell<DriverHotkeyRuntime>>,
+    tray_state: &'a Rc<RefCell<Option<TrayState>>>,
 }
 
 /// 开启 / 关闭自动模式，并把最终状态保存到应用自己的 settings.json。
 ///
 /// `notify` 为 true 时弹屏幕通知（用户手动切换）；为 false 时仅更新面板状态文案，
 /// 用于启动时恢复上次会话遗留的自动模式——用户此前已手动开启，无需再次提示。
-fn set_auto_mode(
-    ui: &AppWindow,
-    monitor_slot: &Rc<RefCell<Option<AutoMonitorHandle>>>,
-    monitor_disable_slot: &Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
-    language_state: &Arc<AtomicI32>,
-    driver_hotkey_state: &Rc<RefCell<DriverHotkeyRuntime>>,
-    tray_state: &Rc<RefCell<Option<TrayState>>>,
-    checked: bool,
-    notify: bool,
-) {
+fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, notify: bool) {
+    let AutoModeRuntime {
+        monitor_slot,
+        monitor_disable_slot,
+        language_state,
+        driver_hotkey_state,
+        tray_state,
+    } = runtime;
     if checked {
         let finished = monitor_slot
             .borrow()
@@ -2905,11 +2878,7 @@ fn set_auto_mode(
                             [format!("{error:#}")],
                         );
                         push_log(ui, &format_error_line(ui, &message));
-                        if notify {
-                            set_status(ui, &message, ToastKind::Error);
-                        } else {
-                            set_status_silent(ui, &message, ToastKind::Error);
-                        }
+                        set_status_for_toggle(ui, &message, ToastKind::Error, notify);
                         save_settings(ui);
                         return;
                     }
@@ -2951,11 +2920,7 @@ fn set_auto_mode(
                         [format!("{error:#}")],
                     );
                     push_log(ui, &format_error_line(ui, &message));
-                    if notify {
-                        set_status(ui, &message, ToastKind::Error);
-                    } else {
-                        set_status_silent(ui, &message, ToastKind::Error);
-                    }
+                    set_status_for_toggle(ui, &message, ToastKind::Error, notify);
                     save_settings(ui);
                     return;
                 }
@@ -2966,19 +2931,12 @@ fn set_auto_mode(
         if !ui.get_auto_mode() {
             ui.set_auto_mode(true);
         }
-        if notify {
-            set_status(
-                ui,
-                &t(ui, "runtime.auto_mode_enabled_status"),
-                ToastKind::Info,
-            );
-        } else {
-            set_status_silent(
-                ui,
-                &t(ui, "runtime.auto_mode_enabled_status"),
-                ToastKind::Info,
-            );
-        }
+        set_status_for_toggle(
+            ui,
+            &t(ui, "runtime.auto_mode_enabled_status"),
+            ToastKind::Info,
+            notify,
+        );
         push_log(ui, &t(ui, "runtime.auto_mode_enabled_log"));
         save_settings(ui);
     } else {
@@ -3001,19 +2959,12 @@ fn set_auto_mode(
                 report_driver_mode_error(ui, "runtime.driver_hotkey_register_failed", &error);
             }
         }
-        if notify {
-            set_status(
-                ui,
-                &t(ui, "runtime.auto_mode_disabled_status"),
-                ToastKind::Info,
-            );
-        } else {
-            set_status_silent(
-                ui,
-                &t(ui, "runtime.auto_mode_disabled_status"),
-                ToastKind::Info,
-            );
-        }
+        set_status_for_toggle(
+            ui,
+            &t(ui, "runtime.auto_mode_disabled_status"),
+            ToastKind::Info,
+            notify,
+        );
         push_log(ui, &t(ui, "runtime.auto_mode_disabled_log"));
         save_settings(ui);
     }
@@ -3105,7 +3056,7 @@ fn force_full_repaint(window: &slint::Window) {
     window.request_redraw();
 }
 
-fn start_theme_ripple(
+fn start_theme_crossfade(
     ui: &AppWindow,
     old_snapshot: SharedPixelBuffer<Rgba8Pixel>,
     dark: bool,
@@ -3121,70 +3072,51 @@ fn start_theme_ripple(
         return;
     }
 
-    let center_x = ui.get_theme_ripple_x();
-    let center_y = ui.get_theme_ripple_y();
-    let scale = ui.window().scale_factor();
-    let logical_width = width as f32 / scale;
-    let logical_height = height as f32 / scale;
-    let max_dx = center_x.max(logical_width - center_x);
-    let max_dy = center_y.max(logical_height - center_y);
-    let max_radius = (max_dx * max_dx + max_dy * max_dy).sqrt() + 2.0;
-
     if let Some(timer) = theme_anim_timer.borrow_mut().take() {
         timer.stop();
     }
 
-    let initial_radius = THEME_RIPPLE_INITIAL_RADIUS.min(max_radius);
-    ui.set_theme_transition_image(Image::from_rgba8(mask_theme_ripple(
-        &old_snapshot,
-        center_x,
-        center_y,
-        scale,
-        initial_radius,
-    )));
+    ui.set_theme_transition_image(Image::from_rgba8(old_snapshot));
     ui.set_theme_transition_active(true);
-    ui.set_theme_ripple_radius(initial_radius);
+    ui.set_theme_transition_progress(0.0);
 
     let ui_weak = ui.as_weak();
     let theme_anim_timer_cb = theme_anim_timer.clone();
     let started = Instant::now();
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, THEME_RIPPLE_FRAME, move || {
-        let Some(ui) = ui_weak.upgrade() else {
-            stop_theme_ripple_timer(&theme_anim_timer_cb);
-            return;
-        };
-        if theme_anim_gen.load(Ordering::SeqCst) != my_gen {
-            stop_theme_ripple_timer(&theme_anim_timer_cb);
-            return;
-        }
+    timer.start(
+        slint::TimerMode::Repeated,
+        THEME_CROSSFADE_FRAME,
+        move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                stop_theme_transition_timer(&theme_anim_timer_cb);
+                return;
+            };
+            if theme_anim_gen.load(Ordering::SeqCst) != my_gen {
+                stop_theme_transition_timer(&theme_anim_timer_cb);
+                return;
+            }
 
-        let elapsed = started.elapsed();
-        let progress = (elapsed.as_secs_f32() / THEME_RIPPLE_DURATION.as_secs_f32()).min(1.0);
-        let eased = 1.0 - (1.0 - progress).powi(3);
-        let radius = initial_radius + (max_radius - initial_radius) * eased;
+            let elapsed = started.elapsed();
+            let progress =
+                (elapsed.as_secs_f32() / THEME_CROSSFADE_DURATION.as_secs_f32()).min(1.0);
+            let eased = progress * progress * (3.0 - 2.0 * progress);
 
-        if progress >= 1.0 {
-            finish_theme_transition(&ui, dark);
-            save_settings(&ui);
-            stop_theme_ripple_timer(&theme_anim_timer_cb);
-            return;
-        }
+            if progress >= 1.0 {
+                finish_theme_transition(&ui, dark);
+                save_settings(&ui);
+                stop_theme_transition_timer(&theme_anim_timer_cb);
+                return;
+            }
 
-        ui.set_theme_ripple_radius(radius);
-        ui.set_theme_transition_image(Image::from_rgba8(mask_theme_ripple(
-            &old_snapshot,
-            center_x,
-            center_y,
-            scale,
-            radius,
-        )));
-    });
+            ui.set_theme_transition_progress(eased);
+        },
+    );
 
     *theme_anim_timer.borrow_mut() = Some(timer);
 }
 
-fn stop_theme_ripple_timer(theme_anim_timer: &Rc<RefCell<Option<slint::Timer>>>) {
+fn stop_theme_transition_timer(theme_anim_timer: &Rc<RefCell<Option<slint::Timer>>>) {
     if let Some(timer) = theme_anim_timer.borrow_mut().take() {
         timer.stop();
     }
@@ -3196,43 +3128,8 @@ fn finish_theme_transition(ui: &AppWindow, dark: bool) {
     }
     ui.set_theme_transition_active(false);
     ui.set_theme_transition_image(Image::default());
+    ui.set_theme_transition_progress(0.0);
     ui.invoke_sync_theme_motion(false);
-}
-
-fn mask_theme_ripple(
-    old_snapshot: &SharedPixelBuffer<Rgba8Pixel>,
-    center_x: f32,
-    center_y: f32,
-    scale: f32,
-    radius: f32,
-) -> SharedPixelBuffer<Rgba8Pixel> {
-    let width = old_snapshot.width();
-    let height = old_snapshot.height();
-    let mut frame = old_snapshot.clone();
-
-    let center_x = center_x * scale;
-    let center_y = center_y * scale;
-    let radius = radius * scale;
-    let radius_sq = radius * radius;
-    let pixels = frame.make_mut_slice();
-    let min_x = (center_x - radius).floor().max(0.0) as u32;
-    let max_x = (center_x + radius).ceil().min(width as f32) as u32;
-    let min_y = (center_y - radius).floor().max(0.0) as u32;
-    let max_y = (center_y + radius).ceil().min(height as f32) as u32;
-
-    for y in min_y..max_y {
-        let dy = y as f32 + 0.5 - center_y;
-        let row_start = (y * width) as usize;
-        for x in min_x..max_x {
-            let dx = x as f32 + 0.5 - center_x;
-            if dx * dx + dy * dy <= radius_sq {
-                let idx = row_start + x as usize;
-                pixels[idx].a = 0;
-            }
-        }
-    }
-
-    frame
 }
 
 fn make_opaque(buffer: &mut SharedPixelBuffer<Rgba8Pixel>) {
@@ -3958,7 +3855,7 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         config_root_intl: ui.get_config_root_intl().to_string(),
         config_region: ui.get_config_region(),
         manual_config_region: ui.get_manual_config_region(),
-        monitor_auto_region: ui.get_monitor_auto_region(),
+        monitor_auto_region: 0,
         monitor_auto_target_mode_id: ui.get_monitor_auto_target_mode_id().to_string(),
         monitor_auto_guide_delay_ms: ui.get_monitor_auto_guide_delay_ms() as u32,
         width: ui.get_target_width() as u32,
@@ -4077,6 +3974,14 @@ fn set_status(ui: &AppWindow, text: &str, kind: ToastKind) {
     set_status_silent(ui, text, kind);
     if ui.get_notify_enabled() {
         ui.invoke_show_toast(text.into(), kind);
+    }
+}
+
+fn set_status_for_toggle(ui: &AppWindow, text: &str, kind: ToastKind, notify: bool) {
+    if notify {
+        set_status(ui, text, kind);
+    } else {
+        set_status_silent(ui, text, kind);
     }
 }
 
@@ -4417,7 +4322,7 @@ fn set_window_icon(window: &slint::Window) {
         let (cx_small, cy_small) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
 
         // MAKEINTRESOURCEW(1)：把资源序号 1 编码为 PCWSTR（指针值 = 1，非真实字符串）。
-        let res = PCWSTR(1 as *const u16);
+        let res = PCWSTR(std::ptr::without_provenance(1));
         // ICON_BIG：Alt+Tab / 大图标；ICON_SMALL：任务栏。
         for (kind, cx, cy) in [
             (ICON_BIG as usize, cx_big, cy_big),

@@ -1426,9 +1426,11 @@ mod imp {
                     requested_refresh: 239.992,
                     ..Default::default()
                 };
-                let calc_status = (init_status == 0)
-                    .then(|| calc(&mut address, &mut timing))
-                    .unwrap_or(init_status);
+                let calc_status = if init_status == 0 {
+                    calc(&mut address, &mut timing)
+                } else {
+                    init_status
+                };
                 eprintln!("init={init_status} calc={calc_status} timing={timing:#?}");
 
                 if init_status == 0 {

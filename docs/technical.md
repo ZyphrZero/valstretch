@@ -76,9 +76,23 @@ valstretch/
 - `src/runtime_log.rs`：保留 `env_logger` 终端输出，并把本项目日志同步到应用内运行日志。
 - `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式、缩放设备与覆盖状态。
 - `src/settings.rs`：设置文件读写、默认值补齐和校验。
-- `src/i18n.rs`：加载中英文文案资源。
+- `src/i18n.rs`：编译期嵌入并加载简体中文、英文、繁体中文（台湾/香港）、日语、韩语和俄语文案资源，按稳定语言索引提供查找与插值。
 - `src/main.rs`：Slint 界面绑定、事件处理、托盘、通知和设置持久化。
 - `src/tray_win.rs`：Windows 托盘图标和右键菜单。
+
+### Tips 顶层浮层
+
+`ui/components.slint::Tips` 只绘制问号触发器，并在悬浮时通过 `absolute-position` 把窗口坐标、标题、正文和卡片尺寸发布到 `TipsOverlayState`。提示卡不在各个页面、布局行或重复列表中就地绘制，因为 Slint 的 `z` 只在当前父级的 stacking context 内生效，局部提高 `z` 仍可能被后声明的兄弟区域覆盖。
+
+`ui/app-window.slint::AppWindow` 在所有页面和 `Dialog` 之后只声明一个 `TipsOverlay`。该组件是 Tips 卡片的唯一绘制面，使用窗口坐标和根级最高层级，因此所有使用点具有一致的覆盖行为。新增 Tips 时只配置触发器的文案、`popup-x`、`popup-width` 和必要的 `popup-height`；禁止复制提示卡、添加页面级局部 `z` 修补或改用原生 `PopupWindow`。不要给 `absolute-position` 添加 `changed` 监听：Slint 1.16 初始化该 change tracker 时会在读取窗口位置与解析 item geometry 之间形成属性递归；触发器应在 hover 开始时读取当前窗口坐标。`src/lib.rs::ui_contract_tests::tips_use_one_window_level_overlay_above_every_sibling` 锁定唯一 overlay、窗口坐标、层级关系和这项运行时约束。
+
+Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回后由 Rust 安装，但部分依赖隐式文本尺寸的绑定会在构造期间先求值。`t()` / `ta()` 因此必须依赖初始为 `false` 的 `translations-ready`；`src/main.rs` 安装 `on_translate` handler 后立即把它设为 `true`，统一使全部翻译绑定重新求值。不能删除这道初始化屏障，否则高级设置中的 `AdvancedSectionLabel` / `AdvancedHintText` 等组件可能缓存空文本，只剩控件和分隔线。
+
+### 明暗主题过渡
+
+主窗口明暗切换使用整页交叉淡化。Rust 在切换前只截取一次旧主题画面并将其 alpha 统一为不透明，随后立即同步新主题；Slint 把旧主题截图覆盖在新界面上，Rust 以 `8ms` 间隔更新一个 `theme-transition-progress` 数值，并用 smoothstep 曲线在 `280ms` 内将旧截图淡出。动画期间主题按钮保持不可重复触发，结束后释放截图并恢复控件自身的常规主题动画。
+
+该实现是软件渲染约束下的性能边界：定时器内禁止重新生成、复制或设置 `Image`，只能更新透明度进度。Slint 1.16.1 的 software renderer 在 `combine_clip()` 中忽略圆角参数，因此 `Rectangle { border-radius: ...; clip: true; }` 对子图像实际仍是矩形裁剪；不要用它恢复圆形揭示，也不要改回逐帧 CPU alpha 蒙版。前者会显示方块，后者会在 UI 线程持续分配并替换整窗位图。`src/lib.rs::ui_contract_tests::theme_crossfade_reuses_one_snapshot_at_120_fps` 锁定单截图、`8ms` 调度、透明度绘制和动画循环不换图。
 
 ## 配置处理
 
@@ -345,10 +359,18 @@ target\release\valstretch.exe
 target\dist\valstretch.exe
 ```
 
-仅测试核心逻辑：
+核心逻辑测试（硬件探针默认忽略）：
 
 ```cmd
 cargo test --no-default-features --lib
+```
+
+Windows GUI 桥接层测试与静态质量门禁：
+
+```cmd
+cargo test --bin valstretch -- --test-threads=1
+cargo clippy --all-targets -- -D warnings
+cargo fmt --all -- --check
 ```
 
 完整 Windows 目标类型检查：
@@ -458,7 +480,7 @@ cargo build --profile dist
 
 新增字段时，`Settings::load` 会补齐默认值并回写。
 
-`resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线（默认），`1` 为禁用设备管理器中全部 present Monitor + NVIDIA/AMD 驱动模式管理路线。两条路线并列存在，不互相 fallback；路线 1 同时允许 `mode = 0` 自动视图和 `mode = 1` 手动视图。
+`resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线，`1` 为禁用设备管理器中全部 present Monitor + NVIDIA/AMD 驱动模式管理路线，并且是当前默认值。两条路线并列存在，不互相 fallback；路线 1 同时允许 `mode = 0` 自动视图和 `mode = 1` 手动视图。
 
 路线 1 自动模式还保存：
 
@@ -467,7 +489,7 @@ monitor_auto_target_mode_id  # 用户明确选择的稳定驱动模式 ID
 monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 1000ms，范围 100..=30000ms
 ```
 
-旧版本写入的 `monitor_auto_region` 仍保留在严格设置 schema 中，避免现有设置文件出现未知字段，但 UI、开启门禁和运行时选路均不读取它。目标 ID 首次升级默认为空，不从旧宽高或现有同尺寸模式推断。引导停留时间缺失时补齐为 `1000ms`，UI 以 `100ms` 为步进调整，自动模式运行期间锁定。已保存的路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，加载时会关闭 `auto_mode` 并回写；应用启动恢复自动状态时还会重新执行管理员、配置、模式和事务预检，失败后同样关闭并保存。
+旧版本写入的 `monitor_auto_region` 仍保留在严格设置 schema 中，避免现有设置文件出现未知字段。加载器继续接受并校验历史值，但不会把它传入 Slint；UI、开启门禁和运行时选路均不读取它，下一次正常 UI 设置持久化时统一写回 `0`。目标 ID 首次升级默认为空，不从旧宽高或现有同尺寸模式推断。引导停留时间缺失时补齐为 `1000ms`，UI 以 `100ms` 为步进调整，自动模式运行期间锁定。已保存的路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，加载时会关闭 `auto_mode` 并回写；应用启动恢复自动状态时还会重新执行管理员、配置、模式和事务预检，失败后同样关闭并保存。
 
 路线 1 使用六个互不替代的状态文件：
 

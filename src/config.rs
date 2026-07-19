@@ -578,7 +578,7 @@ pub fn repair_monitor_auto_config_files(
     if files.is_empty() {
         bail!("未找到所选区服实际使用的 GameUserSettings.ini");
     }
-    repair_monitor_auto_files_with(&files, |path, content| write_text_atomic(path, content))?;
+    repair_monitor_auto_files_with(&files, write_text_atomic)?;
     let report = inspect_monitor_auto_config(valorant_root, region);
     if !report.is_compliant() {
         bail!(
@@ -1026,6 +1026,21 @@ mod tests {
         let p = std::env::temp_dir().join(format!("vsg_{}_{}", tag, std::process::id()));
         let _ = fs::remove_dir_all(&p);
         p
+    }
+
+    fn make_test_file_writable(path: &Path) {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
+        {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+        }
+        fs::set_permissions(path, permissions).unwrap();
     }
 
     const CN_SEARCH_PERF_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
@@ -1478,9 +1493,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&ini).unwrap(), MONITOR_AUTO_SAMPLE_LF);
         assert!(fs::metadata(&ini).unwrap().permissions().readonly());
 
-        let mut permissions = fs::metadata(&ini).unwrap().permissions();
-        permissions.set_readonly(false);
-        fs::set_permissions(&ini, permissions).unwrap();
+        make_test_file_writable(&ini);
         let _ = fs::remove_dir_all(&base);
     }
 

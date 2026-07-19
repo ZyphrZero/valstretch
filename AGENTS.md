@@ -14,8 +14,8 @@
 ### i18n
 
 - 开发时仅更新 `assets/i18n/zh-CN.toml`（中文）语言文件，除非用户明确指定需要更新全部的 i18n，这是为了开发期间加快主功能开发速度，减少非必要的 Token 消耗。
-- **关键约束**：`build.rs` 的 `verify_translations()` 会在编译期校验 `zh-CN.toml` 与 `en.toml` 的 **key 集合完全一致**（多/少一个 key 都会让 `cargo build` / `cargo test` panic）。因此「仅更新 zh-CN」针对的是**改文案（值）**；**新增 key 时必须同时在两个文件加同一 key**，否则构建失败。
-- i18n 由 `src/i18n.rs` 实现：两个 toml 在编译期经 `include_str!` 嵌入，`LazyLock` 解析为扁平 dotted-path 的 `HashMap`。查找走 `i18n::t(lang, "a.b.c")`，带插值的走 `tr(lang, key, &["v1","v2"])`（`{0}`/`{1}` 占位）。缺 key 会直接 panic，不会静默回退。
+- **关键约束**：`build.rs` 的 `verify_translations()` 会在编译期校验 `zh-CN.toml`、`en.toml`、`zh-TW.toml`、`zh-HK.toml`、`ja.toml`、`ko.toml` 与 `ru.toml` 的 **key 集合完全一致**（多/少一个 key 都会让 `cargo build` / `cargo test` panic）。因此「仅更新 zh-CN」针对的是**改文案（值）**；**新增 key 时必须同时在全部语言文件加同一 key**，否则构建失败。
+- i18n 由 `src/i18n.rs` 实现：七个 toml 在编译期经 `include_str!` 嵌入，`LazyLock` 解析为扁平 dotted-path 的 `HashMap`。查找走 `i18n::t(lang, "a.b.c")`，带插值的走 `tr(lang, key, &["v1","v2"])`（`{0}`/`{1}` 占位）。缺 key 会直接 panic，不会静默回退；测试还会校验各语言占位符集合与中文基准一致。
 
 ## 构建与运行
 
@@ -25,12 +25,15 @@
 cargo run                                  # debug 运行（Windows，需 MSVC 工具链）
 cargo build --release                      # 日常优化构建 → target/release/valstretch.exe
 cargo build --profile dist                 # 最终分发构建 → target/dist/valstretch.exe
+cargo build --release --bin valstretch     # 仅构建日常优化版正式主程序
+cargo build --profile dist --bin valstretch # 仅构建最终分发版正式主程序
 cargo test --no-default-features --lib     # 核心逻辑单测，跨平台，无 GUI/系统库依赖
 cargo check --target x86_64-pc-windows-gnu # Linux/WSL 类型检查（需先 rustup target add）
 ```
 
+- 本 package 除 `valstretch` 外还有 Cargo 自动从 `src/bin/*.rs` 发现的 `display-probe` 与 `qres` 二进制 target。未指定 `--bin` 的 `cargo build` 会构建所有适用的二进制，因此会在对应的 `target/<profile>/` 下同时生成 `display-probe.exe` 和 `qres.exe`；`default-run = "valstretch"` 只决定裸 `cargo run` 启动哪个程序，不限制 `cargo build`。`display-probe.exe` 是只读的显示身份诊断工具，以 JSON 输出活动显示路径、Monitor PnP 与 NVIDIA 映射，不会修改系统；`qres.exe` 是独立的分辨率命令行工具。两者都不是主程序的运行时依赖。只需正式主程序时必须显式使用 `--bin valstretch`。
 - `[profile.release]` 为日常验证优化：关闭 LTO、8 个 codegen unit、开启增量编译；`[profile.dist]` 才是发布配置：fat LTO、单 codegen unit、关闭增量编译。需降低编译并行压力时给 Cargo 加 `--jobs 1`。
-- `scripts\release.cmd` 始终构建 `dist` profile，并从 `target\dist` 打包；`-Jobs N` 同时传给测试和构建，`0` / 省略表示 Cargo 默认并行度。`-Pack` 期待 `target\dist\valstretch.vmp.exe`。CMD 入口检查 Cargo、ZIP 和 SHA-256 工具的退出码，不得失败后继续打包旧 exe。
+- `scripts\release.cmd` 始终构建 `dist` profile，并从 `target\dist` 打包；构建阶段未指定 `--bin`，所以会顺带构建上述辅助工具，但发布包只收录 `valstretch.exe`。`-Jobs N` 同时传给测试和构建，`0` / 省略表示 Cargo 默认并行度。`-Pack` 期待 `target\dist\valstretch.vmp.exe`。CMD 入口检查 Cargo、ZIP 和 SHA-256 工具的退出码，不得失败后继续打包旧 exe。
 - 在 Linux/WSL 上直接 `cargo build`（带 GUI）会因 `fontconfig`（slint 依赖）失败。用 `--no-default-features --lib` 或交叉 `check` 绕过；`RUST_FONTCONFIG_DLOPEN=1` 对当前 slint 版本无效，不要用它。
 - `cargo test --no-default-features --lib` 覆盖 `config.rs` 的 ini/区服定位/国服目录搜索、`process.rs` 的区服判定、`monitor.rs` 的选路与恢复、`settings.rs` 的补齐/校验、`i18n.rs` 的 key 对齐/插值。
 

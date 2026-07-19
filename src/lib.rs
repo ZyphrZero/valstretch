@@ -319,6 +319,62 @@ mod ui_contract_tests {
     }
 
     #[test]
+    fn advanced_settings_scroll_view_locks_content_to_the_viewport_width() {
+        let advanced_scroll = APP_WINDOW
+            .split_once("                    ScrollView {\n                        width: 100%;\n                        height: 100%;")
+            .unwrap()
+            .1
+            .split_once("                    }\n                }\n\n            }")
+            .unwrap()
+            .0;
+
+        assert!(advanced_scroll.contains("viewport-width: self.visible-width;"));
+        assert!(advanced_scroll.contains("                        VerticalLayout {\n                            width: parent.width;"));
+    }
+
+    #[test]
+    fn scaling_override_row_keeps_its_help_and_toggle_visible_for_long_translations() {
+        let row = APP_WINDOW
+            .split_once("scaling-override-title-row := HorizontalLayout {")
+            .unwrap()
+            .1
+            .split_once("                                AdvancedHintText {")
+            .unwrap()
+            .0;
+
+        let label = row
+            .split_once("AdvancedSectionLabel {")
+            .unwrap()
+            .1
+            .split_once("                                    }")
+            .unwrap()
+            .0;
+        assert!(label.contains("horizontal-stretch: 1;"));
+        assert!(label.contains("overflow: elide;"));
+
+        let after_tips = row.split_once("scaling-override-tips := Tips {").unwrap().1;
+        assert!(!after_tips.contains("Rectangle { horizontal-stretch: 1; }"));
+    }
+
+    #[test]
+    fn focus_activation_does_not_disable_pointer_actions() {
+        let window_event_hook = MAIN
+            .split_once("ui.window().on_winit_window_event(move |_, event| {")
+            .unwrap()
+            .1
+            .split_once("            EventResult::Propagate\n        });")
+            .unwrap()
+            .0;
+
+        // Windows reports focus gain before the activating mouse button is released. Starting a
+        // driver refresh here sets driver-mode-busy and cancels that same click in Slint.
+        assert!(!window_event_hook.contains("WindowEvent::Focused(true)"));
+        assert!(!window_event_hook.contains("refresh_driver_modes_async"));
+        assert!(MAIN.contains("ui.on_refresh_driver_modes(move || {"));
+        assert!(MAIN.contains("refresh_driver_modes_async(&ui, true);"));
+    }
+
+    #[test]
     fn hotkey_cleanup_and_keyboard_layout_semantics_match_runtime_contracts() {
         assert!(APP_WINDOW.contains("callback remove-deleted-driver-hotkey(string) -> bool;"));
         assert!(MAIN.contains("let hotkey_cleanup_ok ="));
@@ -528,6 +584,56 @@ mod ui_contract_tests {
     }
 
     #[test]
+    fn theme_crossfade_reuses_one_snapshot_at_120_fps() {
+        assert!(
+            MAIN.contains("const THEME_CROSSFADE_DURATION: Duration = Duration::from_millis(280);")
+        );
+        assert!(MAIN.contains("const THEME_CROSSFADE_FRAME: Duration = Duration::from_millis(8);"));
+        assert!(APP_WINDOW.contains("in-out property <float> theme-transition-progress: 0.0;"));
+        assert!(APP_WINDOW.contains("opacity: 1.0 - root.theme-transition-progress;"));
+        assert!(!APP_WINDOW.contains("theme-transition-next-image"));
+        assert!(!APP_WINDOW.contains("theme-ripple"));
+        assert!(!APP_WINDOW.contains("for band-index in 350: Rectangle {"));
+
+        let animation = MAIN
+            .split_once("fn start_theme_crossfade(")
+            .unwrap()
+            .1
+            .split_once("fn stop_theme_transition_timer(")
+            .unwrap()
+            .0;
+        assert_eq!(animation.matches("Image::from_rgba8(").count(), 1);
+        assert!(animation.contains("ui.set_theme_transition_progress(eased);"));
+        assert!(!MAIN.contains("fn mask_theme_ripple("));
+
+        let timer = animation
+            .split_once("timer.start(")
+            .unwrap()
+            .1
+            .split_once("*theme_anim_timer.borrow_mut()")
+            .unwrap()
+            .0;
+        assert!(!timer.contains("set_theme_transition_image"));
+    }
+
+    #[test]
+    fn kofi_button_does_not_paint_a_rectangular_hover_backdrop() {
+        let kofi = APP_WINDOW
+            .split_once("if root.donation-method == 2: VerticalLayout")
+            .unwrap()
+            .1
+            .split_once("text: root.donation-url;")
+            .unwrap()
+            .0;
+
+        assert!(kofi.contains("background: transparent;"));
+        assert!(kofi.contains("opacity: kofi-touch.pressed ? 0.82 : 1.0;"));
+        assert!(!kofi.contains("Theme.accent-soft"));
+        assert!(!kofi.contains("Theme.surface-pressed"));
+        assert!(!kofi.contains("clip: true;"));
+    }
+
+    #[test]
     fn notification_ui_defaults_to_top_center() {
         assert!(APP_WINDOW.contains("in-out property <int> notify-position: 4;"));
     }
@@ -681,11 +787,40 @@ mod ui_contract_tests {
         assert!(!APP_WINDOW.contains("monitor-auto-config-repairable-cn"));
         assert!(!APP_WINDOW.contains("monitor-auto-config-repairable-intl"));
         assert!(!MAIN.contains("refresh_monitor_auto_config_status"));
+        assert!(!APP_WINDOW.contains("monitor-auto-region"));
+        assert!(!MAIN.contains("set_monitor_auto_region"));
+        assert!(!MAIN.contains("get_monitor_auto_region"));
+        assert!(MAIN.contains("monitor_auto_region: 0,"));
 
         assert!(MAIN.contains("config_root_cn: PathBuf::from(&settings.config_root_cn),"));
         assert!(MAIN.contains("config_root_intl: PathBuf::from(&settings.config_root_intl),"));
         assert!(!MAIN.contains("region: game_region(settings.monitor_auto_region),"));
         assert!(MONITOR_AUTO.contains("select_process_config(&cfg, &process)"));
+    }
+
+    #[test]
+    fn region_config_refresh_uses_one_state_update_helper() {
+        assert!(MAIN.contains("fn update_region_ini_files("));
+        assert!(MAIN.contains("update_region_ini_files(ui, region, &files);"));
+        assert!(MAIN.contains("update_region_ini_files(&ui, region, &[]);"));
+        assert!(!MAIN.contains("fn set_region_config_status("));
+        assert!(!MAIN.contains("fn set_region_ini_files("));
+        assert!(!MAIN.contains("fn clear_region_ini_files("));
+    }
+
+    #[test]
+    fn auto_mode_status_notification_branch_is_centralized() {
+        let auto_mode = MAIN
+            .split_once("fn set_auto_mode(")
+            .unwrap()
+            .1
+            .split_once("fn request_close(")
+            .unwrap()
+            .0;
+        assert!(MAIN.contains("fn set_status_for_toggle("));
+        assert!(auto_mode.matches("set_status_for_toggle(").count() >= 4);
+        assert!(!auto_mode.contains("if notify {\n            set_status("));
+        assert!(!auto_mode.contains("if notify {\n                            set_status("));
     }
 
     #[test]
@@ -817,8 +952,8 @@ mod ui_contract_tests {
             .unwrap()
             .0;
 
-        assert!(enable
-            .contains("monitor_disable_slot: &Rc<RefCell<Option<ActiveMonitorDisableRoute>>>"));
+        assert!(MAIN
+            .contains("monitor_disable_slot: &'a Rc<RefCell<Option<ActiveMonitorDisableRoute>>>"));
         let take = enable
             .find("let manual_route = monitor_disable_slot.borrow_mut().take();")
             .unwrap();
@@ -991,7 +1126,6 @@ mod ui_contract_tests {
             .split_once("FieldLabel {")
             .unwrap()
             .0;
-        assert!(delay_row.contains("z: 100;"));
         assert!(delay_row.contains("monitor-auto-guide-delay-tips := Tips {"));
         assert!(delay_row.contains("text: root.t(\"monitor_auto.guide_delay_tip\");"));
         assert!(delay_row.contains("popup-x: -monitor-auto-guide-delay-tips.x;"));
@@ -1093,7 +1227,6 @@ mod ui_contract_tests {
             .unwrap()
             .0;
 
-        assert!(presets.contains("z: 100;"));
         assert!(presets.contains("text: root.t(\"home.presets\");"));
         assert!(presets.contains("driver-mode-presets-tips := Tips {"));
         assert!(presets.contains("text: root.t(\"home.presets_tip\");"));
@@ -1201,21 +1334,116 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn nvidia_scaling_tips_are_centered_and_layered_above_controls() {
-        let tips = COMPONENTS
-            .split_once("export component Tips")
+    fn translations_recompute_after_the_callback_handler_is_installed() {
+        assert!(APP_WINDOW.contains("in-out property <bool> translations-ready: false;"));
+        assert!(APP_WINDOW.contains(
+            "return root.translations-ready ? root.translate(root.language, key, []) : \"\";"
+        ));
+        assert!(APP_WINDOW.contains(
+            "return root.translations-ready ? root.translate(root.language, key, args) : \"\";"
+        ));
+
+        let handler = MAIN
+            .find("ui.on_translate(|language, key, args| {")
+            .unwrap();
+        let ready = MAIN.find("ui.set_translations_ready(true);").unwrap();
+        assert!(ready > handler);
+    }
+
+    #[test]
+    fn language_selector_exposes_every_supported_language() {
+        let options = APP_WINDOW
+            .split_once("property <[string]> language-options: [")
+            .unwrap()
+            .1
+            .split_once("];")
+            .unwrap()
+            .0;
+        let expected = ["zh_cn", "en", "zh_tw", "zh_hk", "ja", "ko", "ru"];
+
+        for (index, key) in expected.into_iter().enumerate() {
+            let needle = format!("root.t(\"settings.languages.{key}\")");
+            assert_eq!(options.matches(&needle).count(), 1);
+            if index > 0 {
+                let previous = format!("root.t(\"settings.languages.{}\")", expected[index - 1]);
+                assert!(options.find(&previous).unwrap() < options.find(&needle).unwrap());
+            }
+        }
+
+        let language_row = APP_WINDOW
+            .split_once("// 语言")
+            .unwrap()
+            .1
+            .split_once("// 分隔线")
+            .unwrap()
+            .0;
+        assert!(language_row.contains("width: 160px;"));
+    }
+
+    #[test]
+    fn monitor_frequency_reset_button_has_room_and_reset_semantics() {
+        let reset_button = APP_WINDOW
+            .split_once("monitor-frequency-reset-button := ActionButton {")
+            .unwrap()
+            .1
+            .split_once("clicked =>")
+            .unwrap()
+            .0;
+
+        assert!(reset_button.contains("width: 84px;"));
+        assert!(reset_button.contains("btn-height: 30px;"));
+        assert!(reset_button.contains("text: root.t(\"advanced.reset\");"));
+        assert!(reset_button.contains("icon: \"\\u{E777}\";"));
+        assert!(!reset_button.contains("width: 72px;"));
+        assert!(!reset_button.contains("icon: \"\\u{E72C}\";"));
+    }
+
+    #[test]
+    fn restore_original_english_label_fits_the_two_column_action_row() {
+        assert!(APP_WINDOW.contains("text: root.t(\"home.restore_original_resolution\");"));
+        assert!(EN.contains("restore_original_resolution = \"Restore original\""));
+    }
+
+    #[test]
+    fn tips_use_one_window_level_overlay_above_every_sibling() {
+        assert!(COMPONENTS.contains("export global TipsOverlayState {"));
+
+        let tips_trigger = COMPONENTS
+            .split_once("export component Tips inherits Rectangle")
+            .unwrap()
+            .1
+            .split_once("export component TipsOverlay")
+            .unwrap()
+            .0;
+
+        assert!(tips_trigger.contains("in property <length> anchor-height: 20px;"));
+        assert!(tips_trigger.contains("height: root.anchor-height;"));
+        assert!(tips_trigger.contains("indicator := Rectangle {"));
+        assert!(tips_trigger.contains("y: (root.height - self.height) / 2;"));
+        assert!(tips_trigger.contains("root.absolute-position.x + root.popup-x"));
+        assert!(tips_trigger.contains("root.absolute-position.y + root.height + 6px"));
+        // Tracking absolute-position recursively asks Slint to resolve the same item geometry while
+        // AppWindow is being initialized and panics with "Recursion detected".
+        assert!(!tips_trigger.contains("changed absolute-position =>"));
+        assert!(!tips_trigger.contains("drop-shadow-blur"));
+
+        let overlay_component = COMPONENTS
+            .split_once("export component TipsOverlay")
             .unwrap()
             .1
             .split_once("export component Dialog")
             .unwrap()
             .0;
+        assert!(overlay_component.contains("z: 100000;"));
+        assert!(overlay_component.contains("visible: TipsOverlayState.visible;"));
+        assert!(overlay_component.contains("text: TipsOverlayState.title;"));
+        assert!(overlay_component.contains("text: TipsOverlayState.text;"));
 
-        assert!(tips.contains("in property <length> anchor-height: 20px;"));
-        assert!(tips.contains("height: root.anchor-height;"));
-        assert!(tips.contains("z: 1000;"));
-        assert!(tips.contains("indicator := Rectangle {"));
-        assert!(tips.contains("y: (root.height - self.height) / 2;"));
-        assert!(tips.contains("y: root.height + 6px;"));
+        assert_eq!(APP_WINDOW.matches("TipsOverlay {").count(), 1);
+        let last_dialog = APP_WINDOW.rfind(": Dialog {").unwrap();
+        let top_overlay = APP_WINDOW.rfind("TipsOverlay {").unwrap();
+        assert!(top_overlay > last_dialog);
+        assert!(APP_WINDOW.contains("scrolled => { TipsOverlayState.visible = false; }"));
 
         for (name, anchor_height) in [
             ("scaling-method-tips", "30px"),

@@ -605,7 +605,7 @@ fn tray_main(
             }
 
             // 图标：exe 资源 ID 1（与 main.rs set_window_icon 同源）。
-            let res = PCWSTR(1 as *const u16); // MAKEINTRESOURCEW(1)
+            let res = PCWSTR(std::ptr::without_provenance(1)); // MAKEINTRESOURCEW(1)
             let h = LoadImageW(Some(hinst), res, IMAGE_ICON, 0, 0, LR_DEFAULTCOLOR)
                 .map_err(|_| std::io::Error::other("LoadImageW 失败"))?;
             let hicon = HICON(h.0);

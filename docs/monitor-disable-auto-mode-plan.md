@@ -108,7 +108,7 @@ monitor_auto_guide_delay_ms  # 引导模式稳定后的停留时间，默认 100
 
 `monitor_auto_guide_delay_ms` 允许 `100..=30000ms`，自动页使用 `100ms` 步进器调整。自动模式开启后该控件与其他模式管理操作一起锁定，避免运行中的事务时序被改变。
 
-旧版本的 `monitor_auto_region` 字段仅保留在严格设置 schema 中，UI、门禁和运行时选路均不读取。首次升级不会根据旧 `width`、`height` 或现有 `1440x1080` 猜测目标。旧设置若保存了路线 1 `auto_mode=true`，但缺少至少一个区服路径、自动视图或目标 ID，加载时会关闭自动模式并回写设置。
+旧版本的 `monitor_auto_region` 字段仅保留在严格设置 schema 中。加载器仍接受并校验历史值，但不再传入 Slint；UI、门禁和运行时选路均不读取，下一次正常 UI 设置持久化时统一写回 `0`。首次升级不会根据旧 `width`、`height` 或现有 `1440x1080` 猜测目标。旧设置若保存了路线 1 `auto_mode=true`，但缺少至少一个区服路径、自动视图或目标 ID，加载时会关闭自动模式并回写设置。
 
 应用启动时若保存了自动开启状态，必须重新执行完整预检。任一条件失败时关闭并保存自动模式状态，在 UI 显示具体原因；不会保持后台等待，也不会选择替代模式。
 
@@ -252,6 +252,8 @@ Monitor 自动流程不调用 NVIDIA scaling API，不读写 advanced scaling `0
 - 成功顺序、部分禁用、引导/目标失败、提前停止和 best-effort 恢复。
 - journal 所有持久化阶段、严格 schema 和不包含 INI 内容。
 - UI 门禁、双区服状态、修复重检、目标标识、运行期锁定和 tooltip 顶层。
+
+提交前的 Windows 质量门禁包括 `cargo test --no-default-features --lib`、`cargo test --bin valstretch -- --test-threads=1`、`cargo clippy --all-targets -- -D warnings` 和 `cargo fmt --all -- --check`。需要真实 NVIDIA / AMD 驱动或显示设备的只读 / 创建探针保持 `#[ignore]`，不计入普通自动化通过结论。
 
 仍需 Windows 实机验收：
 

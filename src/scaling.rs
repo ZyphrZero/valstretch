@@ -7,8 +7,9 @@
 //! NVAPI 会返回 INCOMPATIBLE_STRUCT_VERSION 而非崩溃。
 
 /// NVIDIA App 的桌面缩放方式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ScalingMethod {
+    #[default]
     Fullscreen,
     AspectRatio,
     NoScaling,
@@ -56,15 +57,10 @@ impl ScalingMethod {
     }
 }
 
-impl Default for ScalingMethod {
-    fn default() -> Self {
-        Self::Fullscreen
-    }
-}
-
 /// NVIDIA App 中执行缩放的设备。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ScalingDevice {
+    #[default]
     Gpu,
     Display,
 }
@@ -99,12 +95,6 @@ impl ScalingDevice {
             Self::Gpu => 1,
             Self::Display => 2,
         }
-    }
-}
-
-impl Default for ScalingDevice {
-    fn default() -> Self {
-        Self::Gpu
     }
 }
 
@@ -475,6 +465,13 @@ mod imp {
             if st != NVAPI_OK {
                 bail!("GetDisplayConfig 第二遍失败（{st}）");
             }
+            if count as usize > paths.len() {
+                bail!(
+                    "GetDisplayConfig 返回的路径数量增加: {} > {}",
+                    count,
+                    paths.len()
+                );
+            }
 
             // 为每条路径分配 targetInfo + details + sourceModeInfo（堆缓冲地址稳定）。
             let mut targets_storage: Vec<Vec<NvDispcfgTargetInfoV2>> =
@@ -484,8 +481,8 @@ mod imp {
             let mut source_storage: Vec<NvDispcfgSourceModeInfoV1> =
                 Vec::with_capacity(count as usize);
 
-            for i in 0..count as usize {
-                let tc = paths[i].target_info_count;
+            for path in &mut paths[..count as usize] {
+                let tc = path.target_info_count;
 
                 let mut details: Vec<NvDispcfgAdvTargetInfoV1> = (0..tc)
                     .map(|_| {
@@ -497,14 +494,16 @@ mod imp {
 
                 let mut targets: Vec<NvDispcfgTargetInfoV2> =
                     (0..tc).map(|_| std::mem::zeroed()).collect();
-                for j in 0..tc as usize {
-                    targets[j].details = details.as_mut_ptr().add(j);
+                for (target, detail) in targets.iter_mut().zip(details.iter_mut()) {
+                    target.details = detail;
                 }
 
-                paths[i].target_info = targets.as_mut_ptr();
+                path.target_info = targets.as_mut_ptr();
 
                 source_storage.push(std::mem::zeroed());
-                paths[i].source_mode_info = source_storage.as_mut_ptr().add(i);
+                path.source_mode_info = source_storage
+                    .last_mut()
+                    .expect("source mode was just inserted");
 
                 targets_storage.push(targets);
                 details_storage.push(details);
@@ -514,6 +513,13 @@ mod imp {
             let st = get_config(&mut count, paths.as_mut_ptr());
             if st != NVAPI_OK {
                 bail!("GetDisplayConfig 第三遍失败（{st}）");
+            }
+            if count as usize > paths.len() {
+                bail!(
+                    "GetDisplayConfig 返回的路径数量增加: {} > {}",
+                    count,
+                    paths.len()
+                );
             }
 
             // 把每个目标的缩放改为全屏。
