@@ -68,8 +68,11 @@ jobs:
           }
 
           if ($env:EVENT_NAME -eq 'workflow_dispatch') {
-            git show-ref --verify --quiet "refs/tags/$tag"
-            if ($LASTEXITCODE -eq 0) {
+            $matchingTag = git tag --list $tag
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not inspect existing Git tags."
+            }
+            if ($matchingTag -eq $tag) {
               git checkout --detach "refs/tags/$tag"
               if ($LASTEXITCODE -ne 0) {
                 throw "Could not check out existing release tag $tag."
