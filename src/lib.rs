@@ -35,13 +35,26 @@ pub(crate) mod nvapi;
 
 #[cfg(test)]
 mod ui_contract_tests {
-    const APP_WINDOW: &str = include_str!("../ui/app-window.slint");
-    const COMPONENTS: &str = include_str!("../ui/components.slint");
-    const MAIN: &str = include_str!("main.rs");
-    const MONITOR_AUTO: &str = include_str!("monitor_disable_auto.rs");
-    const THEME: &str = include_str!("../ui/theme.slint");
-    const ZH_CN: &str = include_str!("../assets/i18n/zh-CN.toml");
-    const EN: &str = include_str!("../assets/i18n/en.toml");
+    use std::sync::LazyLock;
+
+    // Git may check out text as CRLF on Windows, while contract needles use LF.
+    fn normalized(source: &str) -> String {
+        source.replace("\r\n", "\n")
+    }
+
+    static APP_WINDOW: LazyLock<String> =
+        LazyLock::new(|| normalized(include_str!("../ui/app-window.slint")));
+    static COMPONENTS: LazyLock<String> =
+        LazyLock::new(|| normalized(include_str!("../ui/components.slint")));
+    static MAIN: LazyLock<String> = LazyLock::new(|| normalized(include_str!("main.rs")));
+    static MONITOR_AUTO: LazyLock<String> =
+        LazyLock::new(|| normalized(include_str!("monitor_disable_auto.rs")));
+    static THEME: LazyLock<String> =
+        LazyLock::new(|| normalized(include_str!("../ui/theme.slint")));
+    static ZH_CN: LazyLock<String> =
+        LazyLock::new(|| normalized(include_str!("../assets/i18n/zh-CN.toml")));
+    static EN: LazyLock<String> =
+        LazyLock::new(|| normalized(include_str!("../assets/i18n/en.toml")));
 
     #[test]
     fn existing_driver_mode_can_be_applied_and_unregistered() {
