@@ -7,6 +7,12 @@ use std::path::{Path, PathBuf};
 
 /// 自动模式进程轮询间隔的默认值（毫秒）。
 pub const DEFAULT_POLL_INTERVAL_MS: u32 = 250;
+/// Monitor 自动路线在引导模式稳定后的默认停留时间（毫秒）。
+pub const DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS: u32 = 1000;
+/// Monitor 自动路线引导模式停留时间下限（毫秒）。
+pub const MIN_MONITOR_AUTO_GUIDE_DELAY_MS: u32 = 100;
+/// Monitor 自动路线引导模式停留时间上限（毫秒）。
+pub const MAX_MONITOR_AUTO_GUIDE_DELAY_MS: u32 = 30_000;
 /// 屏幕通知默认显示位置：顶部居中。
 pub const DEFAULT_NOTIFY_POSITION: i32 = 4;
 
@@ -23,6 +29,12 @@ pub struct Settings {
     pub config_region: i32,
     /// 主页手动模式当前操作区服：0=国服 1=国际服。
     pub manual_config_region: i32,
+    /// 旧版 Monitor 自动区服记录。字段保留在严格设置 schema 中，运行时不再使用。
+    pub monitor_auto_region: i32,
+    /// 禁用 Monitor 自动模式最终目标的稳定驱动模式 ID。
+    pub monitor_auto_target_mode_id: String,
+    /// 1280x882 被游戏窗口稳定采用后，到切换目标模式前的停留时间（毫秒）。
+    pub monitor_auto_guide_delay_ms: u32,
     /// 目标分辨率宽。
     pub width: u32,
     /// 目标分辨率高。
@@ -71,6 +83,8 @@ pub enum SettingsValidationError {
     Language { value: i32 },
     ConfigRegion { value: i32 },
     ManualConfigRegion { value: i32 },
+    MonitorAutoRegion { value: i32 },
+    MonitorAutoGuideDelay { value: u32 },
     NotifyPosition { value: i32 },
     NotifyDuration { value: u32 },
     PollInterval { value: u32 },
@@ -78,6 +92,8 @@ pub enum SettingsValidationError {
     ScalingDevice { value: i32 },
     AbsolutePath { name: &'static str, value: String },
     AutoModeRequiresRegionPath,
+    MonitorAutoModeRequiresRegionPath,
+    MonitorAutoModeRequiresTarget,
     StartupMinimizedRequiresStartup,
 }
 
@@ -90,6 +106,8 @@ impl SettingsValidationError {
             Self::Language { .. } => "validation.language",
             Self::ConfigRegion { .. } => "validation.config_region",
             Self::ManualConfigRegion { .. } => "validation.manual_config_region",
+            Self::MonitorAutoRegion { .. } => "validation.monitor_auto_region",
+            Self::MonitorAutoGuideDelay { .. } => "validation.monitor_auto_guide_delay",
             Self::NotifyPosition { .. } => "validation.notify_position",
             Self::NotifyDuration { .. } => "validation.notify_duration",
             Self::PollInterval { .. } => "validation.poll_interval",
@@ -97,6 +115,10 @@ impl SettingsValidationError {
             Self::ScalingDevice { .. } => "validation.scaling_device",
             Self::AbsolutePath { .. } => "validation.absolute_path",
             Self::AutoModeRequiresRegionPath => "validation.auto_mode_requires_region_path",
+            Self::MonitorAutoModeRequiresRegionPath => {
+                "validation.monitor_auto_mode_requires_region_path"
+            }
+            Self::MonitorAutoModeRequiresTarget => "validation.monitor_auto_mode_requires_target",
             Self::StartupMinimizedRequiresStartup => {
                 "validation.startup_minimized_requires_startup"
             }
@@ -111,13 +133,18 @@ impl SettingsValidationError {
             | Self::Language { value }
             | Self::ConfigRegion { value }
             | Self::ManualConfigRegion { value }
+            | Self::MonitorAutoRegion { value }
             | Self::NotifyPosition { value }
             | Self::ScalingMethod { value }
             | Self::ScalingDevice { value } => vec![value.to_string()],
             Self::NotifyDuration { value } => vec![value.to_string()],
             Self::PollInterval { value } => vec![value.to_string()],
+            Self::MonitorAutoGuideDelay { value } => vec![value.to_string()],
             Self::AbsolutePath { name, value } => vec![name.to_string(), value.clone()],
-            Self::AutoModeRequiresRegionPath | Self::StartupMinimizedRequiresStartup => Vec::new(),
+            Self::AutoModeRequiresRegionPath
+            | Self::MonitorAutoModeRequiresRegionPath
+            | Self::MonitorAutoModeRequiresTarget
+            | Self::StartupMinimizedRequiresStartup => Vec::new(),
         }
     }
 }
@@ -143,10 +170,14 @@ impl Default for Settings {
             config_root_intl: String::new(),
             config_region: 0,
             manual_config_region: 0,
+            monitor_auto_region: 0,
+            // 首次升级必须由用户明确选择，不能按旧宽高猜测某个同尺寸模式。
+            monitor_auto_target_mode_id: String::new(),
+            monitor_auto_guide_delay_ms: DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS,
             // 默认 1440x1080：经典 4:3 拉伸，属标准模式，无需新增自定义分辨率。
             width: 1440,
             height: 1080,
-            resolution_route: 0,
+            resolution_route: 1,
             auto_mode: false,
             mode: 0,
             show_log: false,
@@ -197,6 +228,12 @@ mod tests {
         assert_eq!(settings.config_root_intl, "");
         assert_eq!(settings.config_region, 0);
         assert_eq!(settings.manual_config_region, 0);
+        assert_eq!(settings.monitor_auto_region, 0);
+        assert_eq!(settings.monitor_auto_target_mode_id, "");
+        assert_eq!(
+            settings.monitor_auto_guide_delay_ms,
+            DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS
+        );
         assert_eq!(settings.launch_at_startup, false);
         assert_eq!(settings.startup_minimized_to_tray, false);
         assert_eq!(settings.close_to_tray, false);
@@ -204,7 +241,7 @@ mod tests {
         assert_eq!(settings.scaling_method, 2);
         assert_eq!(settings.scaling_device, 0);
         assert!(!settings.scaling_override);
-        assert_eq!(settings.resolution_route, 0);
+        assert_eq!(settings.resolution_route, 1);
         assert_eq!(settings.notify_position, 4);
 
         let repaired = std::fs::read_to_string(&path).unwrap();
@@ -220,6 +257,11 @@ mod tests {
     #[test]
     fn screen_notifications_default_to_top_center() {
         assert_eq!(Settings::default().notify_position, 4);
+    }
+
+    #[test]
+    fn disable_monitor_route_is_the_default() {
+        assert_eq!(Settings::default().resolution_route, 1);
     }
 
     #[test]
@@ -292,12 +334,14 @@ mod tests {
     fn invalid_values_are_rejected() {
         assert!(Settings {
             width: 0,
+            resolution_route: 0,
             ..Settings::default()
         }
         .validate()
         .is_err());
         assert!(Settings {
             height: 16001,
+            resolution_route: 0,
             ..Settings::default()
         }
         .validate()
@@ -357,6 +401,24 @@ mod tests {
         .validate()
         .is_err());
         assert!(Settings {
+            monitor_auto_region: 2,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            monitor_auto_guide_delay_ms: MIN_MONITOR_AUTO_GUIDE_DELAY_MS - 1,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            monitor_auto_guide_delay_ms: MAX_MONITOR_AUTO_GUIDE_DELAY_MS + 1,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
             scaling_method: 4,
             ..Settings::default()
         }
@@ -393,6 +455,7 @@ mod tests {
         assert!(Settings {
             config_root_cn: "C:\\Tencent Games\\VALORANT\\live".to_string(),
             auto_mode: true,
+            resolution_route: 0,
             ..Settings::default()
         }
         .validate()
@@ -400,12 +463,16 @@ mod tests {
     }
 
     #[test]
-    fn monitor_route_is_manual_and_does_not_validate_config_paths() {
+    fn monitor_route_supports_manual_and_auto_with_stable_target_id() {
+        let absolute = temp_settings_dir("monitor-route-config")
+            .display()
+            .to_string();
         assert!(Settings {
             resolution_route: 1,
             mode: 1,
-            config_root: "not-an-absolute-path".to_string(),
-            config_root_cn: "also-relative".to_string(),
+            config_root: absolute.clone(),
+            config_root_cn: absolute.clone(),
+            config_root_intl: absolute.clone(),
             width: 0,
             height: 0,
             ..Settings::default()
@@ -415,19 +482,107 @@ mod tests {
 
         assert!(Settings {
             resolution_route: 1,
-            mode: 0,
+            mode: 1,
+            config_root: "not-an-absolute-path".to_string(),
             ..Settings::default()
         }
         .validate()
         .is_err());
+
         assert!(Settings {
             resolution_route: 1,
-            mode: 1,
+            mode: 0,
+            config_root_cn: absolute.clone(),
+            monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(Settings {
+            resolution_route: 1,
+            mode: 0,
             auto_mode: true,
+            config_root_cn: absolute.clone(),
+            monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(Settings {
+            resolution_route: 1,
+            mode: 0,
+            auto_mode: true,
+            config_root_intl: absolute.clone(),
+            monitor_auto_region: 0,
+            monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(Settings {
+            resolution_route: 1,
+            mode: 0,
+            auto_mode: true,
+            config_root_cn: absolute,
+            monitor_auto_target_mode_id: String::new(),
             ..Settings::default()
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn monitor_auto_target_id_round_trips_without_dimension_fallback() {
+        let dir = temp_settings_dir("monitor-auto-target");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let settings = Settings {
+            resolution_route: 1,
+            mode: 0,
+            monitor_auto_region: 1,
+            monitor_auto_target_mode_id: "existing-fedcba9876543210".to_string(),
+            monitor_auto_guide_delay_ms: 2300,
+            ..Settings::default()
+        };
+        settings.save_to_path(&path).unwrap();
+
+        let loaded = Settings::load_from_path(&path).unwrap();
+        assert_eq!(loaded.monitor_auto_region, 1);
+        assert_eq!(
+            loaded.monitor_auto_target_mode_id,
+            "existing-fedcba9876543210"
+        );
+        assert_eq!(loaded.monitor_auto_guide_delay_ms, 2300);
+    }
+
+    #[test]
+    fn upgraded_monitor_auto_without_target_is_disabled_and_rewritten() {
+        let dir = temp_settings_dir("monitor-auto-upgrade");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut value = serde_json::to_value(Settings {
+            config_root_cn: dir.display().to_string(),
+            resolution_route: 1,
+            auto_mode: true,
+            mode: 0,
+            monitor_auto_region: 0,
+            monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
+            ..Settings::default()
+        })
+        .unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("monitor_auto_target_mode_id");
+        std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+
+        let loaded = Settings::load_from_path(&path).unwrap();
+        assert!(!loaded.auto_mode);
+        assert!(loaded.monitor_auto_target_mode_id.is_empty());
+
+        let rewritten: Settings =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(rewritten, loaded);
     }
 }
 
@@ -471,9 +626,22 @@ impl Settings {
             config_root_intl: load_field(obj, "config_root_intl", String::new(), &mut repaired)?,
             config_region: load_field(obj, "config_region", 0, &mut repaired)?,
             manual_config_region: load_field(obj, "manual_config_region", 0, &mut repaired)?,
+            monitor_auto_region: load_field(obj, "monitor_auto_region", 0, &mut repaired)?,
+            monitor_auto_target_mode_id: load_field(
+                obj,
+                "monitor_auto_target_mode_id",
+                String::new(),
+                &mut repaired,
+            )?,
+            monitor_auto_guide_delay_ms: load_field(
+                obj,
+                "monitor_auto_guide_delay_ms",
+                DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS,
+                &mut repaired,
+            )?,
             width: load_field(obj, "width", 1440, &mut repaired)?,
             height: load_field(obj, "height", 1080, &mut repaired)?,
-            resolution_route: load_field(obj, "resolution_route", 0, &mut repaired)?,
+            resolution_route: load_field(obj, "resolution_route", 1, &mut repaired)?,
             auto_mode: load_field(obj, "auto_mode", false, &mut repaired)?,
             mode: load_field(obj, "mode", 0, &mut repaired)?,
             show_log: load_field(obj, "show_log", false, &mut repaired)?,
@@ -506,11 +674,15 @@ impl Settings {
             scaling_override: load_field(obj, "scaling_override", false, &mut repaired)?,
             disclaimer_seen: load_field(obj, "disclaimer_seen", false, &mut repaired)?,
         };
-        if settings.resolution_route == 1 && (settings.auto_mode || settings.mode != 1) {
-            settings.auto_mode = false;
-            settings.mode = 1;
-            repaired = true;
-            log::info!("禁用 Monitor 路线已固定为手动模式，并关闭自动监控");
+        if settings.resolution_route == 1 && settings.auto_mode {
+            if settings.mode != 0
+                || (settings.config_root_cn.is_empty() && settings.config_root_intl.is_empty())
+                || settings.monitor_auto_target_mode_id.is_empty()
+            {
+                settings.auto_mode = false;
+                repaired = true;
+                log::info!("Monitor 自动模式设置缺少完整前置字段，已关闭并等待用户重新开启");
+            }
         }
         settings
             .validate()
@@ -536,15 +708,6 @@ impl Settings {
 
         if self.mode != 0 && self.mode != 1 {
             return Err(SettingsValidationError::Mode { value: self.mode }.into());
-        }
-
-        if self.resolution_route == 1 {
-            if self.mode != 1 {
-                bail!("禁用 Monitor 路线只支持手动模式");
-            }
-            if self.auto_mode {
-                bail!("禁用 Monitor 路线不支持自动监控");
-            }
         }
 
         if self.language != 0 && self.language != 1 {
@@ -589,6 +752,22 @@ impl Settings {
             .into());
         }
 
+        if self.monitor_auto_region != 0 && self.monitor_auto_region != 1 {
+            return Err(SettingsValidationError::MonitorAutoRegion {
+                value: self.monitor_auto_region,
+            }
+            .into());
+        }
+
+        if !(MIN_MONITOR_AUTO_GUIDE_DELAY_MS..=MAX_MONITOR_AUTO_GUIDE_DELAY_MS)
+            .contains(&self.monitor_auto_guide_delay_ms)
+        {
+            return Err(SettingsValidationError::MonitorAutoGuideDelay {
+                value: self.monitor_auto_guide_delay_ms,
+            }
+            .into());
+        }
+
         if !(0..=3).contains(&self.scaling_method) {
             return Err(SettingsValidationError::ScalingMethod {
                 value: self.scaling_method,
@@ -603,19 +782,37 @@ impl Settings {
             .into());
         }
 
+        validate_optional_absolute_path("config_root", &self.config_root)?;
+        validate_optional_absolute_path("config_root_cn", &self.config_root_cn)?;
+        validate_optional_absolute_path("config_root_intl", &self.config_root_intl)?;
+        if self.monitor_auto_target_mode_id.len() > 128
+            || self
+                .monitor_auto_target_mode_id
+                .chars()
+                .any(char::is_control)
+        {
+            bail!("monitor_auto_target_mode_id 格式无效");
+        }
+
         if self.resolution_route == 0 {
             validate_resolution("width", self.width)?;
             validate_resolution("height", self.height)?;
-            validate_optional_absolute_path("config_root", &self.config_root)?;
-            validate_optional_absolute_path("config_root_cn", &self.config_root_cn)?;
-            validate_optional_absolute_path("config_root_intl", &self.config_root_intl)?;
-
             if self.auto_mode
                 && self.config_root.is_empty()
                 && self.config_root_cn.is_empty()
                 && self.config_root_intl.is_empty()
             {
                 return Err(SettingsValidationError::AutoModeRequiresRegionPath.into());
+            }
+        } else if self.auto_mode {
+            if self.mode != 0 {
+                bail!("禁用 Monitor 自动模式开启时首页必须处于自动视图");
+            }
+            if self.config_root_cn.is_empty() && self.config_root_intl.is_empty() {
+                return Err(SettingsValidationError::MonitorAutoModeRequiresRegionPath.into());
+            }
+            if self.monitor_auto_target_mode_id.is_empty() {
+                return Err(SettingsValidationError::MonitorAutoModeRequiresTarget.into());
             }
         }
 
@@ -651,6 +848,9 @@ fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Re
         "config_root_intl",
         "config_region",
         "manual_config_region",
+        "monitor_auto_region",
+        "monitor_auto_target_mode_id",
+        "monitor_auto_guide_delay_ms",
         "width",
         "height",
         "resolution_route",

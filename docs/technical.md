@@ -1,10 +1,10 @@
 # ValStretch 技术文档
 
-本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`。Rust QRes 的独立构建、CLI 接口和显示模式语义见 [`qres.md`](qres.md)；禁用 Monitor 路线的实施阶段、完成标准和实机验证记录见 [`monitor-disable-route-plan.md`](monitor-disable-route-plan.md)。
+本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`。Rust QRes 的独立构建、CLI 接口和显示模式语义见 [`qres.md`](qres.md)；禁用 Monitor 手动路线的实施记录见 [`monitor-disable-route-plan.md`](monitor-disable-route-plan.md)；禁用 Monitor 自动模式的现行契约与待完成实机验收见 [`monitor-disable-auto-mode-plan.md`](monitor-disable-auto-mode-plan.md)。
 
 ## 项目定位
 
-ValStretch 是一个 Windows 小工具，用于把 VALORANT 设置为真实拉伸分辨率。原有路线可在游戏启动 / 退出时自动切换桌面分辨率与游戏配置；禁用 Monitor 路线提供独立的手动设备与驱动模式管理台。
+ValStretch 是一个 Windows 小工具，用于把 VALORANT 设置为真实拉伸分辨率。原有路线可在游戏启动 / 退出时自动切换桌面分辨率与游戏配置；禁用 Monitor 路线同时提供手动设备/驱动模式管理，以及以配置合规为门禁的独立自动 Monitor/显示事务。
 
 当前实现使用 Rust + Slint。核心逻辑和界面解耦，便于单独测试配置处理、进程检测、分辨率切换和设置持久化。
 
@@ -25,6 +25,7 @@ valstretch/
 │   ├── technical.md
 │   ├── qres.md
 │   ├── monitor-disable-route-plan.md
+│   ├── monitor-disable-auto-mode-plan.md
 │   └── monitor-disable-route-analysis.md
 ├── scripts/
 │   └── release.cmd
@@ -42,6 +43,7 @@ valstretch/
     ├── process.rs
     ├── qres.rs
     ├── monitor.rs
+    ├── monitor_disable_auto.rs
     ├── monitor_disable_route.rs
     ├── monitor_device.rs
     ├── custom_resolution.rs
@@ -64,6 +66,7 @@ valstretch/
 - `src/process.rs`：检测 VALORANT 进程，并根据进程路径判断区服。
 - `src/qres.rs` / `src/bin/qres.rs`：Rust QRes 的严格命令行解析、精确主显示模式选择和独立 CLI 入口。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
+- `src/monitor_disable_auto.rs`：禁用 Monitor 路线的独立自动状态机、精确引导/目标模式切换、Monitor 与桌面恢复 journal，以及崩溃 watchdog。
 - `src/monitor_disable_route.rs`：禁用全部 present 且 started 的 Monitor devnode，持久化原设备状态，并通过正常退出、`Drop` 与独立 watchdog 尽力恢复本次禁用的设备。
 - `src/monitor_device.rs` / `src/custom_resolution.rs`：管理 Monitor devnode，并通过 NVIDIA App CT API 保存/删除 custom timing、发布逻辑模式，再用 NVAPI 精确枚举驱动目录。
 - `src/amd_adl.rs`：通过官方 ADL2 timing override API 枚举、创建和删除 AMD 自定义模式。
@@ -79,17 +82,170 @@ valstretch/
 
 ## 配置处理
 
-工具会定位目标区服下的 `GameUserSettings.ini`，首次应用前会在原文件旁创建 `GameUserSettings.ini.valbak` 作为原始备份。
+原有 cfg/ini 路线会定位目标区服下的 `GameUserSettings.ini`，首次应用前在原文件旁创建 `GameUserSettings.ini.valbak` 作为原始备份。禁用 Monitor 自动路线不使用这套备份/恢复语义，只做永久配置合规检查与修复。
 
 国服安装目录自动发现支持官方启动器布局 `Tencent Games\VALORANT\live` 和 WeGame 布局 `WeGameApps\rail_apps\无畏契约(2001715)\live`。两种布局都直接把 `live` 作为后续配置定位的根目录。
 
-应用拉伸时会将相关分辨率、窗口位置、黑边、动态分辨率和全屏模式字段改为目标状态。处理过程保持幂等，并尽量保留原文件换行风格。
+原有路线应用拉伸时会将相关分辨率、窗口位置、黑边、动态分辨率和全屏模式字段改为目标状态。处理过程保持幂等，并保留原文件换行风格。
 
-恢复时优先使用 `.valbak` 文件还原。没有备份的文件会跳过。
+原有路线恢复时优先使用 `.valbak` 文件还原。没有备份的文件会跳过；禁用 Monitor 自动路线从不在退出时恢复 INI。
+
+### `GameUserSettings.ini` 生效文件定位
+
+国服与国际服实际加载的 `GameUserSettings.ini` 位置相反，不能把两个位置同时当作有效目标：
+
+- 国服读取账户快照：`Config\<账户目录>\WindowsClient\GameUserSettings.ini`。`<账户目录>` 通过 `Config\WindowsClient\RiotLocalMachine.ini` 的 `[UserInfo]` 节读取 `LastKnownUser`，再匹配以该 UUID 开头的目录，因此同时覆盖纯 UUID、`-ap`、`-alpha1` 等后缀。通用 `find_ini_files()` 不把国服顶层 `Config\WindowsClient\GameUserSettings.ini` 当作生效文件；Monitor 自动门禁会额外管理这个已存在的顶层同步文件，防止它在游戏周期中把宽屏状态重新传播到账户快照。
+- 国际服读取 UE4 标准顶层位置：`Config\WindowsClient\GameUserSettings.ini`，不会改写账户快照目录中的同名文件。
+
+典型国服结构如下：
+
+```text
+Config
+├── WindowsClient
+│   ├── RiotLocalMachine.ini
+│   └── GameUserSettings.ini          # 国服同步文件，Monitor 自动门禁同时维护
+└── <LastKnownUser>-alpha1
+    └── WindowsClient
+        └── GameUserSettings.ini      # 国服实际加载的账户快照
+```
+
+`RiotLocalMachine.ini` 示例：
+
+```ini
+[UserInfo]
+LastKnownUser=0609fd24-2dad-5c63-8da5-22c4854ef1f8
+```
+
+此时 `0609fd24-2dad-5c63-8da5-22c4854ef1f8-alpha1` 会命中，其他账户目录不会被改写。读不到 `LastKnownUser`、匹配不到账户目录或目标文件不存在时，国服定位明确失败，不会把顶层文件作为 fallback；账户快照存在时，Monitor 自动修复才会同时维护已存在的顶层同步文件。
+
+### 显示、拉伸与常见字段
+
+`[/Script/ShooterGame.ShooterGameUserSettings]` 保存 VALORANT 自己的显示、窗口、音频和硬件检测状态；`[ScalabilityGroups]` 保存 UE 画质等级；`[/Script/Engine.GameUserSettings]` 保存 UE 通用设置。游戏可在启动、退出或用户确认设置时重新写入这些值，因此排查时应读取游戏当前账户的生效文件。
+
+显示模式和分辨率相关字段：
+
+| 字段 | 含义 | 与拉伸的关系 |
+|---|---|---|
+| `ResolutionSizeX/Y` | 当前游戏渲染或窗口分辨率 | 核心目标宽高，例如 `1440x1080` |
+| `LastUserConfirmedResolutionSizeX/Y` | 用户最后确认成功的分辨率，供游戏确认和回滚 | 必须与目标宽高一致，避免游戏恢复旧值 |
+| `FullscreenMode` | 当前 UE 窗口模式 | 原有 cfg 路线固定为 `2`；Monitor 自动门禁要求该字段存在且为 `1` |
+| `LastConfirmedFullscreenMode` | 最后确认成功的窗口模式 | 原有 cfg 路线固定为 `2`；Monitor 自动路线不检查、不修改 |
+| `PreferredFullscreenMode` | 游戏偏好的窗口模式 | 原有 cfg 路线固定为 `2`；Monitor 自动路线明确不检查、不修改 |
+| `WindowPosX/Y` | 窗口左上角坐标 | ValStretch 固定为 `0,0` |
+| `bShouldLetterbox` | 是否维持原始宽高比并补黑边 | `False` 是游戏侧允许画面填满输出的关键条件 |
+| `bLastConfirmedShouldLetterbox` | 最后确认的黑边状态 | 固定为 `False`，避免确认/回滚后重新加黑边 |
+| `bUseDynamicResolution` | 是否允许动态改变内部渲染分辨率 | 固定为 `False`，避免目标分辨率被动态调整 |
+
+`FullscreenMode`、`LastConfirmedFullscreenMode` 与 `PreferredFullscreenMode` 使用 UE `EWindowMode` 数值：
+
+| 值 | UE 模式 |
+|---:|---|
+| `0` | `Fullscreen`，全屏 |
+| `1` | `WindowedFullscreen`，全屏窗口模式（无边框全屏） |
+| `2` | `Windowed`，窗口模式 |
+
+原有 cfg/ini 路线经过实测后明确把三个窗口模式字段都写为 `2`，不能只修改其中一个。禁用 Monitor 自动路线是另一套边界：`FullscreenMode` 必须存在且为 `1`；`LastConfirmedFullscreenMode` 和 `PreferredFullscreenMode` 不是该路线的拉伸模式字段，原值必须保留。
+
+其他常见字段：
+
+| 字段 | 含义 |
+|---|---|
+| `DefaultMonitorDeviceID` / `DefaultMonitorIndex` | 游戏当前选择的 Windows Monitor 设备与序号 |
+| `LastConfirmedDefaultMonitorDeviceID` / `LastConfirmedDefaultMonitorIndex` | 最后确认成功的 Monitor 设备与序号 |
+| `bUseVSync` | 垂直同步开关 |
+| `FrameRateLimit` | 游戏帧率上限；`0.000000` 通常表示此字段不限制帧率 |
+| `DesiredScreenWidth/Height` | UE 自动配置使用的期望尺寸，不等同于当前实际分辨率 |
+| `LastUserConfirmedDesiredScreenWidth/Height` | 最后确认的期望尺寸 |
+| `bUseDesiredScreenHeight` | 是否根据 `DesiredScreenHeight` 推导分辨率；为 `False` 时判断当前分辨率必须看 `ResolutionSizeX/Y` |
+| `LastRecommendedScreenWidth/Height` | 硬件检测推荐尺寸；`-1` 表示没有有效结果 |
+| `LastCPUBenchmarkResult` / `LastGPUBenchmarkResult` | UE CPU/GPU 硬件基准结果；`-1` 表示没有有效结果 |
+| `LastGPUBenchmarkMultiplier` | GPU 基准结果倍率 |
+| `bUseHDRDisplayOutput` | HDR 输出开关 |
+| `HDRDisplayOutputNits` | HDR 目标亮度，仅在 HDR 输出开启时相关 |
+| `AudioQualityLevel` / `LastConfirmedAudioQualityLevel` | 当前与最后确认的音频质量等级 |
+
+`DesiredScreenWidth=1280`、`DesiredScreenHeight=720` 不表示游戏当前一定运行在 `1280x720`。当 `bUseDesiredScreenHeight=False` 时，实际配置仍以 `ResolutionSizeX/Y` 为准。
+
+`[ScalabilityGroups]` 中的 `sg.ViewDistanceQuality`、`sg.AntiAliasingQuality`、`sg.ShadowQuality`、`sg.GlobalIlluminationQuality`、`sg.ReflectionQuality`、`sg.PostProcessQuality`、`sg.TextureQuality`、`sg.EffectsQuality`、`sg.FoliageQuality` 与 `sg.ShadingQuality` 是 UE 画质等级，通常使用 `0..=3` 表示从低到高。它们不控制窗口模式或拉伸，ValStretch 不修改这些字段。
+
+### 真实拉伸不是单一 INI 开关
+
+配置中不存在单独的 `StretchMode` 字段。`bShouldLetterbox=False` 是 ValStretch 主动使用的 UE 黑边控制字段，只负责禁止游戏通过黑边保持宽高比；不能把它直接认定为当前国服客户端游戏 UI 中“拉伸模式”选项的持久化字段。
+
+实机按单变量验证时，仅切换游戏内“拉伸模式”、不改分辨率和窗口模式，两份候选 `GameUserSettings.ini` 的内容、文件长度、最后写入时间和 SHA-256 均保持不变；账户目录内也没有发现另一个明确的 `stretch`、`aspect`、`fill` 或 `letterbox` 持久化键。此前同时观察到 `bShouldLetterbox`、`FullscreenMode`、分辨率、窗口位置和 Monitor 绑定变化，是应用窗口模式/分辨率时的一组联动写入，不能归因于“拉伸模式”单独触发。当前证据只能确认该 UI 选项未在游戏运行期间写入这两份 INI，不能排除游戏退出、账户云同步或其他内部状态在不同阶段处理该选项。
+
+ValStretch 的完整真实拉伸仍需要三个状态域同时成立：
+
+```text
+游戏渲染分辨率
+ResolutionSizeX/Y = 1440x1080
+        ↓
+游戏不补黑边
+bShouldLetterbox=False
+        ↓
+Windows 桌面切换到同一个 1440x1080 模式
+        ↓
+NVIDIA/AMD 驱动使用全屏 GPU 缩放
+        ↓
+4:3 画面横向填满 16:9 显示器
+```
+
+因此各字段和外部状态的职责是：
+
+- `ResolutionSizeX/Y` 决定游戏渲染多少像素。
+- `bShouldLetterbox` 决定游戏是否主动保留宽高比并补黑边。
+- `FullscreenMode` 及其确认/偏好字段决定 UE 窗口模式。
+- Windows 显示模式决定桌面输出分辨率。
+- NVIDIA/AMD 驱动缩放决定非原生宽高比最终是全屏拉伸、保持比例还是不缩放；该状态不保存在 `GameUserSettings.ini` 中。
+
+仅修改 INI 而不切换桌面模式和 GPU 全屏缩放，不能保证得到真实拉伸；仅切换桌面分辨率而保留 `bShouldLetterbox=True`，游戏仍可能显示黑边。
+
+### ValStretch 的精确改写边界
+
+以目标 `1440x1080` 为例，`config::apply_stretched()` 会把以下键修改或补齐为：
+
+```ini
+ResolutionSizeX=1440
+ResolutionSizeY=1080
+LastUserConfirmedResolutionSizeX=1440
+LastUserConfirmedResolutionSizeY=1080
+WindowPosX=0
+WindowPosY=0
+bShouldLetterbox=False
+bLastConfirmedShouldLetterbox=False
+bUseDynamicResolution=False
+LastConfirmedFullscreenMode=2
+PreferredFullscreenMode=2
+FullscreenMode=2
+```
+
+已有键会在原位置精确改写；缺失键会补入目标 UE 设置节。`FullscreenMode` 缺失时固定插在 `HDRDisplayOutputNits` 之后，没有该锚点时才补入目标节。改写保留 CRLF/LF 风格并保持幂等，重复应用不会继续增加重复键。
+
+ValStretch 不修改显示器设备 ID、`DesiredScreenWidth/Height`、VSync、帧率上限、HDR 开关、音频质量、硬件基准结果或 `[ScalabilityGroups]` 画质等级。原有 cfg/ini 路线会先创建 `.valbak` 再改写；禁用 Monitor 手动路线与驱动模式管理不会读取或修改 `GameUserSettings.ini`。
+
+### 禁用 Monitor 自动路线的配置门禁
+
+禁用 Monitor 自动路线使用独立的 `inspect_monitor_auto_config()`、`repair_monitor_auto_content()` 和 `repair_monitor_auto_config_files()`，不调用 `apply_stretched()`。合规条件只有：
+
+```ini
+bShouldLetterbox=False
+bLastConfirmedShouldLetterbox=False
+FullscreenMode=1
+```
+
+这三个门禁字段必须位于 `[/Script/ShooterGame.ShooterGameUserSettings]`。检查函数只读取该节；`[/Script/Engine.GameUserSettings]` 中的同名键不参与合规判断。三个门禁字段缺失时修复函数会补入 ShooterGame 节，已有精确字段在原位置改值。
+
+早期开发版本曾把这三个字段错误写入 Engine 节。当前修复函数会删除 Engine 节中的三个精确门禁键，只保留 ShooterGame 节中的合规值；Engine 节其他字段不变。分辨率、确认分辨率、窗口位置、动态分辨率、`LastConfirmedFullscreenMode`、`PreferredFullscreenMode` 及其他字段全部不检查、不修改。修复保留 CRLF/LF 并保持幂等。
+
+国服 Monitor 自动门禁同时检查并修复 `LastKnownUser` 账户快照和已存在的顶层 `WindowsClient\GameUserSettings.ini` 同步文件。两份文件都必须在 ShooterGame 节满足三个门禁字段；顶层同步文件不再保留 `True/True` 去覆盖下一次游戏周期。国际服仍只处理标准顶层文件。
+
+配置修复是永久操作：不创建 `.valbak`、不写持久化 INI 快照、不进入 Monitor 自动 journal，也不在游戏退出、关闭自动模式或退出程序时恢复。多文件修复先把全部原文保存在内存中；任一原子写入失败时回写此前已修改文件，并聚合写入与回滚错误。进程在修复期间崩溃不承诺恢复。
 
 ## 自动模式流程
 
-自动模式启动后，后台线程按设置的监控频率检测 `VALORANT-Win64-Shipping.exe`。区服会从进程完整路径的官方布局或 WeGame 布局中显式判定，不对未知目录做默认推断。
+两条路线使用独立状态机。区服都从 `VALORANT-Win64-Shipping.exe` 完整路径的官方布局或 WeGame 布局中显式判定，不对未知目录做默认推断。
+
+原有 cfg 自动路线由 `src/monitor.rs` 管理：
 
 ```text
 等待游戏启动
@@ -102,22 +258,51 @@ valstretch/
   -> 恢复桌面分辨率
 ```
 
-关闭自动模式或退出程序时，如果当前处于已应用状态，会尝试执行清理恢复。
+禁用 Monitor 自动路线由 `src/monitor_disable_auto.rs` 管理。UI 不提供自动区服选择；状态机与 cfg 路线一样从实际启动的游戏进程路径识别区服：
 
-## 禁用 Monitor 手动路线
+```text
+等待游戏进程并从路径识别区服
+  -> 选择该进程对应的配置根并再次检查配置、1280x882 和稳定目标 mode_id
+  -> 保存完整原始 DisplayModeSnapshot
+  -> 持久化 Monitor/显示 journal 并启动 watchdog
+  -> 禁用全部原本 started 的目标 Monitor
+  -> 精确应用并验证 1280x882 引导模式
+  -> 等待游戏窗口稳定采用 1280x882，刷新桌面合成并重新验证
+  -> 按用户设置的引导停留时间等待
+  -> 精确应用并验证所选目标模式
+  -> 等待同一 PID 退出
+  -> 逆序启用 Monitor
+  -> 恢复完整原始桌面模式
+```
 
-`resolution_route = 1` 只支持手动模式，不检测 VALORANT 进程，不扫描安装路径，也不读取或改写 `GameUserSettings.ini`。主界面不显示区服、配置目录或旧路线目标分辨率；自动标签保留但禁用。
+该路线不备份或恢复任何旧 INI 内容；INI 在开启前和处理新 PID 前作为合规门禁。由于游戏退出保存会把两个 Letterbox 字段重新写成 `True`，状态机在进程退出句柄明确确认游戏已退出、Monitor 与桌面模式完整恢复后，再调用无备份修正 API 永久固化本周期由进程识别出的实际区服配置并立即复检。复检通过后才等待下一局；失败则关闭自动模式。用户关闭自动模式、退出 ValStretch 或退出状态不确定时不写运行中游戏的 INI。每次显示模式切换仍按设备名、宽、高、色深和刷新率精确验证，不使用同尺寸或刷新率 fallback。应用失败的 PID 进入 `FailedForPid` 并等待该 PID 退出，避免轮询重试导致反复闪屏。
 
-该路线把四类状态作为相互独立的操作域：
+Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子更新。Windows 安全软件或只读扫描句柄短暂占用目标文件时，仅对 `ACCESS_DENIED`、`SHARING_VIOLATION` 和 `LOCK_VIOLATION` 做最长 2 秒的条件重试；文件可替换后立即继续，其他错误立即进入恢复。
+
+开启前同步预检管理员权限、三个互斥事务域、至少一个区服配置合规、稳定目标模式与 `1280x882`。引导模式按当前主显示器刷新率创建或复用，发布到 Windows 模式目录后与目标一起精确验证。预检结束直接把最终模式目录交给 UI，运行期间禁止异步目录刷新。
+
+检测到游戏进程后，状态机先从进程路径显式识别区服。国服使用该进程解析出的 `live_root`，国际服使用已检测的本地配置目录；未知布局明确失败，不默认区服，也不在两区目录间 fallback。通过对应区服配置复检后仍不会立即禁用 Monitor：必须先等待该 PID 创建可见、非最小化且客户区稳定的顶层游戏窗口。精确应用并回读验证 `1280x882` 后，状态机还会等待游戏窗口客户区连续三次精确采用 `1280x882`，执行 `DwmFlush`，并重新读取 Windows 模式确认设备名、宽高、色深和刷新率仍精确匹配。随后进入持久化的 `WaitingForGuideDelay` 阶段，按 `monitor_auto_guide_delay_ms` 停留后才切换最终目标。停留等待按短间隔检查游戏退出与自动模式停止信号；60 秒窗口就绪超时和 15 秒引导采用超时只作为失败上限。窗口未就绪、未采用引导模式、游戏提前退出或用户停止时不调用目标模式并立即走完整恢复。
+
+游戏退出、关闭自动模式、切换路线和退出程序复用同一停止/恢复入口。任一 Monitor 启用失败时仍继续启用其他设备并始终尝试恢复桌面模式，最后聚合错误；恢复失败时保留 journal。
+
+## 禁用 Monitor 路线
+
+`resolution_route = 1` 同时支持自动和手动视图。两者复用驱动模式目录、预设/自定义创建、稳定模式 ID、排序和状态列表，但拥有不同事务边界：手动视图由用户分别控制 Monitor 与桌面模式；自动视图由进程区服识别和配置合规门禁驱动完整游戏周期。
+
+自动页用与 cfg 路线相同的只读区服状态条展示国服和国际服是否合规，不在主页重复显示两区目录；目录和详细检测信息仍由高级设置与日志负责。用户不选择自动区服；“修改配置”会处理当前两区中所有可修复的不合规配置。引导状态始终明确显示 `1280x882`，用户仍需从已登记模式中明确选择稳定目标 ID；`1440x1080` 只是推荐项，不会自动猜测。自动模式开启后，目录、路线、视图、创建、删除、立即应用、目标重选、排序、模式快捷键和手动 Monitor 操作全部锁定，直到停止线程完成当前恢复。
+
+手动视图把四类状态作为相互独立的操作域：
 
 1. **Monitor 设备状态**：用户可在 APP 内显式“禁用监视器”或“开启监视器”。禁用时只记录并处理本次操作前处于 started 状态的 present Monitor，恢复时按逆序重新开启。
 2. **驱动自定义模式**：用户可同时选择 1440×1080、1280×960、1280×1024 三个预设，并可勾选一组自定义宽、高和整数刷新率，再批量写入当前主显示对应的 NVIDIA/AMD 驱动。预设沿用当前主显示器刷新率，自定义项使用输入的 `1..=1000Hz`；只有宽、高和刷新率都相同才视为重复，同一分辨率的不同刷新率可分别创建。批量中任一项失败会逆序删除本批已创建项。
-3. **桌面模式**：切换驱动模式前只在第一次保存完整原模式；后续切换不覆盖。Monitor 开启、APP 正常退出或崩溃恢复都不会自动改回桌面分辨率，只有用户点击“恢复原始分辨率”才恢复并清理快照。
+3. **桌面模式**：切换驱动模式前只在第一次保存完整原模式；后续切换不覆盖。Monitor 开启、APP 正常退出或崩溃恢复都不会自动改回桌面分辨率。用户可点击“恢复原始分辨率”按完整快照恢复并清理记录；若外部已经把桌面恢复到真正的日常模式，而状态文件仍保存了错误或过期还原点，则必须在确认框同时核对已保存模式与当前模式，再用“将当前设为原始分辨率”清理记录。后者校验同一 GDI 显示源以及两个 Monitor journal 均为空，只删除 `manual-display-state.json`，绝不切换桌面模式；下一次手动切换或自动游戏周期会以当前模式重新建立完整恢复快照。
 4. **全局快捷键**：每个已创建或登记的可应用模式最多绑定一个快捷键，绑定通过稳定模式 ID 跟随模式，不受拖动排序、刷新目录或重启影响。快捷键触发与列表“应用”按钮复用 `manual_display_state::switch_primary_mode(mode_id)`，只切换主显示器的分辨率、色深和刷新率并维护原模式快照，不改写 VALORANT ini，也不提交 NVIDIA 缩放设置。
 
 `EnumDisplaySettingsW` 返回的 Windows/PC 模式只作为创建时的隐藏查重来源，不会在刷新时全量展示。用户在 ValStretch 中选择预设时，若 Windows 已有相同宽高、色深和刷新率的模式，则验证其精确 `DEVMODEW` 可应用并把这一项登记到驱动模式目录，不再向 NVAPI/ADL 重复提交 custom mode；未被用户选择的其他 PC 模式不进入目录。复用项应用时直接切换已验证的精确 Windows `DEVMODEW`，不进入只适用于 NVIDIA/AMD custom catalog 的发布流程；从 ValStretch 列表移除时只注销引用，不删除驱动中的实际模式。UI 将这些可操作项统一列在“可应用分辨率”下；默认按创建/登记顺序倒序排列，最新模式在顶部，用户拖拽后的顺序写入独立状态文件并跨刷新、重启保留，之后新增模式仍自动插到顶部。当前主显示器的宽高和刷新率与某项一致时，该项显示“使用中”标识，刷新率匹配允许 `0.05Hz` 的驱动上报误差。标记为“使用中”的项会同时禁用应用和删除按钮，删除 API 也会在刷新主显示器状态后拒绝删除或注销当前模式。
 
-正常退出、`Drop` 和 watchdog 都会尝试开启本次禁用的 Monitor。custom mode 长期保留，退出时不删除；删除只能由用户显式触发。删除 ValStretch 未登记所有权的外部模式前，UI 必须再次确认。
+驱动模式 registry 以 GPU vendor 与 GDI 显示源名作为归属范围；`monitorDevicePath` 只保留为诊断元数据，不参与模式归属判断。禁用 Monitor devnode 时 Windows 会把活动 CCD target 的 `monitorDevicePath` 暂时清空，但 adapter LUID、source ID、target ID、GDI 显示源和驱动模式目录保持不变，因此禁用/开启 Monitor 不得让同一显示源下已登记的模式消失、失去所有权或被重复登记。不同 GDI 显示源的登记项仍严格隔离。
+
+手动 Monitor 事务在正常退出、`Drop` 和 watchdog 中都会尝试开启本次禁用的 Monitor；其桌面快照仍只由用户显式恢复。自动 Monitor 事务则在游戏退出、停止、退出和 watchdog 恢复中先逆序启用 Monitor，再恢复本周期的完整原始桌面模式。两种路线的 custom mode 都长期保留，退出时不删除；删除只能由用户显式触发。删除 ValStretch 未登记所有权的外部模式前，UI 必须再次确认。
 
 全局快捷键支持逻辑主键 `A-Z`、主键盘 `0-9`、`F1-F24` 及常用 OEM 标点键（`` ` - = [ ] \ ; ' , . / ``），修饰键可使用 `Ctrl`、`Alt`、`Shift`、`Win`，也允许无修饰键。字母通过 winit 的 `key_without_modifiers()` 按当前键盘布局解析，数字、功能键与标点按主键盘物理位置识别；例如 `{`、`|`、`<`、`>`、`?` 分别规范化为 `Shift + [`、`Shift + \`、`Shift + ,`、`Shift + .`、`Shift + /`，与 Windows `RegisterHotKey` 的 VK 语义保持一致。托盘的 message-only 窗口统一附加 `MOD_NOREPEAT`，在 `WM_HOTKEY` 中按消息携带的修饰键与 VK 匹配当前稳定模式 ID，再发送回 Slint 主线程；因此已排队的旧注册 ID 不会在集合更新后误触发其他模式，主窗口最小化、隐藏到托盘或游戏位于前台时仍能处理。仅当 ValStretch 运行且 `resolution_route = 1` 时注册快捷键，切换到原有路线或退出时全部注销。打开录入弹窗会临时注销本应用的快捷键，取消后恢复原集合；保存采用原子更新，任一新组合注册失败时撤销新集合并恢复旧集合，只有 Windows 注册成功后才更新持久化状态。应用内重复组合或被系统/其他程序占用的组合不会覆盖旧绑定。
 
@@ -259,7 +444,9 @@ cargo build --profile dist
 
 高级设置中的 NVIDIA 缩放模式、缩放设备和缩放模式覆盖直接读取并写入 NVIDIA App 的对应设置。模式使用 NVIDIA App 的原始枚举值（全屏幕 `1`、纵横比 `2`、无缩放 `3`、整数缩放 `4`），设备使用 GPU `1`、屏幕 `2`；UI 序号通过强类型映射转换，不能直接写入驱动。setting `0x66` 同时保存模式与设备，因此修改任一项都必须带上另一项整体提交。启动程序和进入高级设置页时会以驱动状态同步三项 UI；写入失败会回滚对应控件。
 
-缩放模式覆盖 setting `0x67` 仍由用户独立控制，游戏启动、游戏退出和 ValStretch 退出均不自动修改。手动或自动应用拉伸时，现有流程仍会把 advanced scaling setting `0x66` 设置为“全屏幕 + GPU”；因此高级设置中选择的其他模式或设备会立即同步到 NVIDIA App，但下一次应用拉伸会重新同步为“全屏幕 + GPU”。游戏退出时只恢复配置文件与桌面分辨率，不额外提交 NVIDIA 设置。
+缩放模式覆盖 setting `0x67` 始终由用户独立控制，游戏启动、游戏退出和 ValStretch 退出均不自动修改。原有 cfg/ini 路线手动或自动应用拉伸时仍会把 advanced scaling setting `0x66` 设置为“全屏幕 + GPU”；因此高级设置中选择的其他模式或设备会立即同步到 NVIDIA App，但该路线下一次应用拉伸会重新同步为“全屏幕 + GPU”。
+
+禁用 Monitor 路线的手动与自动流程都不调用 NVIDIA scaling API，不读写 `0x66`，也不读写 `0x67`。Monitor 自动周期只拥有 Monitor devnode 和桌面显示模式，恢复时不提交 NVIDIA 设置。
 
 ## 设置文件
 
@@ -271,19 +458,31 @@ cargo build --profile dist
 
 新增字段时，`Settings::load` 会补齐默认值并回写。
 
-`resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线（默认），`1` 为禁用设备管理器中全部 present Monitor + NVIDIA/AMD 驱动模式管理路线。两条路线并列存在，不互相 fallback；路线 1 加载设置时会强制修正为 `mode = 1`、`auto_mode = false`。
+`resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线（默认），`1` 为禁用设备管理器中全部 present Monitor + NVIDIA/AMD 驱动模式管理路线。两条路线并列存在，不互相 fallback；路线 1 同时允许 `mode = 0` 自动视图和 `mode = 1` 手动视图。
 
-路线 1 使用五个互不替代的状态文件：
+路线 1 自动模式还保存：
+
+```text
+monitor_auto_target_mode_id  # 用户明确选择的稳定驱动模式 ID
+monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 1000ms，范围 100..=30000ms
+```
+
+旧版本写入的 `monitor_auto_region` 仍保留在严格设置 schema 中，避免现有设置文件出现未知字段，但 UI、开启门禁和运行时选路均不读取它。目标 ID 首次升级默认为空，不从旧宽高或现有同尺寸模式推断。引导停留时间缺失时补齐为 `1000ms`，UI 以 `100ms` 为步进调整，自动模式运行期间锁定。已保存的路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，加载时会关闭 `auto_mode` 并回写；应用启动恢复自动状态时还会重新执行管理员、配置、模式和事务预检，失败后同样关闭并保存。
+
+路线 1 使用六个互不替代的状态文件：
 
 ```text
 %APPDATA%\valstretch\monitor-disable-transaction.json
+%APPDATA%\valstretch\monitor-disable-auto-transaction.json
 %APPDATA%\valstretch\custom-mode-registry.json
 %APPDATA%\valstretch\driver-mode-order.json
 %APPDATA%\valstretch\driver-mode-hotkeys.json
 %APPDATA%\valstretch\manual-display-state.json
 ```
 
-`monitor-disable-transaction.json` 只保存 Monitor 原设备状态，恢复完成前禁止开始下一次禁用事务。`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v1 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除 NVIDIA App 或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次桌面模式切换前的完整快照；显式恢复成功后删除。
+`monitor-disable-transaction.json` 只服务手动 Monitor 路线并保存原设备状态。`monitor-disable-auto-transaction.json` 只服务自动周期，保存事务 ID、游戏 PID、阶段、Monitor 状态、完整原始显示快照以及精确引导/目标模式；严格禁止包含任何 VALORANT INI 路径、内容或备份。两个 Monitor journal 与 `manual-display-state.json` 互斥，恢复完成前禁止新事务覆盖现场。自动 journal 的独立 watchdog 在 ValStretch 崩溃后按“逆序启用 Monitor，再恢复桌面模式”恢复。
+
+`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v1 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除 NVIDIA App 或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次手动桌面模式切换前的完整快照；显式恢复成功后删除。用户确认采用当前桌面模式时也会删除该文件，但只允许当前快照与已保存快照属于同一 GDI 显示源，且手动/自动 Monitor journal 均不存在；该操作不调用任何显示模式切换 API。
 
 ## 注意事项
 

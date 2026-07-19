@@ -95,6 +95,9 @@ pub fn disable_all_monitors() -> Result<ActiveMonitorDisableRoute> {
             path.display()
         );
     }
+    if crate::monitor_disable_auto::has_pending_transaction()? {
+        bail!("存在尚未恢复的 Monitor 自动事务，拒绝开始手动 Monitor 事务");
+    }
     if !monitor_device::process_is_elevated()? {
         bail!("禁用 Monitor 路线需要管理员权限；请以管理员身份重新启动 ValStretch");
     }

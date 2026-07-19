@@ -1,0 +1,1860 @@
+//! 禁用 Monitor 路线的独立自动状态机与崩溃恢复事务。
+//!
+//! 本模块只拥有 Monitor devnode 和桌面显示模式；VALORANT INI 只作为启动门禁，
+//! 不进入 journal，也不会在游戏退出、关闭自动模式或程序退出时恢复。
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::config;
+use crate::display::{self, DisplayModeSnapshot};
+use crate::driver_modes::{self, DriverModeCatalog, ResolvedDriverMode};
+use crate::manual_display_state;
+use crate::monitor_device::{self, MonitorDeviceState};
+use crate::monitor_disable_route;
+use crate::process::{self, GameRegion, ProcessWatcher, ValorantProcess};
+use crate::settings::{MAX_MONITOR_AUTO_GUIDE_DELAY_MS, MIN_MONITOR_AUTO_GUIDE_DELAY_MS};
+
+const JOURNAL_SCHEMA_VERSION: u32 = 1;
+const JOURNAL_FILE_NAME: &str = "monitor-disable-auto-transaction.json";
+const DEVICE_STATE_TIMEOUT: Duration = Duration::from_secs(3);
+const PROCESS_EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+const GAME_WINDOW_READY_TIMEOUT: Duration = Duration::from_secs(60);
+const GUIDE_WINDOW_MODE_TIMEOUT: Duration = Duration::from_secs(15);
+const GAME_WINDOW_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const GAME_WINDOW_STABLE_SAMPLES: usize = 3;
+#[cfg(windows)]
+const WATCHDOG_READY_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(windows)]
+const JOURNAL_REPLACE_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+const JOURNAL_REPLACE_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+#[cfg(windows)]
+const HRESULT_ACCESS_DENIED: u32 = 0x8007_0005;
+#[cfg(windows)]
+const HRESULT_SHARING_VIOLATION: u32 = 0x8007_0020;
+#[cfg(windows)]
+const HRESULT_LOCK_VIOLATION: u32 = 0x8007_0021;
+
+pub const WATCHDOG_HELPER_ARG: &str = "--valstretch-monitor-auto-watchdog";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorAutoTransactionPhase {
+    Prepared,
+    WaitingForGameWindow,
+    DisablingMonitors,
+    MonitorsDisabled,
+    SwitchingGuideMode,
+    WaitingForGuideWindow,
+    GuideModeApplied,
+    WaitingForGuideDelay,
+    SwitchingTargetMode,
+    Active,
+    Restoring,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorDisableAutoJournal {
+    pub schema_version: u32,
+    pub transaction_id: String,
+    pub phase: MonitorAutoTransactionPhase,
+    pub game_pid: u32,
+    pub monitors: Vec<MonitorDeviceState>,
+    pub original_display_mode: DisplayModeSnapshot,
+    pub guide_mode: ResolvedDriverMode,
+    pub target_mode: ResolvedDriverMode,
+}
+
+#[derive(Debug, Clone)]
+pub struct MonitorDisableAutoConfig {
+    pub config_root_cn: PathBuf,
+    pub config_root_intl: PathBuf,
+    pub target_mode_id: String,
+    pub guide_delay: Duration,
+    pub poll_interval: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorDisableAutoPhase {
+    WaitingForGame,
+    RecheckingPrerequisites,
+    WaitingForGameWindow,
+    DisablingMonitors,
+    SwitchingGuideMode,
+    WaitingForGuideWindow,
+    WaitingForGuideDelay,
+    SwitchingTargetMode,
+    Active,
+    Restoring,
+    FailedForPid,
+    Stopped,
+}
+
+#[derive(Debug, Clone)]
+pub enum MonitorDisableAutoEvent {
+    ModesPrepared(DriverModeCatalog),
+    Phase {
+        phase: MonitorDisableAutoPhase,
+        pid: Option<u32>,
+    },
+    Applied {
+        pid: u32,
+        original: DisplayModeSnapshot,
+        target: ResolvedDriverMode,
+    },
+    Restored {
+        original: DisplayModeSnapshot,
+    },
+    ConfigReasserted {
+        files: usize,
+    },
+    FailedForPid {
+        pid: u32,
+        error: String,
+    },
+    Fatal(String),
+    Log(String),
+}
+
+pub struct MonitorDisableAuto {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl MonitorDisableAuto {
+    /// 完成全部开启前预检，并启动按游戏进程路径自动识别区服的独立监控线程。
+    pub fn start<F>(cfg: MonitorDisableAutoConfig, callback: F) -> Result<Self>
+    where
+        F: Fn(MonitorDisableAutoEvent) + Send + 'static,
+    {
+        validate_runtime_config(&cfg)?;
+        let prepared = prepare_session(&cfg)?;
+        let catalog = driver_modes::enumerate_primary_modes()?;
+        callback(MonitorDisableAutoEvent::ModesPrepared(catalog));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let handle = thread::spawn(move || run_loop(cfg, prepared, callback, thread_stop));
+        Ok(Self {
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.handle.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+}
+
+impl Drop for MonitorDisableAuto {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PreparedSession {
+    guide_mode: ResolvedDriverMode,
+    target_mode: ResolvedDriverMode,
+}
+
+#[derive(Debug)]
+struct ActiveCycle {
+    pid: u32,
+    transaction_id: String,
+    original: DisplayModeSnapshot,
+    config_root: PathBuf,
+    region: GameRegion,
+    exit_watch: ProcessExitWatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SelectedProcessConfig {
+    config_root: PathBuf,
+    region: GameRegion,
+}
+
+enum BeginCycleError {
+    Recovered(anyhow::Error),
+    RecoveryFailed(anyhow::Error),
+}
+
+fn validate_runtime_config(cfg: &MonitorDisableAutoConfig) -> Result<()> {
+    if cfg.config_root_cn.as_os_str().is_empty() && cfg.config_root_intl.as_os_str().is_empty() {
+        bail!("国服和国际服目录均未设置");
+    }
+    if cfg.target_mode_id.is_empty() {
+        bail!("尚未选择自动目标模式");
+    }
+    if cfg.guide_delay < Duration::from_millis(MIN_MONITOR_AUTO_GUIDE_DELAY_MS.into())
+        || cfg.guide_delay > Duration::from_millis(MAX_MONITOR_AUTO_GUIDE_DELAY_MS.into())
+    {
+        bail!("引导模式停留时间必须在 100..=30000ms");
+    }
+    if cfg.poll_interval < Duration::from_millis(50) || cfg.poll_interval > Duration::from_secs(10)
+    {
+        bail!("自动监控轮询间隔必须在 50..=10000ms");
+    }
+    Ok(())
+}
+
+fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
+    if !monitor_device::process_is_elevated()? {
+        bail!("禁用 Monitor 自动路线需要管理员权限");
+    }
+    if monitor_disable_route::load_pending_journal()?.is_some() {
+        bail!("存在尚未恢复的手动 Monitor 事务");
+    }
+    if load_pending_journal()?.is_some() {
+        bail!("存在尚未恢复的 Monitor 自动事务");
+    }
+    if manual_display_state::load_saved_original()?.is_some() {
+        bail!("存在尚未恢复的手动显示模式事务");
+    }
+    ensure_any_config_compliant(cfg)?;
+
+    // 先锁定用户明确选择的目标；目标缺失时不得因为创建引导模式而产生其他写操作。
+    let target_mode = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)?;
+    let guide_mode = driver_modes::ensure_monitor_auto_guide_mode()?;
+    let verified_target = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)?;
+    if target_mode != verified_target {
+        bail!("创建引导模式后自动目标身份发生变化，请重新选择目标模式");
+    }
+    ensure_same_display_source(&guide_mode, &verified_target)?;
+    Ok(PreparedSession {
+        guide_mode,
+        target_mode: verified_target,
+    })
+}
+
+fn ensure_any_config_compliant(cfg: &MonitorDisableAutoConfig) -> Result<()> {
+    let reports = [
+        (
+            GameRegion::Cn,
+            config::inspect_monitor_auto_config(&cfg.config_root_cn, GameRegion::Cn),
+        ),
+        (
+            GameRegion::Intl,
+            config::inspect_monitor_auto_config(&cfg.config_root_intl, GameRegion::Intl),
+        ),
+    ];
+    if reports.iter().any(|(_, report)| report.is_compliant()) {
+        return Ok(());
+    }
+
+    let diagnostics = reports
+        .into_iter()
+        .map(|(region, report)| format!("{}: {}", region.name(), report.diagnostics.join("; ")))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    bail!("国服和国际服配置均未通过 Monitor 自动门禁: {diagnostics}")
+}
+
+fn ensure_config_compliant(selected: &SelectedProcessConfig) -> Result<()> {
+    let report = config::inspect_monitor_auto_config(&selected.config_root, selected.region);
+    if !report.is_compliant() {
+        bail!(
+            "检测到的{}配置未通过 Monitor 自动门禁: {}",
+            selected.region.name(),
+            report.diagnostics.join("; ")
+        );
+    }
+    Ok(())
+}
+
+fn recheck_session(
+    cfg: &MonitorDisableAutoConfig,
+    prepared: &PreparedSession,
+    selected: &SelectedProcessConfig,
+) -> Result<()> {
+    ensure_config_compliant(selected)?;
+    let guide = driver_modes::resolve_primary_mode_for_auto(&prepared.guide_mode.mode_id)?;
+    let target = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)?;
+    if guide != prepared.guide_mode {
+        bail!("1280x882 引导模式身份已变化，自动模式已关闭");
+    }
+    if target != prepared.target_mode {
+        bail!("所选自动目标模式身份已变化，自动模式已关闭");
+    }
+    ensure_same_display_source(&guide, &target)
+}
+
+fn ensure_same_display_source(
+    guide: &ResolvedDriverMode,
+    target: &ResolvedDriverMode,
+) -> Result<()> {
+    if !guide
+        .gdi_device_name
+        .eq_ignore_ascii_case(&target.gdi_device_name)
+    {
+        bail!(
+            "引导模式属于 {}，目标模式属于 {}",
+            guide.gdi_device_name,
+            target.gdi_device_name
+        );
+    }
+    Ok(())
+}
+
+fn select_process_config(
+    cfg: &MonitorDisableAutoConfig,
+    process: &ValorantProcess,
+) -> Result<SelectedProcessConfig> {
+    let region = process
+        .region
+        .ok_or_else(|| anyhow!("无法根据游戏进程路径识别区服: {}", process.exe.display()))?;
+    let config_root = match region {
+        GameRegion::Cn => process
+            .live_root
+            .clone()
+            .ok_or_else(|| anyhow!("国服进程路径缺少可识别的 live 目录"))?,
+        GameRegion::Intl => cfg.config_root_intl.clone(),
+    };
+    if config_root.as_os_str().is_empty() {
+        bail!("检测到{}进程，但该区服配置目录未设置", region.name());
+    }
+    Ok(SelectedProcessConfig {
+        config_root,
+        region,
+    })
+}
+
+fn run_loop<F>(
+    cfg: MonitorDisableAutoConfig,
+    prepared: PreparedSession,
+    callback: F,
+    stop: Arc<AtomicBool>,
+) where
+    F: Fn(MonitorDisableAutoEvent),
+{
+    let mut watcher = ProcessWatcher::new();
+    let mut active: Option<ActiveCycle> = None;
+    let mut failed_pid = None;
+    emit_phase(&callback, MonitorDisableAutoPhase::WaitingForGame, None);
+
+    while !stop.load(Ordering::SeqCst) {
+        if let Some(cycle) = active.as_ref() {
+            let mut confirmed_game_exit = false;
+            let should_restore = match cycle.exit_watch.has_exited(PROCESS_EXIT_CHECK_INTERVAL) {
+                Ok(exited) => {
+                    confirmed_game_exit = exited;
+                    exited
+                }
+                Err(error) => {
+                    callback(MonitorDisableAutoEvent::Log(format!(
+                        "等待 VALORANT PID {} 退出失败，将立即恢复: {error:#}",
+                        cycle.pid
+                    )));
+                    true
+                }
+            };
+            if !should_restore && !stop.load(Ordering::SeqCst) {
+                continue;
+            }
+
+            let cycle = active.take().expect("active cycle was just checked");
+            emit_phase(
+                &callback,
+                MonitorDisableAutoPhase::Restoring,
+                Some(cycle.pid),
+            );
+            match restore_transaction_if(&cycle.transaction_id) {
+                Ok(()) => {
+                    callback(MonitorDisableAutoEvent::Restored {
+                        original: cycle.original,
+                    });
+                    if confirmed_game_exit {
+                        if let Err(error) = reassert_monitor_auto_config_after_exit(
+                            &cycle.config_root,
+                            cycle.region,
+                            &callback,
+                        ) {
+                            callback(MonitorDisableAutoEvent::Fatal(format!(
+                                "游戏退出后重新固化 Monitor 自动配置失败: {error:#}"
+                            )));
+                            return;
+                        }
+                    }
+                    if !stop.load(Ordering::SeqCst) {
+                        emit_phase(&callback, MonitorDisableAutoPhase::WaitingForGame, None);
+                    }
+                }
+                Err(error) => {
+                    callback(MonitorDisableAutoEvent::Fatal(format!(
+                        "恢复 Monitor 自动事务失败，journal 已保留: {error:#}"
+                    )));
+                    return;
+                }
+            }
+            continue;
+        }
+
+        let processes = watcher.valorant_processes();
+        if let Some(pid) = failed_pid {
+            if processes.iter().any(|process| process.pid == pid) {
+                sleep_responsive(cfg.poll_interval, &stop);
+                continue;
+            }
+            failed_pid = None;
+            emit_phase(&callback, MonitorDisableAutoPhase::WaitingForGame, None);
+        }
+
+        let Some(process) = processes.into_iter().next() else {
+            sleep_responsive(cfg.poll_interval, &stop);
+            continue;
+        };
+
+        let selected = match select_process_config(&cfg, &process) {
+            Ok(selected) => selected,
+            Err(error) => {
+                callback(MonitorDisableAutoEvent::Fatal(format!("{error:#}")));
+                return;
+            }
+        };
+
+        emit_phase(
+            &callback,
+            MonitorDisableAutoPhase::RecheckingPrerequisites,
+            Some(process.pid),
+        );
+        if let Err(error) = recheck_session(&cfg, &prepared, &selected) {
+            callback(MonitorDisableAutoEvent::Fatal(format!("{error:#}")));
+            return;
+        }
+        let exit_watch = match ProcessExitWatch::open(process.pid) {
+            Ok(watch) => watch,
+            Err(error) => {
+                failed_pid = Some(process.pid);
+                callback(MonitorDisableAutoEvent::FailedForPid {
+                    pid: process.pid,
+                    error: format!("打开进程退出句柄失败: {error:#}"),
+                });
+                continue;
+            }
+        };
+
+        match begin_cycle(
+            &process,
+            &selected,
+            &prepared,
+            cfg.guide_delay,
+            exit_watch,
+            &stop,
+            &callback,
+        ) {
+            Ok(cycle) => active = Some(cycle),
+            Err(BeginCycleError::Recovered(error)) => {
+                failed_pid = Some(process.pid);
+                callback(MonitorDisableAutoEvent::FailedForPid {
+                    pid: process.pid,
+                    error: format!("{error:#}"),
+                });
+            }
+            Err(BeginCycleError::RecoveryFailed(error)) => {
+                callback(MonitorDisableAutoEvent::Fatal(format!("{error:#}")));
+                return;
+            }
+        }
+    }
+
+    if let Some(cycle) = active {
+        emit_phase(
+            &callback,
+            MonitorDisableAutoPhase::Restoring,
+            Some(cycle.pid),
+        );
+        if let Err(error) = restore_transaction_if(&cycle.transaction_id) {
+            callback(MonitorDisableAutoEvent::Fatal(format!(
+                "停止自动模式时恢复失败，journal 已保留: {error:#}"
+            )));
+            return;
+        }
+        callback(MonitorDisableAutoEvent::Restored {
+            original: cycle.original,
+        });
+    }
+    emit_phase(&callback, MonitorDisableAutoPhase::Stopped, None);
+}
+
+fn reassert_monitor_auto_config_after_exit<F>(
+    config_root: &Path,
+    region: GameRegion,
+    callback: &F,
+) -> Result<()>
+where
+    F: Fn(MonitorDisableAutoEvent),
+{
+    let report = config::repair_monitor_auto_config_files(config_root, region)
+        .with_context(|| format!("重新写入并检查{}配置失败", region.name()))?;
+    callback(MonitorDisableAutoEvent::ConfigReasserted {
+        files: report.files.len(),
+    });
+    Ok(())
+}
+
+fn begin_cycle<F>(
+    process: &ValorantProcess,
+    selected: &SelectedProcessConfig,
+    prepared: &PreparedSession,
+    guide_delay: Duration,
+    exit_watch: ProcessExitWatch,
+    stop: &AtomicBool,
+    callback: &F,
+) -> std::result::Result<ActiveCycle, BeginCycleError>
+where
+    F: Fn(MonitorDisableAutoEvent),
+{
+    let original = display::get_display_mode(&prepared.target_mode.gdi_device_name)
+        .map_err(BeginCycleError::Recovered)?;
+    let monitors = monitor_device::enumerate_present_monitors()
+        .and_then(|monitors| {
+            validate_monitor_states(&monitors)?;
+            Ok(monitors)
+        })
+        .map_err(BeginCycleError::Recovered)?;
+    let path = journal_path().map_err(BeginCycleError::Recovered)?;
+    if path.exists() {
+        return Err(BeginCycleError::Recovered(anyhow!(
+            "存在尚未恢复的 Monitor 自动事务: {}",
+            path.display()
+        )));
+    }
+    let mut journal = MonitorDisableAutoJournal {
+        schema_version: JOURNAL_SCHEMA_VERSION,
+        transaction_id: transaction_id(),
+        phase: MonitorAutoTransactionPhase::Prepared,
+        game_pid: process.pid,
+        monitors,
+        original_display_mode: original.clone(),
+        guide_mode: prepared.guide_mode.clone(),
+        target_mode: prepared.target_mode.clone(),
+    };
+    save_journal_to_path(&path, &journal).map_err(BeginCycleError::Recovered)?;
+    if let Err(error) = start_recovery_watchdog(&journal) {
+        let _ = fs::remove_file(&path);
+        return Err(BeginCycleError::Recovered(error));
+    }
+
+    let mut ops = SystemTransactionOps;
+    let apply_result = apply_external_state(
+        &mut journal,
+        &mut ops,
+        guide_delay,
+        || stop.load(Ordering::SeqCst) || exit_watch.has_exited(Duration::ZERO).unwrap_or(true),
+        |phase, journal| {
+            let ui_phase = match phase {
+                MonitorAutoTransactionPhase::WaitingForGameWindow => {
+                    Some(MonitorDisableAutoPhase::WaitingForGameWindow)
+                }
+                MonitorAutoTransactionPhase::DisablingMonitors => {
+                    Some(MonitorDisableAutoPhase::DisablingMonitors)
+                }
+                MonitorAutoTransactionPhase::SwitchingGuideMode => {
+                    Some(MonitorDisableAutoPhase::SwitchingGuideMode)
+                }
+                MonitorAutoTransactionPhase::WaitingForGuideWindow => {
+                    Some(MonitorDisableAutoPhase::WaitingForGuideWindow)
+                }
+                MonitorAutoTransactionPhase::WaitingForGuideDelay => {
+                    Some(MonitorDisableAutoPhase::WaitingForGuideDelay)
+                }
+                MonitorAutoTransactionPhase::SwitchingTargetMode => {
+                    Some(MonitorDisableAutoPhase::SwitchingTargetMode)
+                }
+                MonitorAutoTransactionPhase::Active => Some(MonitorDisableAutoPhase::Active),
+                _ => None,
+            };
+            if let Some(phase) = ui_phase {
+                emit_phase(callback, phase, Some(process.pid));
+            }
+            save_journal_to_path(&path, journal)
+        },
+    );
+
+    if let Err(apply_error) = apply_result {
+        emit_phase(
+            callback,
+            MonitorDisableAutoPhase::Restoring,
+            Some(process.pid),
+        );
+        return match restore_journal_at_path(&path, &mut journal) {
+            Ok(()) => Err(BeginCycleError::Recovered(apply_error)),
+            Err(restore_error) => Err(BeginCycleError::RecoveryFailed(anyhow!(
+                "Monitor 自动应用失败: {apply_error:#}\n随后完整恢复也失败: {restore_error:#}"
+            ))),
+        };
+    }
+
+    callback(MonitorDisableAutoEvent::Applied {
+        pid: process.pid,
+        original: original.clone(),
+        target: prepared.target_mode.clone(),
+    });
+    Ok(ActiveCycle {
+        pid: process.pid,
+        transaction_id: journal.transaction_id,
+        original,
+        config_root: selected.config_root.clone(),
+        region: selected.region,
+        exit_watch,
+    })
+}
+
+fn emit_phase<F>(callback: &F, phase: MonitorDisableAutoPhase, pid: Option<u32>)
+where
+    F: Fn(MonitorDisableAutoEvent),
+{
+    callback(MonitorDisableAutoEvent::Phase { phase, pid });
+}
+
+trait TransactionOps {
+    fn wait_for_game_window_ready(
+        &mut self,
+        pid: u32,
+        should_abort: &mut dyn FnMut() -> bool,
+    ) -> Result<()>;
+    fn query_monitor_started(&mut self, instance_id: &str) -> Result<bool>;
+    fn disable_monitor(&mut self, instance_id: &str) -> Result<()>;
+    fn enable_monitor(&mut self, instance_id: &str) -> Result<()>;
+    fn apply_mode(&mut self, mode: &ResolvedDriverMode) -> Result<()>;
+    fn wait_for_game_window_mode(
+        &mut self,
+        pid: u32,
+        mode: &ResolvedDriverMode,
+        should_abort: &mut dyn FnMut() -> bool,
+    ) -> Result<()>;
+    fn wait_for_guide_delay(
+        &mut self,
+        delay: Duration,
+        should_abort: &mut dyn FnMut() -> bool,
+    ) -> Result<()>;
+    fn restore_display(&mut self, original: &DisplayModeSnapshot) -> Result<()>;
+}
+
+struct SystemTransactionOps;
+
+impl TransactionOps for SystemTransactionOps {
+    fn wait_for_game_window_ready(
+        &mut self,
+        pid: u32,
+        should_abort: &mut dyn FnMut() -> bool,
+    ) -> Result<()> {
+        process::wait_for_process_window_ready(
+            pid,
+            GAME_WINDOW_READY_TIMEOUT,
+            GAME_WINDOW_POLL_INTERVAL,
+            GAME_WINDOW_STABLE_SAMPLES,
+            should_abort,
+        )?;
+        Ok(())
+    }
+
+    fn query_monitor_started(&mut self, instance_id: &str) -> Result<bool> {
+        Ok(monitor_device::query_monitor_state(instance_id)?.started)
+    }
+
+    fn disable_monitor(&mut self, instance_id: &str) -> Result<()> {
+        monitor_device::disable_monitor(instance_id, DEVICE_STATE_TIMEOUT).map(|_| ())
+    }
+
+    fn enable_monitor(&mut self, instance_id: &str) -> Result<()> {
+        monitor_device::enable_monitor(instance_id, DEVICE_STATE_TIMEOUT).map(|_| ())
+    }
+
+    fn apply_mode(&mut self, mode: &ResolvedDriverMode) -> Result<()> {
+        display::set_display_mode_for_device(&mode.gdi_device_name, mode.display_mode).map(|_| ())
+    }
+
+    fn wait_for_game_window_mode(
+        &mut self,
+        pid: u32,
+        mode: &ResolvedDriverMode,
+        should_abort: &mut dyn FnMut() -> bool,
+    ) -> Result<()> {
+        process::wait_for_process_window_mode(
+            pid,
+            mode.display_mode.width,
+            mode.display_mode.height,
+            GUIDE_WINDOW_MODE_TIMEOUT,
+            GAME_WINDOW_POLL_INTERVAL,
+            GAME_WINDOW_STABLE_SAMPLES,
+            should_abort,
+        )?;
+        process::flush_desktop_composition()?;
+        let actual = display::get_display_mode(&mode.gdi_device_name)?;
+        if actual.width != mode.display_mode.width
+            || actual.height != mode.display_mode.height
+            || actual.bits_per_pixel != mode.display_mode.bits_per_pixel
+            || actual.display_frequency != mode.display_mode.display_frequency
+        {
+            bail!(
+                "游戏窗口采用引导模式后显示模式发生变化: expected={:?}, actual={actual:?}",
+                mode.display_mode
+            );
+        }
+        Ok(())
+    }
+
+    fn wait_for_guide_delay(
+        &mut self,
+        delay: Duration,
+        should_abort: &mut dyn FnMut() -> bool,
+    ) -> Result<()> {
+        let started = Instant::now();
+        loop {
+            if should_abort() {
+                bail!("游戏已退出或自动模式正在关闭，取消引导模式停留");
+            }
+            let remaining = delay.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            thread::sleep(remaining.min(GAME_WINDOW_POLL_INTERVAL));
+        }
+    }
+
+    fn restore_display(&mut self, original: &DisplayModeSnapshot) -> Result<()> {
+        display::restore_display_mode(original)
+    }
+}
+
+fn apply_external_state<O, A, P>(
+    journal: &mut MonitorDisableAutoJournal,
+    ops: &mut O,
+    guide_delay: Duration,
+    mut should_abort: A,
+    mut persist_phase: P,
+) -> Result<()>
+where
+    O: TransactionOps,
+    A: FnMut() -> bool,
+    P: FnMut(MonitorAutoTransactionPhase, &MonitorDisableAutoJournal) -> Result<()>,
+{
+    set_phase(
+        journal,
+        MonitorAutoTransactionPhase::WaitingForGameWindow,
+        &mut persist_phase,
+    )?;
+    ops.wait_for_game_window_ready(journal.game_pid, &mut should_abort)
+        .context("等待 VALORANT 游戏窗口就绪失败")?;
+
+    set_phase(
+        journal,
+        MonitorAutoTransactionPhase::DisablingMonitors,
+        &mut persist_phase,
+    )?;
+    for monitor in journal.monitors.iter().filter(|monitor| monitor.started) {
+        if should_abort() {
+            bail!("游戏已退出或自动模式正在关闭，取消 Monitor 禁用");
+        }
+        ops.disable_monitor(&monitor.instance_id)
+            .with_context(|| format!("禁用 Monitor {} 失败", monitor.instance_id))?;
+    }
+    set_phase(
+        journal,
+        MonitorAutoTransactionPhase::MonitorsDisabled,
+        &mut persist_phase,
+    )?;
+
+    if should_abort() {
+        bail!("游戏已退出或自动模式正在关闭，取消引导模式切换");
+    }
+    set_phase(
+        journal,
+        MonitorAutoTransactionPhase::SwitchingGuideMode,
+        &mut persist_phase,
+    )?;
+    ops.apply_mode(&journal.guide_mode)
+        .context("切换并验证 1280x882 引导模式失败")?;
+    set_phase(
+        journal,
+        MonitorAutoTransactionPhase::WaitingForGuideWindow,
+        &mut persist_phase,
+    )?;
+    ops.wait_for_game_window_mode(journal.game_pid, &journal.guide_mode, &mut should_abort)
+        .context("等待 VALORANT 窗口采用 1280x882 引导模式失败")?;
+    set_phase(
+        journal,
+        MonitorAutoTransactionPhase::GuideModeApplied,
+        &mut persist_phase,
+    )?;
+    set_phase(
+        journal,
+        MonitorAutoTransactionPhase::WaitingForGuideDelay,
+        &mut persist_phase,
+    )?;
+    ops.wait_for_guide_delay(guide_delay, &mut should_abort)
+        .context("等待 1280x882 引导模式停留时间失败")?;
+
+    if should_abort() {
+        bail!("游戏已退出或自动模式正在关闭，取消目标模式切换");
+    }
+    set_phase(
+        journal,
+        MonitorAutoTransactionPhase::SwitchingTargetMode,
+        &mut persist_phase,
+    )?;
+    ops.apply_mode(&journal.target_mode)
+        .context("切换并验证自动目标模式失败")?;
+    set_phase(
+        journal,
+        MonitorAutoTransactionPhase::Active,
+        &mut persist_phase,
+    )
+}
+
+fn set_phase<P>(
+    journal: &mut MonitorDisableAutoJournal,
+    phase: MonitorAutoTransactionPhase,
+    persist: &mut P,
+) -> Result<()>
+where
+    P: FnMut(MonitorAutoTransactionPhase, &MonitorDisableAutoJournal) -> Result<()>,
+{
+    journal.phase = phase;
+    persist(phase, journal)
+}
+
+fn restore_external_state<O: TransactionOps>(
+    journal: &MonitorDisableAutoJournal,
+    ops: &mut O,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for monitor in journal
+        .monitors
+        .iter()
+        .rev()
+        .filter(|monitor| monitor.started)
+    {
+        match ops.query_monitor_started(&monitor.instance_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Err(error) = ops.enable_monitor(&monitor.instance_id) {
+                    errors.push(format!(
+                        "重新启用 Monitor {} 失败: {error:#}",
+                        monitor.instance_id
+                    ));
+                }
+            }
+            Err(query_error) => {
+                errors.push(format!(
+                    "读取 Monitor {} 恢复状态失败: {query_error:#}",
+                    monitor.instance_id
+                ));
+                if let Err(enable_error) = ops.enable_monitor(&monitor.instance_id) {
+                    errors.push(format!(
+                        "状态读取失败后尝试启用 Monitor {} 仍失败: {enable_error:#}",
+                        monitor.instance_id
+                    ));
+                }
+            }
+        }
+    }
+
+    // Monitor 恢复无论成功与否，始终继续尝试完整桌面模式恢复。
+    if let Err(error) = ops.restore_display(&journal.original_display_mode) {
+        errors.push(format!("恢复原始桌面模式失败: {error:#}"));
+    }
+    errors
+}
+
+fn validate_monitor_states(monitors: &[MonitorDeviceState]) -> Result<()> {
+    if monitors.is_empty() {
+        bail!("设备管理器中没有 present Monitor");
+    }
+    let mut seen = HashSet::with_capacity(monitors.len());
+    let mut started = 0usize;
+    for monitor in monitors {
+        if !seen.insert(monitor.instance_id.to_ascii_uppercase()) {
+            bail!("Monitor 列表包含重复 instance ID: {}", monitor.instance_id);
+        }
+        if monitor.started && !monitor.disableable {
+            bail!("Monitor {} 未报告 DN_DISABLEABLE", monitor.instance_id);
+        }
+        if monitor.started {
+            started += 1;
+        }
+    }
+    if started == 0 {
+        bail!("没有处于 started 状态的 Monitor");
+    }
+    Ok(())
+}
+
+pub fn journal_path() -> Result<PathBuf> {
+    dirs::config_dir()
+        .map(|root| root.join("valstretch").join(JOURNAL_FILE_NAME))
+        .context("无法获取用户配置目录")
+}
+
+pub fn has_pending_transaction() -> Result<bool> {
+    Ok(journal_path()?.exists())
+}
+
+pub fn load_pending_journal() -> Result<Option<MonitorDisableAutoJournal>> {
+    load_journal_from_path(&journal_path()?)
+}
+
+pub fn restore_pending_transaction() -> Result<bool> {
+    let path = journal_path()?;
+    let Some(mut journal) = load_journal_from_path(&path)? else {
+        return Ok(false);
+    };
+    restore_journal_at_path(&path, &mut journal)?;
+    Ok(true)
+}
+
+pub fn run_recovery_watchdog(parent_pid: u32, transaction_id: &str) -> Result<()> {
+    imp_watchdog::run(parent_pid, transaction_id)
+}
+
+fn restore_transaction_if(transaction_id: &str) -> Result<()> {
+    let path = journal_path()?;
+    let mut journal = load_journal_from_path(&path)?.context("Monitor 自动 journal 已丢失")?;
+    if journal.transaction_id != transaction_id {
+        bail!(
+            "Monitor 自动事务 ID 不匹配: expected {transaction_id}, actual {}",
+            journal.transaction_id
+        );
+    }
+    restore_journal_at_path(&path, &mut journal)
+}
+
+fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableAutoJournal) -> Result<()> {
+    let mut errors = Vec::new();
+    journal.phase = MonitorAutoTransactionPhase::Restoring;
+    if let Err(error) = save_journal_to_path(path, journal) {
+        errors.push(format!("写入 restoring journal 失败: {error:#}"));
+    }
+
+    let mut ops = SystemTransactionOps;
+    errors.extend(restore_external_state(journal, &mut ops));
+    if errors.is_empty() {
+        fs::remove_file(path).with_context(|| {
+            format!("删除已恢复的 Monitor 自动 journal 失败: {}", path.display())
+        })?;
+        Ok(())
+    } else {
+        bail!(errors.join("\n"))
+    }
+}
+
+fn validate_journal(journal: &MonitorDisableAutoJournal) -> Result<()> {
+    if journal.schema_version != JOURNAL_SCHEMA_VERSION {
+        bail!(
+            "Monitor 自动 journal schema 不兼容: expected {}, actual {}",
+            JOURNAL_SCHEMA_VERSION,
+            journal.schema_version
+        );
+    }
+    if !valid_transaction_id(&journal.transaction_id) {
+        bail!("Monitor 自动 journal 事务 ID 无效");
+    }
+    if journal.game_pid == 0 {
+        bail!("Monitor 自动 journal game_pid 不能为 0");
+    }
+    validate_monitor_states(&journal.monitors)?;
+    journal.original_display_mode.validate()?;
+    ensure_same_display_source(&journal.guide_mode, &journal.target_mode)?;
+    if !journal
+        .original_display_mode
+        .gdi_device_name
+        .eq_ignore_ascii_case(&journal.target_mode.gdi_device_name)
+    {
+        bail!("原始显示快照与目标模式不属于同一 GDI 显示源");
+    }
+    if journal.guide_mode.display_mode.width != driver_modes::MONITOR_AUTO_GUIDE_WIDTH
+        || journal.guide_mode.display_mode.height != driver_modes::MONITOR_AUTO_GUIDE_HEIGHT
+    {
+        bail!("Monitor 自动 journal 引导模式不是 1280x882");
+    }
+    Ok(())
+}
+
+fn load_journal_from_path(path: &Path) -> Result<Option<MonitorDisableAutoJournal>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let content = fs::read_to_string(path)
+        .with_context(|| format!("读取 Monitor 自动 journal 失败: {}", path.display()))?;
+    let journal = serde_json::from_str::<MonitorDisableAutoJournal>(&content)
+        .with_context(|| format!("解析 Monitor 自动 journal 失败: {}", path.display()))?;
+    validate_journal(&journal)?;
+    Ok(Some(journal))
+}
+
+fn save_journal_to_path(path: &Path, journal: &MonitorDisableAutoJournal) -> Result<()> {
+    validate_journal(journal)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("创建 Monitor 自动 journal 目录失败: {}", parent.display()))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("Monitor 自动 journal 文件名不是有效 UTF-8")?;
+    let temp = path.with_file_name(format!(
+        ".{file_name}.{}.{}.tmp",
+        journal.transaction_id,
+        write_nonce()
+    ));
+    let content = serde_json::to_vec_pretty(journal).context("序列化 Monitor 自动 journal 失败")?;
+    let result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .with_context(|| format!("创建临时 Monitor 自动 journal 失败: {}", temp.display()))?;
+        file.write_all(&content)
+            .context("写入临时 Monitor 自动 journal 失败")?;
+        file.write_all(b"\n")
+            .context("写入 Monitor 自动 journal 换行失败")?;
+        file.sync_all()
+            .context("刷新临时 Monitor 自动 journal 失败")?;
+        replace_file(&temp, path)
+    })();
+    if result.is_err() && temp.exists() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::time::Instant;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let from = from
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let to = to
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let deadline = Instant::now() + JOURNAL_REPLACE_TIMEOUT;
+    loop {
+        match unsafe {
+            MoveFileExW(
+                windows::core::PCWSTR(from.as_ptr()),
+                PCWSTR(to.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if is_retryable_journal_replace_error(&error) && Instant::now() < deadline =>
+            {
+                thread::sleep(JOURNAL_REPLACE_RETRY_INTERVAL);
+            }
+            Err(error) => {
+                return Err(error).context("原子替换 Monitor 自动 journal 失败");
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_retryable_journal_replace_error(error: &windows::core::Error) -> bool {
+    matches!(
+        error.code().0 as u32,
+        HRESULT_ACCESS_DENIED | HRESULT_SHARING_VIOLATION | HRESULT_LOCK_VIOLATION
+    )
+}
+
+#[cfg(not(windows))]
+fn replace_file(from: &Path, to: &Path) -> Result<()> {
+    fs::rename(from, to).with_context(|| {
+        format!(
+            "原子替换 Monitor 自动 journal 失败: {} -> {}",
+            from.display(),
+            to.display()
+        )
+    })
+}
+
+fn transaction_id() -> String {
+    format!("{}-{}", std::process::id(), write_nonce())
+}
+
+fn write_nonce() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+fn valid_transaction_id(value: &str) -> bool {
+    let Some((pid, nanos)) = value.split_once('-') else {
+        return false;
+    };
+    !pid.is_empty()
+        && !nanos.is_empty()
+        && pid.bytes().all(|byte| byte.is_ascii_digit())
+        && nanos.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+#[cfg(windows)]
+fn start_recovery_watchdog(journal: &MonitorDisableAutoJournal) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use std::time::Instant;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let ready_path = watchdog_ready_path(&journal.transaction_id)?;
+    if ready_path.exists() {
+        bail!("Monitor 自动看门狗就绪文件已存在: {}", ready_path.display());
+    }
+    let executable = std::env::current_exe().context("无法获取当前 ValStretch 路径")?;
+    let mut child = Command::new(executable)
+        .arg(WATCHDOG_HELPER_ARG)
+        .arg(std::process::id().to_string())
+        .arg(&journal.transaction_id)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .context("启动 Monitor 自动恢复看门狗失败")?;
+    let deadline = Instant::now() + WATCHDOG_READY_TIMEOUT;
+    loop {
+        if ready_path.exists() {
+            let ready_id = fs::read_to_string(&ready_path)
+                .with_context(|| format!("读取自动看门狗就绪文件失败: {}", ready_path.display()))?;
+            if ready_id.trim() != journal.transaction_id {
+                let _ = child.kill();
+                bail!("Monitor 自动看门狗就绪文件事务 ID 不匹配");
+            }
+            fs::remove_file(&ready_path)
+                .with_context(|| format!("删除自动看门狗就绪文件失败: {}", ready_path.display()))?;
+            return Ok(());
+        }
+        if let Some(status) = child.try_wait().context("读取自动看门狗进程状态失败")? {
+            bail!("Monitor 自动恢复看门狗在就绪前退出: {status}");
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            bail!("等待 Monitor 自动恢复看门狗就绪超时");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(not(windows))]
+fn start_recovery_watchdog(_journal: &MonitorDisableAutoJournal) -> Result<()> {
+    bail!("Monitor 自动恢复看门狗仅支持 Windows")
+}
+
+fn watchdog_ready_path(transaction_id: &str) -> Result<PathBuf> {
+    if !valid_transaction_id(transaction_id) {
+        bail!("无效的 Monitor 自动看门狗事务 ID");
+    }
+    let journal = journal_path()?;
+    let parent = journal
+        .parent()
+        .context("Monitor 自动 journal 没有父目录")?;
+    Ok(parent.join(format!(
+        ".monitor-disable-auto-watchdog-{transaction_id}.ready"
+    )))
+}
+
+#[cfg(windows)]
+mod imp_watchdog {
+    use super::*;
+    use windows::Win32::Foundation::{CloseHandle, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+
+    struct ProcessHandle(windows::Win32::Foundation::HANDLE);
+
+    impl Drop for ProcessHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    pub(super) fn run(parent_pid: u32, transaction_id: &str) -> Result<()> {
+        if !valid_transaction_id(transaction_id) {
+            bail!("无效的 Monitor 自动看门狗事务 ID");
+        }
+        let parent = ProcessHandle(unsafe {
+            OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid)
+                .with_context(|| format!("自动看门狗无法打开父进程 PID {parent_pid}"))?
+        });
+        let ready_path = watchdog_ready_path(transaction_id)?;
+        if let Some(parent_dir) = ready_path.parent() {
+            fs::create_dir_all(parent_dir)
+                .with_context(|| format!("创建自动看门狗就绪目录失败: {}", parent_dir.display()))?;
+        }
+        let mut ready = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&ready_path)
+            .with_context(|| format!("创建自动看门狗就绪文件失败: {}", ready_path.display()))?;
+        ready
+            .write_all(transaction_id.as_bytes())
+            .context("写入自动看门狗事务 ID 失败")?;
+        ready.sync_all().context("刷新自动看门狗就绪文件失败")?;
+        drop(ready);
+
+        let journal = journal_path()?;
+        loop {
+            if !journal.exists() {
+                return Ok(());
+            }
+            let wait = unsafe { WaitForSingleObject(parent.0, 100) };
+            if wait == WAIT_OBJECT_0 {
+                restore_transaction_if(transaction_id)?;
+                return Ok(());
+            }
+            if wait == WAIT_TIMEOUT {
+                thread::yield_now();
+                continue;
+            }
+            if wait == WAIT_FAILED {
+                bail!("自动看门狗等待父进程 PID {parent_pid} 失败");
+            }
+            bail!("自动看门狗 WaitForSingleObject 返回未知状态 {}", wait.0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp_watchdog {
+    use anyhow::{bail, Result};
+
+    pub(super) fn run(_parent_pid: u32, _transaction_id: &str) -> Result<()> {
+        bail!("Monitor 自动恢复看门狗仅支持 Windows")
+    }
+}
+
+#[cfg(windows)]
+#[derive(Debug)]
+struct ProcessExitWatch {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl ProcessExitWatch {
+    fn open(pid: u32) -> Result<Self> {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        Ok(Self {
+            handle: unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }?,
+        })
+    }
+
+    fn has_exited(&self, timeout: Duration) -> Result<bool> {
+        use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+
+        let millis = timeout.as_millis().min(u128::from(u32::MAX)) as u32;
+        let result = unsafe { WaitForSingleObject(self.handle, millis) };
+        if result == WAIT_OBJECT_0 {
+            Ok(true)
+        } else if result == WAIT_TIMEOUT {
+            Ok(false)
+        } else if result == WAIT_FAILED {
+            Err(windows::core::Error::from_thread().into())
+        } else {
+            bail!("WaitForSingleObject 返回未知状态 {}", result.0)
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessExitWatch {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        unsafe {
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+#[derive(Debug)]
+struct ProcessExitWatch;
+
+#[cfg(not(windows))]
+impl ProcessExitWatch {
+    fn open(pid: u32) -> Result<Self> {
+        bail!("进程退出监控仅支持 Windows (pid {pid})")
+    }
+
+    fn has_exited(&self, _timeout: Duration) -> Result<bool> {
+        unreachable!("non-Windows ProcessExitWatch cannot be opened")
+    }
+}
+
+fn sleep_responsive(total: Duration, stop: &AtomicBool) {
+    let step = Duration::from_millis(100);
+    let mut waited = Duration::ZERO;
+    while waited < total && !stop.load(Ordering::SeqCst) {
+        let sleep = step.min(total - waited);
+        thread::sleep(sleep);
+        waited += sleep;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::display::AvailableDisplayMode;
+    use crate::driver_modes::GpuVendor;
+
+    fn resolved(id: &str, width: u32, height: u32) -> ResolvedDriverMode {
+        ResolvedDriverMode {
+            mode_id: id.to_string(),
+            vendor: GpuVendor::Nvidia,
+            gdi_device_name: r"\\.\DISPLAY1".to_string(),
+            display_mode: AvailableDisplayMode {
+                width,
+                height,
+                bits_per_pixel: 32,
+                display_frequency: 240,
+            },
+            refresh_numerator: 240,
+            refresh_denominator: 1,
+        }
+    }
+
+    fn sample_journal() -> MonitorDisableAutoJournal {
+        MonitorDisableAutoJournal {
+            schema_version: JOURNAL_SCHEMA_VERSION,
+            transaction_id: transaction_id(),
+            phase: MonitorAutoTransactionPhase::Prepared,
+            game_pid: 42,
+            monitors: vec![
+                MonitorDeviceState {
+                    instance_id: "MONITOR-A".to_string(),
+                    devnode_status: 1,
+                    problem_code: 0,
+                    started: true,
+                    disableable: true,
+                },
+                MonitorDeviceState {
+                    instance_id: "MONITOR-B".to_string(),
+                    devnode_status: 1,
+                    problem_code: 0,
+                    started: true,
+                    disableable: true,
+                },
+            ],
+            original_display_mode: DisplayModeSnapshot {
+                gdi_device_name: r"\\.\DISPLAY1".to_string(),
+                width: 2560,
+                height: 1440,
+                bits_per_pixel: 32,
+                display_frequency: 240,
+                display_flags: 0,
+                orientation: 0,
+                fixed_output: 0,
+                position_x: 0,
+                position_y: 0,
+            },
+            guide_mode: resolved("guide", 1280, 882),
+            target_mode: resolved("target", 1440, 1080),
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeOps {
+        calls: Vec<String>,
+        stopped: HashSet<String>,
+        fail_window_ready: bool,
+        fail_window_mode: bool,
+        fail_disable: Option<String>,
+        fail_apply_id: Option<String>,
+        fail_enable: Option<String>,
+        fail_restore: bool,
+    }
+
+    impl TransactionOps for FakeOps {
+        fn wait_for_game_window_ready(
+            &mut self,
+            _pid: u32,
+            should_abort: &mut dyn FnMut() -> bool,
+        ) -> Result<()> {
+            self.calls.push("wait-window-ready".to_string());
+            if should_abort() {
+                bail!("injected abort while waiting for window");
+            }
+            if self.fail_window_ready {
+                bail!("injected window ready failure");
+            }
+            Ok(())
+        }
+
+        fn query_monitor_started(&mut self, instance_id: &str) -> Result<bool> {
+            self.calls.push(format!("query:{instance_id}"));
+            Ok(!self.stopped.contains(instance_id))
+        }
+
+        fn disable_monitor(&mut self, instance_id: &str) -> Result<()> {
+            self.calls.push(format!("disable:{instance_id}"));
+            if self.fail_disable.as_deref() == Some(instance_id) {
+                bail!("injected disable failure");
+            }
+            self.stopped.insert(instance_id.to_string());
+            Ok(())
+        }
+
+        fn enable_monitor(&mut self, instance_id: &str) -> Result<()> {
+            self.calls.push(format!("enable:{instance_id}"));
+            if self.fail_enable.as_deref() == Some(instance_id) {
+                bail!("injected enable failure");
+            }
+            self.stopped.remove(instance_id);
+            Ok(())
+        }
+
+        fn apply_mode(&mut self, mode: &ResolvedDriverMode) -> Result<()> {
+            self.calls.push(format!("mode:{}", mode.mode_id));
+            if self.fail_apply_id.as_deref() == Some(mode.mode_id.as_str()) {
+                bail!("injected mode failure");
+            }
+            Ok(())
+        }
+
+        fn wait_for_game_window_mode(
+            &mut self,
+            _pid: u32,
+            mode: &ResolvedDriverMode,
+            should_abort: &mut dyn FnMut() -> bool,
+        ) -> Result<()> {
+            self.calls.push(format!(
+                "wait-window-mode:{}x{}",
+                mode.display_mode.width, mode.display_mode.height
+            ));
+            if should_abort() {
+                bail!("injected abort while waiting for window mode");
+            }
+            if self.fail_window_mode {
+                bail!("injected window mode failure");
+            }
+            Ok(())
+        }
+
+        fn wait_for_guide_delay(
+            &mut self,
+            delay: Duration,
+            should_abort: &mut dyn FnMut() -> bool,
+        ) -> Result<()> {
+            self.calls
+                .push(format!("wait-guide-delay:{}ms", delay.as_millis()));
+            if should_abort() {
+                bail!("injected abort while waiting for guide delay");
+            }
+            Ok(())
+        }
+
+        fn restore_display(&mut self, _original: &DisplayModeSnapshot) -> Result<()> {
+            self.calls.push("restore-display".to_string());
+            if self.fail_restore {
+                bail!("injected display restore failure");
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn successful_transaction_order_is_snapshot_disable_guide_target_enable_restore() {
+        let mut journal = sample_journal();
+        let mut ops = FakeOps::default();
+        apply_external_state(
+            &mut journal,
+            &mut ops,
+            Duration::from_secs(1),
+            || false,
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            ops.calls,
+            [
+                "wait-window-ready",
+                "disable:MONITOR-A",
+                "disable:MONITOR-B",
+                "mode:guide",
+                "wait-window-mode:1280x882",
+                "wait-guide-delay:1000ms",
+                "mode:target"
+            ]
+        );
+
+        let errors = restore_external_state(&journal, &mut ops);
+        assert!(errors.is_empty());
+        assert_eq!(
+            &ops.calls[7..],
+            [
+                "query:MONITOR-B",
+                "enable:MONITOR-B",
+                "query:MONITOR-A",
+                "enable:MONITOR-A",
+                "restore-display"
+            ]
+        );
+    }
+
+    #[test]
+    fn guide_or_target_failure_stops_later_steps() {
+        let mut guide_journal = sample_journal();
+        let mut guide_ops = FakeOps {
+            fail_apply_id: Some("guide".to_string()),
+            ..FakeOps::default()
+        };
+        assert!(apply_external_state(
+            &mut guide_journal,
+            &mut guide_ops,
+            Duration::from_secs(1),
+            || false,
+            |_, _| Ok(()),
+        )
+        .is_err());
+        assert!(!guide_ops.calls.contains(&"mode:target".to_string()));
+
+        let mut target_journal = sample_journal();
+        let mut target_ops = FakeOps {
+            fail_apply_id: Some("target".to_string()),
+            ..FakeOps::default()
+        };
+        assert!(apply_external_state(
+            &mut target_journal,
+            &mut target_ops,
+            Duration::from_secs(1),
+            || false,
+            |_, _| Ok(())
+        )
+        .is_err());
+        assert_eq!(target_ops.calls.last().unwrap(), "mode:target");
+    }
+
+    #[test]
+    fn window_readiness_and_guide_adoption_failures_stop_later_steps() {
+        let mut ready_journal = sample_journal();
+        let mut ready_ops = FakeOps {
+            fail_window_ready: true,
+            ..FakeOps::default()
+        };
+        assert!(apply_external_state(
+            &mut ready_journal,
+            &mut ready_ops,
+            Duration::from_secs(1),
+            || false,
+            |_, _| Ok(()),
+        )
+        .is_err());
+        assert_eq!(ready_ops.calls, ["wait-window-ready"]);
+
+        let mut guide_journal = sample_journal();
+        let mut guide_ops = FakeOps {
+            fail_window_mode: true,
+            ..FakeOps::default()
+        };
+        assert!(apply_external_state(
+            &mut guide_journal,
+            &mut guide_ops,
+            Duration::from_secs(1),
+            || false,
+            |_, _| Ok(()),
+        )
+        .is_err());
+        assert!(guide_ops.calls.contains(&"mode:guide".to_string()));
+        assert!(guide_ops
+            .calls
+            .contains(&"wait-window-mode:1280x882".to_string()));
+        assert!(!guide_ops.calls.contains(&"mode:target".to_string()));
+    }
+
+    #[test]
+    fn partial_disable_failure_is_recoverable_in_reverse_order() {
+        let mut journal = sample_journal();
+        let mut ops = FakeOps {
+            fail_disable: Some("MONITOR-B".to_string()),
+            ..FakeOps::default()
+        };
+        assert!(apply_external_state(
+            &mut journal,
+            &mut ops,
+            Duration::from_secs(1),
+            || false,
+            |_, _| Ok(())
+        )
+        .is_err());
+        let errors = restore_external_state(&journal, &mut ops);
+        assert!(errors.is_empty());
+        assert!(ops.calls.ends_with(&[
+            "query:MONITOR-A".to_string(),
+            "enable:MONITOR-A".to_string(),
+            "restore-display".to_string(),
+        ]));
+    }
+
+    #[test]
+    fn recovery_attempts_every_monitor_and_display_after_monitor_failure() {
+        let journal = sample_journal();
+        let mut ops = FakeOps {
+            stopped: ["MONITOR-A".to_string(), "MONITOR-B".to_string()]
+                .into_iter()
+                .collect(),
+            fail_enable: Some("MONITOR-B".to_string()),
+            fail_restore: true,
+            ..FakeOps::default()
+        };
+
+        let errors = restore_external_state(&journal, &mut ops);
+
+        assert_eq!(errors.len(), 2);
+        assert!(ops.calls.contains(&"enable:MONITOR-A".to_string()));
+        assert_eq!(ops.calls.last().unwrap(), "restore-display");
+    }
+
+    #[test]
+    fn abort_between_steps_does_not_apply_later_mode() {
+        let mut journal = sample_journal();
+        let mut ops = FakeOps::default();
+        let mut checks = 0;
+        let result = apply_external_state(
+            &mut journal,
+            &mut ops,
+            Duration::from_secs(1),
+            || {
+                checks += 1;
+                checks >= 3
+            },
+            |_, _| Ok(()),
+        );
+
+        assert!(result.is_err());
+        assert!(!ops.calls.iter().any(|call| call.starts_with("mode:")));
+    }
+
+    #[test]
+    fn guide_delay_wait_aborts_responsively() {
+        let mut ops = SystemTransactionOps;
+        let started = Instant::now();
+        let mut checks = 0;
+
+        let result = ops.wait_for_guide_delay(Duration::from_secs(5), &mut || {
+            checks += 1;
+            checks >= 2
+        });
+
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn confirmed_game_exit_reasserts_and_rechecks_config() {
+        use std::cell::Cell;
+
+        let root = std::env::temp_dir().join(format!(
+            "valstretch-monitor-auto-reassert-{}",
+            transaction_id()
+        ));
+        let windows_client = root.join("WindowsClient");
+        fs::create_dir_all(&windows_client).unwrap();
+        let ini = windows_client.join("GameUserSettings.ini");
+        fs::write(
+            &ini,
+            "[/Script/ShooterGame.ShooterGameUserSettings]\r\n\
+FullscreenMode=1\r\n\
+bShouldLetterbox=True\r\n\
+bLastConfirmedShouldLetterbox=True\r\n",
+        )
+        .unwrap();
+        let reasserted_files = Cell::new(0);
+
+        reassert_monitor_auto_config_after_exit(&root, GameRegion::Intl, &|event| {
+            if let MonitorDisableAutoEvent::ConfigReasserted { files } = event {
+                reasserted_files.set(files);
+            }
+        })
+        .unwrap();
+
+        let repaired = fs::read_to_string(&ini).unwrap();
+        assert!(repaired.contains("bShouldLetterbox=False\r\n"));
+        assert!(repaired.contains("bLastConfirmedShouldLetterbox=False\r\n"));
+        assert_eq!(reasserted_files.get(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn process_path_selects_region_without_a_saved_region_choice() {
+        let cfg = MonitorDisableAutoConfig {
+            config_root_cn: PathBuf::from("stale-cn-selection"),
+            config_root_intl: PathBuf::from("local-intl-config"),
+            target_mode_id: "target".to_string(),
+            guide_delay: Duration::from_secs(1),
+            poll_interval: Duration::from_millis(250),
+        };
+        let cn_live = PathBuf::from(r"F:\Tencent Games\VALORANT\live");
+        let cn = ValorantProcess {
+            pid: 10,
+            exe: cn_live
+                .join("ShooterGame")
+                .join("Binaries")
+                .join("Win64")
+                .join(process::VALORANT_PROCESS),
+            live_root: Some(cn_live.clone()),
+            region: Some(GameRegion::Cn),
+        };
+        let intl = ValorantProcess {
+            pid: 11,
+            exe: PathBuf::from(
+                r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe",
+            ),
+            live_root: Some(PathBuf::from(r"C:\Riot Games\VALORANT\live")),
+            region: Some(GameRegion::Intl),
+        };
+
+        assert_eq!(
+            select_process_config(&cfg, &cn).unwrap(),
+            SelectedProcessConfig {
+                config_root: cn_live,
+                region: GameRegion::Cn,
+            }
+        );
+        assert_eq!(
+            select_process_config(&cfg, &intl).unwrap(),
+            SelectedProcessConfig {
+                config_root: PathBuf::from("local-intl-config"),
+                region: GameRegion::Intl,
+            }
+        );
+    }
+
+    #[test]
+    fn enable_gate_accepts_either_compliant_region() {
+        let root = std::env::temp_dir().join(format!(
+            "valstretch-monitor-auto-any-region-{}",
+            transaction_id()
+        ));
+        let windows_client = root.join("WindowsClient");
+        fs::create_dir_all(&windows_client).unwrap();
+        fs::write(
+            windows_client.join("GameUserSettings.ini"),
+            "[/Script/ShooterGame.ShooterGameUserSettings]\n\
+FullscreenMode=1\n\
+bShouldLetterbox=False\n\
+bLastConfirmedShouldLetterbox=False\n",
+        )
+        .unwrap();
+        let cfg = MonitorDisableAutoConfig {
+            config_root_cn: PathBuf::new(),
+            config_root_intl: root.clone(),
+            target_mode_id: "target".to_string(),
+            guide_delay: Duration::from_secs(1),
+            poll_interval: Duration::from_millis(250),
+        };
+
+        ensure_any_config_compliant(&cfg).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn journal_contains_no_valorant_configuration_content() {
+        let text = serde_json::to_string_pretty(&sample_journal()).unwrap();
+        assert!(!text.contains("GameUserSettings"));
+        assert!(!text.contains("letterbox"));
+        assert!(!text.contains("ini"));
+        assert!(text.contains("original_display_mode"));
+        assert!(text.contains("MONITOR-A"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn journal_update_waits_for_transient_windows_file_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "valstretch-monitor-auto-journal-lock-{}",
+            transaction_id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(JOURNAL_FILE_NAME);
+        let mut journal = sample_journal();
+        save_journal_to_path(&path, &journal).unwrap();
+
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(75));
+            drop(lock);
+        });
+
+        journal.phase = MonitorAutoTransactionPhase::SwitchingGuideMode;
+        save_journal_to_path(&path, &journal).unwrap();
+        release.join().unwrap();
+        assert_eq!(
+            load_journal_from_path(&path).unwrap().unwrap().phase,
+            MonitorAutoTransactionPhase::SwitchingGuideMode
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn every_persisted_phase_remains_recoverable() {
+        for phase in [
+            MonitorAutoTransactionPhase::Prepared,
+            MonitorAutoTransactionPhase::WaitingForGameWindow,
+            MonitorAutoTransactionPhase::DisablingMonitors,
+            MonitorAutoTransactionPhase::MonitorsDisabled,
+            MonitorAutoTransactionPhase::SwitchingGuideMode,
+            MonitorAutoTransactionPhase::WaitingForGuideWindow,
+            MonitorAutoTransactionPhase::GuideModeApplied,
+            MonitorAutoTransactionPhase::WaitingForGuideDelay,
+            MonitorAutoTransactionPhase::SwitchingTargetMode,
+            MonitorAutoTransactionPhase::Active,
+            MonitorAutoTransactionPhase::Restoring,
+        ] {
+            let mut journal = sample_journal();
+            journal.phase = phase;
+            let decoded: MonitorDisableAutoJournal =
+                serde_json::from_str(&serde_json::to_string(&journal).unwrap()).unwrap();
+            validate_journal(&decoded).unwrap();
+            let mut ops = FakeOps {
+                stopped: ["MONITOR-A".to_string(), "MONITOR-B".to_string()]
+                    .into_iter()
+                    .collect(),
+                ..FakeOps::default()
+            };
+            assert!(restore_external_state(&decoded, &mut ops).is_empty());
+        }
+    }
+
+    #[test]
+    fn journal_rejects_unknown_fields() {
+        let mut value = serde_json::to_value(sample_journal()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("ini_snapshot".to_string(), serde_json::json!("forbidden"));
+        assert!(serde_json::from_value::<MonitorDisableAutoJournal>(value).is_err());
+    }
+}

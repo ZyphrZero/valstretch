@@ -3,6 +3,8 @@
 > 状态：已完成
 > 对应功能提交：`81f4c35 feat(display): add manual monitor and driver mode management`
 > 实施分支：`feature/monitor-disable-route`
+>
+> 后续变更：路线 1 已重新显示并刷新国服/国际服 VALORANT 安装或配置目录，为未来自动模式准备路径；下文“不显示/不扫描配置目录”仅记录该提交完成时的历史边界，不再代表现行 UI。
 
 本文档记录禁用 Monitor 路线从需求收敛、实现到实机验证的执行计划，并与执行该任务的 Agent 计划保持一致。现行实现细节以 [`technical.md`](technical.md) 和源码为准；早期 NVIDIA-only 可行性判断保留在 [`monitor-disable-route-analysis.md`](monitor-disable-route-analysis.md)，不再作为当前行为规范。
 

@@ -2,11 +2,13 @@
 //!
 //! 这一模块是纯逻辑、跨平台的，便于在任何系统上做单元测试。
 
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::process::GameRegion;
+use anyhow::{bail, Context, Result};
 
 /// VALORANT 用户级配置所在的相对路径片段。
 const WINDOWS_CLIENT_SUBPATH: &[&str] = &["WindowsClient", "GameUserSettings.ini"];
@@ -17,6 +19,9 @@ const RIOT_LOCAL_MACHINE_SUBPATH: &[&str] = &["WindowsClient", "RiotLocalMachine
 /// 这些键所在的节（section），用于在键缺失时补插。
 const TARGET_SECTION: &str = "[/Script/Engine.GameUserSettings]";
 
+/// 禁用 Monitor 自动路线的三个配置门禁实际所在节。
+const MONITOR_AUTO_TARGET_SECTION: &str = "[/Script/ShooterGame.ShooterGameUserSettings]";
+
 /// `RiotLocalMachine.ini` 中 `LastKnownUser` 所在节。
 const USER_INFO_SECTION: &str = "[UserInfo]";
 
@@ -25,6 +30,44 @@ const USER_INFO_SECTION: &str = "[UserInfo]";
 pub struct ResolutionConfig {
     pub width: u32,
     pub height: u32,
+}
+
+/// 禁用 Monitor 自动路线对某一区服配置的合规状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorAutoConfigStatus {
+    RootNotConfigured,
+    EffectiveConfigNotFound,
+    ReadFailed,
+    NonCompliant,
+    Compliant,
+}
+
+/// 单个配置文本不满足自动路线门禁的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MonitorAutoContentIssue {
+    MissingTargetSection,
+    MissingKey {
+        key: &'static str,
+    },
+    UnexpectedValue {
+        key: &'static str,
+        actual: String,
+        expected: &'static str,
+    },
+}
+
+/// 某一区服的 Monitor 自动路线配置检查结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorAutoConfigReport {
+    pub status: MonitorAutoConfigStatus,
+    pub files: Vec<PathBuf>,
+    pub diagnostics: Vec<String>,
+}
+
+impl MonitorAutoConfigReport {
+    pub fn is_compliant(&self) -> bool {
+        self.status == MonitorAutoConfigStatus::Compliant
+    }
 }
 
 impl ResolutionConfig {
@@ -267,6 +310,27 @@ pub fn find_ini_files(valorant_root: &Path, region: GameRegion) -> Vec<PathBuf> 
     found
 }
 
+/// Monitor 自动路线需要保持合规的配置集合。
+///
+/// 国服以账户快照作为生效配置，同时维护顶层 `WindowsClient` 同步文件，避免游戏
+/// 周期把顶层的宽屏状态重新传播到账户快照。国际服仍只使用标准顶层配置。
+fn find_monitor_auto_ini_files(valorant_root: &Path, region: GameRegion) -> Vec<PathBuf> {
+    let mut found = find_ini_files(valorant_root, region);
+    if region != GameRegion::Cn || found.is_empty() {
+        return found;
+    }
+
+    for config_root in config_dirs(valorant_root) {
+        let top_level = join_path(&config_root, WINDOWS_CLIENT_SUBPATH);
+        if top_level.is_file() {
+            push_unique(&mut found, top_level);
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
 /// 读取 `<config_root>/WindowsClient/RiotLocalMachine.ini`，返回 `[UserInfo]` 节下
 /// `LastKnownUser` 指向的账户 UUID。
 ///
@@ -347,6 +411,333 @@ fn find_account_snapshot_ini(config_root: &Path) -> Vec<PathBuf> {
 
     found.sort();
     found
+}
+
+/// 检查所选区服当前生效的配置是否满足禁用 Monitor 自动路线门禁。
+///
+/// 本检查读取账户实际生效配置，以及国服用于跨游戏周期同步的顶层配置；不检查
+/// 分辨率、窗口位置或 `PreferredFullscreenMode` 等原 cfg 路线字段。
+pub fn inspect_monitor_auto_config(
+    valorant_root: &Path,
+    region: GameRegion,
+) -> MonitorAutoConfigReport {
+    if valorant_root.as_os_str().is_empty() {
+        return MonitorAutoConfigReport {
+            status: MonitorAutoConfigStatus::RootNotConfigured,
+            files: Vec::new(),
+            diagnostics: vec!["未设置区服目录".to_string()],
+        };
+    }
+
+    let files = find_monitor_auto_ini_files(valorant_root, region);
+    if files.is_empty() {
+        return MonitorAutoConfigReport {
+            status: MonitorAutoConfigStatus::EffectiveConfigNotFound,
+            files,
+            diagnostics: vec!["未找到游戏实际使用的 GameUserSettings.ini".to_string()],
+        };
+    }
+
+    let mut diagnostics = Vec::new();
+    let mut read_failed = false;
+    let mut non_compliant = false;
+    for path in &files {
+        match fs::read_to_string(path) {
+            Ok(content) => {
+                for issue in monitor_auto_content_issues(&content) {
+                    non_compliant = true;
+                    diagnostics.push(format!(
+                        "{}: {}",
+                        path.display(),
+                        format_monitor_auto_issue(&issue)
+                    ));
+                }
+            }
+            Err(error) => {
+                read_failed = true;
+                diagnostics.push(format!("读取 {} 失败: {error}", path.display()));
+            }
+        }
+    }
+
+    let status = if read_failed {
+        MonitorAutoConfigStatus::ReadFailed
+    } else if non_compliant {
+        MonitorAutoConfigStatus::NonCompliant
+    } else {
+        MonitorAutoConfigStatus::Compliant
+    };
+    MonitorAutoConfigReport {
+        status,
+        files,
+        diagnostics,
+    }
+}
+
+/// 返回配置文本中不满足 Monitor 自动路线门禁的精确字段。
+pub fn monitor_auto_content_issues(content: &str) -> Vec<MonitorAutoContentIssue> {
+    let newline = detect_newline(content);
+    let lines = content.split(newline).collect::<Vec<_>>();
+    let Some((start, end)) = section_bounds(&lines, MONITOR_AUTO_TARGET_SECTION) else {
+        return vec![MonitorAutoContentIssue::MissingTargetSection];
+    };
+
+    let mut issues = Vec::new();
+    for (key, expected, required) in [
+        ("bShouldLetterbox", "False", true),
+        ("bLastConfirmedShouldLetterbox", "False", true),
+        ("FullscreenMode", "1", true),
+    ] {
+        let values = lines[start + 1..end]
+            .iter()
+            .filter_map(|line| key_value(line, key))
+            .collect::<Vec<_>>();
+        if values.is_empty() {
+            if required {
+                issues.push(MonitorAutoContentIssue::MissingKey { key });
+            }
+            continue;
+        }
+        for actual in values {
+            if actual != expected {
+                issues.push(MonitorAutoContentIssue::UnexpectedValue {
+                    key,
+                    actual: actual.to_string(),
+                    expected,
+                });
+            }
+        }
+    }
+    issues
+}
+
+/// 纯函数：只修正 Monitor 自动路线门禁字段。
+///
+/// 三个门禁字段缺失时插入 ShooterGame 配置节；`FullscreenMode` 固定为 `1`。
+/// 同时清理旧版本误写到 Engine 配置节的三个精确键。分辨率、窗口位置、确认模式
+/// 和偏好模式均保持不变。
+pub fn repair_monitor_auto_content(content: &str) -> Result<String> {
+    let newline = detect_newline(content);
+    let mut lines = content
+        .split(newline)
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    let Some((start, end)) = section_bounds_owned(&lines, MONITOR_AUTO_TARGET_SECTION) else {
+        bail!("缺少目标配置节 {MONITOR_AUTO_TARGET_SECTION}");
+    };
+
+    let mut has_should_letterbox = false;
+    let mut has_confirmed_letterbox = false;
+    let mut has_fullscreen_mode = false;
+    for line in &mut lines[start + 1..end] {
+        if is_key_line(line, "bShouldLetterbox") {
+            *line = "bShouldLetterbox=False".to_string();
+            has_should_letterbox = true;
+        } else if is_key_line(line, "bLastConfirmedShouldLetterbox") {
+            *line = "bLastConfirmedShouldLetterbox=False".to_string();
+            has_confirmed_letterbox = true;
+        } else if is_key_line(line, "FullscreenMode") {
+            *line = "FullscreenMode=1".to_string();
+            has_fullscreen_mode = true;
+        }
+    }
+
+    let mut insert_at = start + 1;
+    if !has_should_letterbox {
+        lines.insert(insert_at, "bShouldLetterbox=False".to_string());
+        insert_at += 1;
+    }
+    if !has_confirmed_letterbox {
+        lines.insert(insert_at, "bLastConfirmedShouldLetterbox=False".to_string());
+        insert_at += 1;
+    }
+    if !has_fullscreen_mode {
+        lines.insert(insert_at, "FullscreenMode=1".to_string());
+    }
+
+    if let Some((engine_start, engine_end)) = section_bounds_owned(&lines, TARGET_SECTION) {
+        for index in (engine_start + 1..engine_end).rev() {
+            if is_monitor_auto_gate_key(&lines[index]) {
+                lines.remove(index);
+            }
+        }
+    }
+
+    Ok(lines.join(newline))
+}
+
+/// 永久修正所选区服的所有生效配置，并立即重新读取生成合规报告。
+///
+/// 不创建 `.valbak`。所有原文先保存在内存中；任一写入失败时逆序回写此前已修改
+/// 的文件，并把写入和回滚错误合并返回。
+pub fn repair_monitor_auto_config_files(
+    valorant_root: &Path,
+    region: GameRegion,
+) -> Result<MonitorAutoConfigReport> {
+    let files = find_monitor_auto_ini_files(valorant_root, region);
+    if files.is_empty() {
+        bail!("未找到所选区服实际使用的 GameUserSettings.ini");
+    }
+    repair_monitor_auto_files_with(&files, |path, content| write_text_atomic(path, content))?;
+    let report = inspect_monitor_auto_config(valorant_root, region);
+    if !report.is_compliant() {
+        bail!(
+            "配置写入后重新检查仍未通过: {}",
+            report.diagnostics.join("; ")
+        );
+    }
+    Ok(report)
+}
+
+fn repair_monitor_auto_files_with<F>(files: &[PathBuf], mut write: F) -> Result<()>
+where
+    F: FnMut(&Path, &str) -> Result<()>,
+{
+    let mut changes = Vec::with_capacity(files.len());
+    for path in files {
+        let original =
+            fs::read_to_string(path).with_context(|| format!("读取 {} 失败", path.display()))?;
+        let repaired = repair_monitor_auto_content(&original)
+            .with_context(|| format!("生成 {} 的合规配置失败", path.display()))?;
+        changes.push((path.clone(), original, repaired));
+    }
+
+    let mut written: Vec<usize> = Vec::new();
+    for (change_index, (path, original, repaired)) in changes.iter().enumerate() {
+        if original == repaired {
+            continue;
+        }
+        if let Err(write_error) = write(path, repaired) {
+            let mut rollback_errors = Vec::new();
+            for written_index in written.into_iter().rev() {
+                let (written_path, written_original, _) = &changes[written_index];
+                if let Err(error) = write(written_path, written_original) {
+                    rollback_errors
+                        .push(format!("回滚 {} 失败: {error:#}", written_path.display()));
+                }
+            }
+            if rollback_errors.is_empty() {
+                return Err(write_error)
+                    .with_context(|| format!("写入 {} 失败；此前修改已回滚", path.display()));
+            }
+            bail!(
+                "写入 {} 失败: {write_error:#}\n{}",
+                path.display(),
+                rollback_errors.join("\n")
+            );
+        }
+        written.push(change_index);
+    }
+    Ok(())
+}
+
+fn section_bounds(lines: &[&str], section: &str) -> Option<(usize, usize)> {
+    let start = lines.iter().position(|line| line.trim() == section)?;
+    let end = lines[start + 1..]
+        .iter()
+        .position(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with('[') && trimmed.ends_with(']')
+        })
+        .map(|offset| start + 1 + offset)
+        .unwrap_or(lines.len());
+    Some((start, end))
+}
+
+fn section_bounds_owned(lines: &[String], section: &str) -> Option<(usize, usize)> {
+    let borrowed = lines.iter().map(String::as_str).collect::<Vec<_>>();
+    section_bounds(&borrowed, section)
+}
+
+fn is_monitor_auto_gate_key(line: &str) -> bool {
+    is_key_line(line, "bShouldLetterbox")
+        || is_key_line(line, "bLastConfirmedShouldLetterbox")
+        || is_key_line(line, "FullscreenMode")
+}
+
+fn key_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    if !is_key_line(line, key) {
+        return None;
+    }
+    line.trim_start()
+        .split_once('=')
+        .map(|(_, value)| value.trim())
+}
+
+fn format_monitor_auto_issue(issue: &MonitorAutoContentIssue) -> String {
+    match issue {
+        MonitorAutoContentIssue::MissingTargetSection => {
+            format!("缺少目标配置节 {MONITOR_AUTO_TARGET_SECTION}")
+        }
+        MonitorAutoContentIssue::MissingKey { key } => format!("缺少 {key}"),
+        MonitorAutoContentIssue::UnexpectedValue {
+            key,
+            actual,
+            expected,
+        } => format!("{key}={actual}，要求 {expected}"),
+    }
+}
+
+fn write_text_atomic(path: &Path, content: &str) -> Result<()> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("配置文件名不是有效 UTF-8")?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp = path.with_file_name(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
+    let result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .with_context(|| format!("创建临时配置失败: {}", temp.display()))?;
+        file.write_all(content.as_bytes())
+            .with_context(|| format!("写入临时配置失败: {}", temp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("刷新临时配置失败: {}", temp.display()))?;
+        replace_file(&temp, path)
+    })();
+    if result.is_err() && temp.exists() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let from = from
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let to = to
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+        .context("原子替换 GameUserSettings.ini 失败")
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file(from: &Path, to: &Path) -> Result<()> {
+    fs::rename(from, to)
+        .with_context(|| format!("原子替换配置失败: {} -> {}", from.display(), to.display()))
 }
 
 /// 返回某个 ini 文件对应的备份路径（追加 `.valbak` 后缀）。
@@ -900,5 +1291,258 @@ mod tests {
         let base = temp_dir("missing");
         assert!(find_ini_files(&base, GameRegion::Cn).is_empty());
         assert!(find_ini_files(&base, GameRegion::Intl).is_empty());
+    }
+
+    const MONITOR_AUTO_SAMPLE_LF: &str = "[/Script/ShooterGame.ShooterGameUserSettings]\nbShouldLetterbox=True\nbLastConfirmedShouldLetterbox=True\nResolutionSizeX=1920\nPreferredFullscreenMode=2\nLastConfirmedFullscreenMode=2\nFullscreenMode=0\n[ScalabilityGroups]\nbShouldLetterbox=DoNotTouch\n";
+
+    #[test]
+    fn monitor_auto_repair_changes_only_gate_fields() {
+        let out = repair_monitor_auto_content(MONITOR_AUTO_SAMPLE_LF).unwrap();
+
+        assert!(out.contains("bShouldLetterbox=False\n"));
+        assert!(out.contains("bLastConfirmedShouldLetterbox=False\n"));
+        assert!(out.contains("FullscreenMode=1\n"));
+        assert!(out.contains("ResolutionSizeX=1920\n"));
+        assert!(out.contains("PreferredFullscreenMode=2\n"));
+        assert!(out.contains("LastConfirmedFullscreenMode=2\n"));
+        assert!(out.contains("[ScalabilityGroups]\nbShouldLetterbox=DoNotTouch\n"));
+    }
+
+    #[test]
+    fn monitor_auto_repair_inserts_all_required_gate_fields() {
+        let input = "[/Script/ShooterGame.ShooterGameUserSettings]\r\nResolutionSizeX=2560\r\n";
+        let out = repair_monitor_auto_content(input).unwrap();
+
+        assert!(out.contains("bShouldLetterbox=False\r\n"));
+        assert!(out.contains("bLastConfirmedShouldLetterbox=False\r\n"));
+        assert!(out.contains("FullscreenMode=1\r\n"));
+        assert!(!out.replace("\r\n", "").contains('\n'));
+        assert!(monitor_auto_content_issues(&out).is_empty());
+    }
+
+    #[test]
+    fn monitor_auto_repair_ignores_comments_and_similar_keys() {
+        let input = "[/Script/ShooterGame.ShooterGameUserSettings]\n;bShouldLetterbox=True\n# FullscreenMode=0\nLastConfirmedFullscreenMode=2\nPreferredFullscreenMode=2\n";
+        let out = repair_monitor_auto_content(input).unwrap();
+
+        assert!(out.contains(";bShouldLetterbox=True"));
+        assert!(out.contains("# FullscreenMode=0"));
+        assert!(out.contains("LastConfirmedFullscreenMode=2"));
+        assert!(out.contains("PreferredFullscreenMode=2"));
+        assert_eq!(
+            out.lines()
+                .filter(|line| *line == "FullscreenMode=1")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn monitor_auto_repair_is_idempotent_and_requires_target_section() {
+        let once = repair_monitor_auto_content(MONITOR_AUTO_SAMPLE_LF).unwrap();
+        let twice = repair_monitor_auto_content(&once).unwrap();
+        assert_eq!(once, twice);
+        assert!(repair_monitor_auto_content("[Other]\nx=1\n").is_err());
+        assert_eq!(
+            monitor_auto_content_issues("[Other]\nx=1\n"),
+            vec![MonitorAutoContentIssue::MissingTargetSection]
+        );
+    }
+
+    #[test]
+    fn monitor_auto_compliance_requires_fullscreen_mode() {
+        let compliant = "[/Script/ShooterGame.ShooterGameUserSettings]\nbShouldLetterbox=False\nbLastConfirmedShouldLetterbox=False\n";
+        assert_eq!(
+            monitor_auto_content_issues(compliant),
+            vec![MonitorAutoContentIssue::MissingKey {
+                key: "FullscreenMode"
+            }]
+        );
+
+        let issues = monitor_auto_content_issues(&format!("{compliant}FullscreenMode=2\n"));
+        assert_eq!(
+            issues,
+            vec![MonitorAutoContentIssue::UnexpectedValue {
+                key: "FullscreenMode",
+                actual: "2".to_string(),
+                expected: "1",
+            }]
+        );
+    }
+
+    #[test]
+    fn monitor_auto_gate_uses_shooter_section_and_cleans_legacy_engine_writes() {
+        let input = "[/Script/ShooterGame.ShooterGameUserSettings]\nbShouldLetterbox=True\nbLastConfirmedShouldLetterbox=True\nResolutionSizeX=1440\n[/Script/Engine.GameUserSettings]\nFullscreenMode=1\nbShouldLetterbox=False\nbLastConfirmedShouldLetterbox=False\nHDRDisplayOutputNits=1000\n[ScalabilityGroups]\nsg.TextureQuality=0\n";
+
+        assert_eq!(
+            monitor_auto_content_issues(input),
+            vec![
+                MonitorAutoContentIssue::UnexpectedValue {
+                    key: "bShouldLetterbox",
+                    actual: "True".to_string(),
+                    expected: "False",
+                },
+                MonitorAutoContentIssue::UnexpectedValue {
+                    key: "bLastConfirmedShouldLetterbox",
+                    actual: "True".to_string(),
+                    expected: "False",
+                },
+                MonitorAutoContentIssue::MissingKey {
+                    key: "FullscreenMode",
+                },
+            ]
+        );
+
+        let out = repair_monitor_auto_content(input).unwrap();
+        assert!(monitor_auto_content_issues(&out).is_empty());
+        let engine_section = out
+            .split("[/Script/Engine.GameUserSettings]\n")
+            .nth(1)
+            .unwrap()
+            .split("[ScalabilityGroups]\n")
+            .next()
+            .unwrap();
+        assert!(!engine_section.lines().any(|line| {
+            is_key_line(line, "bShouldLetterbox")
+                || is_key_line(line, "bLastConfirmedShouldLetterbox")
+                || is_key_line(line, "FullscreenMode")
+        }));
+        assert!(engine_section.contains("HDRDisplayOutputNits=1000"));
+    }
+
+    #[test]
+    fn monitor_auto_inspection_reports_unreadable_effective_config() {
+        let base = temp_dir("monitor_auto_read_failed");
+        let cfg = config_dir(&base);
+        let ini = write_top_level_ini(&cfg);
+        fs::write(&ini, [0xff, 0xfe, 0xfd]).unwrap();
+
+        let report = inspect_monitor_auto_config(&base, GameRegion::Intl);
+
+        assert_eq!(report.status, MonitorAutoConfigStatus::ReadFailed);
+        assert_eq!(report.files, vec![ini]);
+        assert_eq!(report.diagnostics.len(), 1);
+        assert!(report.diagnostics[0].contains("读取"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn monitor_auto_file_repair_does_not_create_valbak() {
+        let base = temp_dir("monitor_auto_no_backup");
+        let cfg = config_dir(&base);
+        let ini = write_top_level_ini(&cfg);
+        fs::write(&ini, MONITOR_AUTO_SAMPLE_LF).unwrap();
+
+        let report = repair_monitor_auto_config_files(&base, GameRegion::Intl).unwrap();
+
+        assert!(report.is_compliant());
+        assert!(!backup_path(&ini).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn monitor_auto_cn_inspection_includes_snapshot_and_top_level_sync_file() {
+        let base = temp_dir("monitor_auto_cn_sync_inspection");
+        let cfg = config_dir(&base);
+        let top_level = write_top_level_ini(&cfg);
+        let snapshot = write_snapshot_ini(&cfg, "selected-user-alpha1");
+        write_last_known_user(&cfg, "selected-user");
+        let compliant = repair_monitor_auto_content(MONITOR_AUTO_SAMPLE_LF).unwrap();
+        fs::write(&snapshot, compliant).unwrap();
+        fs::write(&top_level, MONITOR_AUTO_SAMPLE_LF).unwrap();
+
+        let report = inspect_monitor_auto_config(&base, GameRegion::Cn);
+
+        let mut expected_files = vec![snapshot, top_level];
+        expected_files.sort();
+        assert_eq!(report.files, expected_files);
+        assert_eq!(report.status, MonitorAutoConfigStatus::NonCompliant);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn monitor_auto_cn_top_level_cannot_replace_missing_snapshot() {
+        let base = temp_dir("monitor_auto_cn_top_level_only");
+        let cfg = config_dir(&base);
+        write_top_level_ini(&cfg);
+
+        let report = inspect_monitor_auto_config(&base, GameRegion::Cn);
+
+        assert_eq!(
+            report.status,
+            MonitorAutoConfigStatus::EffectiveConfigNotFound
+        );
+        assert!(report.files.is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn monitor_auto_cn_repair_updates_snapshot_and_top_level_sync_file() {
+        let base = temp_dir("monitor_auto_selected_region");
+        let cfg = config_dir(&base);
+        let top_level = write_top_level_ini(&cfg);
+        let snapshot = write_snapshot_ini(&cfg, "selected-user-alpha1");
+        write_last_known_user(&cfg, "selected-user");
+        fs::write(&top_level, MONITOR_AUTO_SAMPLE_LF).unwrap();
+        fs::write(&snapshot, MONITOR_AUTO_SAMPLE_LF).unwrap();
+
+        let report = repair_monitor_auto_config_files(&base, GameRegion::Cn).unwrap();
+
+        let mut expected_files = vec![snapshot.clone(), top_level.clone()];
+        expected_files.sort();
+        assert_eq!(report.files, expected_files);
+        assert!(monitor_auto_content_issues(&fs::read_to_string(snapshot).unwrap()).is_empty());
+        assert!(monitor_auto_content_issues(&fs::read_to_string(top_level).unwrap()).is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn monitor_auto_multi_file_failure_rolls_back_memory_snapshots() {
+        let base = temp_dir("monitor_auto_rollback");
+        fs::create_dir_all(&base).unwrap();
+        let first = base.join("first.ini");
+        let second = base.join("second.ini");
+        fs::write(&first, MONITOR_AUTO_SAMPLE_LF).unwrap();
+        fs::write(&second, MONITOR_AUTO_SAMPLE_LF).unwrap();
+        let paths = vec![first.clone(), second.clone()];
+
+        let error = repair_monitor_auto_files_with(&paths, |path, content| {
+            if path == second {
+                bail!("injected write failure");
+            }
+            fs::write(path, content).map_err(Into::into)
+        })
+        .unwrap_err();
+
+        assert!(error.to_string().contains("此前修改已回滚"));
+        assert_eq!(fs::read_to_string(&first).unwrap(), MONITOR_AUTO_SAMPLE_LF);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn monitor_auto_multi_file_failure_reports_rollback_failure() {
+        let base = temp_dir("monitor_auto_rollback_failure");
+        fs::create_dir_all(&base).unwrap();
+        let first = base.join("first.ini");
+        let second = base.join("second.ini");
+        fs::write(&first, MONITOR_AUTO_SAMPLE_LF).unwrap();
+        fs::write(&second, MONITOR_AUTO_SAMPLE_LF).unwrap();
+        let paths = vec![first.clone(), second.clone()];
+
+        let error = repair_monitor_auto_files_with(&paths, |path, content| {
+            if path == second {
+                bail!("injected write failure");
+            }
+            if path == first && content == MONITOR_AUTO_SAMPLE_LF {
+                bail!("injected rollback failure");
+            }
+            fs::write(path, content).map_err(Into::into)
+        })
+        .unwrap_err();
+
+        let detail = format!("{error:#}");
+        assert!(detail.contains("injected write failure"));
+        assert!(detail.contains("injected rollback failure"));
+        let _ = fs::remove_dir_all(&base);
     }
 }

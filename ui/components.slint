@@ -1221,6 +1221,7 @@ export component RegionStatusSwitch inherits Rectangle {
 export component RegionSwitch inherits Rectangle {
     in property <[string]> options;
     in property <int> current: 0;
+    in property <bool> enabled: true;
     callback changed(int);
 
     height: 38px;
@@ -1231,6 +1232,7 @@ export component RegionSwitch inherits Rectangle {
     drop-shadow-blur: 0px;
     drop-shadow-color: Theme.shadow-soft;
     clip: true;
+    opacity: root.enabled ? 1.0 : 0.55;
 
     Rectangle {
         x: 4px + root.current * (root.width - 8px) / max(root.options.length, 1);
@@ -1253,7 +1255,8 @@ export component RegionSwitch inherits Rectangle {
         for opt[i] in root.options: Rectangle {
             horizontal-stretch: 1;
             tab-touch := TouchArea {
-                mouse-cursor: pointer;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
                 clicked => { root.changed(i); }
             }
 

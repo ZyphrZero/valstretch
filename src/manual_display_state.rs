@@ -26,6 +26,12 @@ pub fn switch_primary_mode(mode_id: &str) -> Result<DisplayModeSnapshot> {
     if mode_id.is_empty() {
         bail!("custom mode ID 不能为空");
     }
+    if crate::monitor_disable_auto::has_pending_transaction()? {
+        bail!("存在尚未恢复的 Monitor 自动事务，拒绝手动切换显示模式");
+    }
+    if crate::monitor_disable_route::load_pending_journal()?.is_some() {
+        bail!("存在尚未恢复的手动 Monitor 事务，拒绝切换显示模式");
+    }
     let catalog = driver_modes::enumerate_primary_modes()?;
     let matches = catalog
         .modes
@@ -116,6 +122,76 @@ pub fn restore_saved_original() -> Result<DisplayModeSnapshot> {
     Ok(state.original)
 }
 
+/// 将当前桌面模式确认为新的原始基准，并清除过期的手动显示事务。
+///
+/// 此操作不会切换显示模式。下一次手动切换或 Monitor 自动事务会重新从
+/// 当前桌面模式建立完整快照。
+pub fn adopt_current_mode_as_original() -> Result<DisplayModeSnapshot> {
+    let path = state_path()?;
+    let state = load_state_from_path(&path)?.context("没有待处理的手动显示模式事务")?;
+
+    ensure_adoption_transactions_clear(
+        crate::monitor_disable_route::load_pending_journal()?.is_some(),
+        crate::monitor_disable_auto::has_pending_transaction()?,
+    )?;
+    let catalog = driver_modes::enumerate_primary_modes()?;
+    if !state
+        .original
+        .gdi_device_name
+        .eq_ignore_ascii_case(&catalog.target.gdi_device_name)
+    {
+        bail!(
+            "当前主显示器为 {}，已保存的还原点属于 {}；拒绝清除其他显示源的还原点",
+            catalog.target.gdi_device_name,
+            state.original.gdi_device_name
+        );
+    }
+    let current = display::get_display_mode(&catalog.target.gdi_device_name)?;
+
+    // 显示查询与状态文件删除之间再次检查，避免覆盖刚开始的 Monitor 事务。
+    ensure_adoption_transactions_clear(
+        crate::monitor_disable_route::load_pending_journal()?.is_some(),
+        crate::monitor_disable_auto::has_pending_transaction()?,
+    )?;
+    adopt_current_mode_at_path(&path, &current)
+}
+
+fn ensure_adoption_transactions_clear(
+    manual_monitor_pending: bool,
+    monitor_auto_pending: bool,
+) -> Result<()> {
+    if manual_monitor_pending {
+        bail!("存在尚未恢复的手动 Monitor 事务，拒绝重设原始显示模式");
+    }
+    if monitor_auto_pending {
+        bail!("存在尚未恢复的 Monitor 自动事务，拒绝重设原始显示模式");
+    }
+    Ok(())
+}
+
+fn adopt_current_mode_at_path(
+    path: &Path,
+    current: &DisplayModeSnapshot,
+) -> Result<DisplayModeSnapshot> {
+    current.validate()?;
+    let state = load_state_from_path(path)?.context("没有待处理的手动显示模式事务")?;
+    if !state
+        .original
+        .gdi_device_name
+        .eq_ignore_ascii_case(&current.gdi_device_name)
+    {
+        bail!(
+            "当前显示模式属于 {}，已保存的还原点属于 {}；拒绝清除其他显示源的还原点",
+            current.gdi_device_name,
+            state.original.gdi_device_name
+        );
+    }
+
+    fs::remove_file(path)
+        .with_context(|| format!("清除过期手动显示状态失败: {}", path.display()))?;
+    Ok(current.clone())
+}
+
 fn rollback_failed_switch(
     path: &Path,
     original: &DisplayModeSnapshot,
@@ -198,6 +274,17 @@ fn validate_state(state: &ManualDisplayState) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn temp_state_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "valstretch-manual-display-state-{name}-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
     fn sample_state() -> ManualDisplayState {
         ManualDisplayState {
             schema_version: STATE_SCHEMA_VERSION,
@@ -218,18 +305,66 @@ mod tests {
 
     #[test]
     fn state_round_trip_preserves_complete_display_mode() {
-        let path = std::env::temp_dir().join(format!(
-            "valstretch-manual-display-state-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let path = temp_state_path("round-trip");
         let state = sample_state();
         save_state_to_path(&path, &state).unwrap();
         assert_eq!(load_state_from_path(&path).unwrap(), Some(state));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn adopting_current_mode_deletes_state_without_changing_snapshot() {
+        let path = temp_state_path("adopt-current");
+        save_state_to_path(&path, &sample_state()).unwrap();
+        let current = DisplayModeSnapshot {
+            width: 2560,
+            height: 1440,
+            display_frequency: 239,
+            fixed_output: 1,
+            ..sample_state().original
+        };
+
+        let adopted = adopt_current_mode_at_path(&path, &current).unwrap();
+
+        assert_eq!(adopted, current);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn adopting_current_mode_requires_saved_state() {
+        let path = temp_state_path("missing");
+        let error = adopt_current_mode_at_path(&path, &sample_state().original).unwrap_err();
+
+        assert!(error.to_string().contains("没有待处理"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn adopting_current_mode_rejects_other_display_and_preserves_state() {
+        let path = temp_state_path("other-display");
+        let state = sample_state();
+        save_state_to_path(&path, &state).unwrap();
+        let mut current = state.original.clone();
+        current.gdi_device_name = r"\\.\DISPLAY2".to_string();
+
+        let error = adopt_current_mode_at_path(&path, &current).unwrap_err();
+
+        assert!(error.to_string().contains("其他显示源"));
+        assert_eq!(load_state_from_path(&path).unwrap(), Some(state));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn adopting_current_mode_rejects_active_monitor_transactions() {
+        assert!(ensure_adoption_transactions_clear(true, false)
+            .unwrap_err()
+            .to_string()
+            .contains("手动 Monitor"));
+        assert!(ensure_adoption_transactions_clear(false, true)
+            .unwrap_err()
+            .to_string()
+            .contains("Monitor 自动"));
+        ensure_adoption_transactions_clear(false, false).unwrap();
     }
 
     #[test]

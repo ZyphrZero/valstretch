@@ -1,6 +1,9 @@
 //! VALORANT 游戏进程检测。
 
+use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -72,6 +75,13 @@ impl ProcessWatcher {
 
     /// 返回正在运行的 VALORANT 进程 PID / 路径，并根据固定安装后缀判断区服。
     pub fn valorant_process(&mut self) -> Option<ValorantProcess> {
+        self.valorant_processes().into_iter().next()
+    }
+
+    /// 返回全部正在运行的 VALORANT 进程，按 PID 稳定排序。
+    ///
+    /// Monitor 自动路线用它按进程路径识别实际启动的区服。
+    pub fn valorant_processes(&mut self) -> Vec<ValorantProcess> {
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -88,7 +98,7 @@ impl ProcessWatcher {
             })
             .collect();
         if pids.is_empty() {
-            return None;
+            return Vec::new();
         }
 
         self.sys.refresh_processes_specifics(
@@ -97,18 +107,167 @@ impl ProcessWatcher {
             ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
         );
 
-        pids.into_iter().find_map(|pid| {
-            let exe = self.sys.process(pid)?.exe()?.to_path_buf();
-            let live_root = live_root_from_process_path(&exe);
-            let region = live_root.as_deref().and_then(game_region_from_live_root);
-            Some(ValorantProcess {
-                pid: pid.as_u32(),
-                exe,
-                live_root,
-                region,
+        let mut processes = pids
+            .into_iter()
+            .filter_map(|pid| {
+                let exe = self.sys.process(pid)?.exe()?.to_path_buf();
+                let live_root = live_root_from_process_path(&exe);
+                let region = live_root.as_deref().and_then(game_region_from_live_root);
+                Some(ValorantProcess {
+                    pid: pid.as_u32(),
+                    exe,
+                    live_root,
+                    region,
+                })
             })
+            .collect::<Vec<_>>();
+        processes.sort_by_key(|process| process.pid);
+        processes
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessWindowState {
+    pub client_width: u32,
+    pub client_height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowExpectation {
+    Ready,
+    Exact { width: u32, height: u32 },
+}
+
+struct StableWindowObservation {
+    expectation: WindowExpectation,
+    required_samples: usize,
+    last_match: Option<ProcessWindowState>,
+    consecutive_samples: usize,
+}
+
+impl StableWindowObservation {
+    fn new(expectation: WindowExpectation, required_samples: usize) -> Result<Self> {
+        if required_samples == 0 {
+            bail!("窗口稳定采样次数不能为 0");
+        }
+        Ok(Self {
+            expectation,
+            required_samples,
+            last_match: None,
+            consecutive_samples: 0,
         })
     }
+
+    fn observe(&mut self, state: Option<ProcessWindowState>) -> bool {
+        let matching = state.filter(|state| match self.expectation {
+            WindowExpectation::Ready => state.client_width >= 640 && state.client_height >= 480,
+            WindowExpectation::Exact { width, height } => {
+                state.client_width == width && state.client_height == height
+            }
+        });
+        let Some(matching) = matching else {
+            self.last_match = None;
+            self.consecutive_samples = 0;
+            return false;
+        };
+
+        if self.last_match == Some(matching) {
+            self.consecutive_samples += 1;
+        } else {
+            self.last_match = Some(matching);
+            self.consecutive_samples = 1;
+        }
+        self.consecutive_samples >= self.required_samples
+    }
+}
+
+pub fn wait_for_process_window_ready(
+    pid: u32,
+    timeout: Duration,
+    poll_interval: Duration,
+    stable_samples: usize,
+    should_abort: &mut dyn FnMut() -> bool,
+) -> Result<ProcessWindowState> {
+    wait_for_process_window(
+        pid,
+        WindowExpectation::Ready,
+        timeout,
+        poll_interval,
+        stable_samples,
+        should_abort,
+    )
+}
+
+pub fn wait_for_process_window_mode(
+    pid: u32,
+    width: u32,
+    height: u32,
+    timeout: Duration,
+    poll_interval: Duration,
+    stable_samples: usize,
+    should_abort: &mut dyn FnMut() -> bool,
+) -> Result<ProcessWindowState> {
+    if width == 0 || height == 0 {
+        bail!("等待游戏窗口模式时宽高不能为 0");
+    }
+    wait_for_process_window(
+        pid,
+        WindowExpectation::Exact { width, height },
+        timeout,
+        poll_interval,
+        stable_samples,
+        should_abort,
+    )
+}
+
+fn wait_for_process_window(
+    pid: u32,
+    expectation: WindowExpectation,
+    timeout: Duration,
+    poll_interval: Duration,
+    stable_samples: usize,
+    should_abort: &mut dyn FnMut() -> bool,
+) -> Result<ProcessWindowState> {
+    if pid == 0 {
+        bail!("等待游戏窗口时 PID 不能为 0");
+    }
+    if timeout.is_zero() || poll_interval.is_zero() {
+        bail!("等待游戏窗口的超时和轮询间隔必须大于 0");
+    }
+
+    let started = Instant::now();
+    let mut stable = StableWindowObservation::new(expectation, stable_samples)?;
+    let mut last_state = None;
+    loop {
+        if should_abort() {
+            bail!("游戏已退出或自动模式正在关闭，取消等待游戏窗口");
+        }
+        let state = imp::largest_visible_process_window(pid)?;
+        last_state = state.or(last_state);
+        if stable.observe(state) {
+            return state.context("游戏窗口稳定条件已满足但窗口状态为空");
+        }
+        if started.elapsed() >= timeout {
+            let expected = match expectation {
+                WindowExpectation::Ready => "可见且尺寸稳定的游戏窗口".to_string(),
+                WindowExpectation::Exact { width, height } => {
+                    format!("连续稳定的 {width}x{height} 游戏客户区")
+                }
+            };
+            let actual = last_state
+                .map(|state| format!("{}x{}", state.client_width, state.client_height))
+                .unwrap_or_else(|| "未找到可见游戏窗口".to_string());
+            bail!(
+                "等待 VALORANT PID {pid} 的{expected}超时（{}ms），最后观测: {actual}",
+                timeout.as_millis()
+            );
+        }
+        thread::sleep(poll_interval);
+    }
+}
+
+pub fn flush_desktop_composition() -> Result<()> {
+    imp::flush_desktop_composition()
 }
 
 impl Default for ProcessWatcher {
@@ -159,6 +318,96 @@ fn game_region_from_live_root(path: &Path) -> Option<GameRegion> {
             .to_string_lossy()
             .eq_ignore_ascii_case(WEGAME_APPS_DIR))
     .then_some(GameRegion::Cn)
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::ProcessWindowState;
+    use anyhow::{Context, Result};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Dwm::DwmFlush;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClientRect, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        GW_OWNER,
+    };
+
+    struct EnumContext {
+        pid: u32,
+        largest: Option<ProcessWindowState>,
+    }
+
+    pub(super) fn largest_visible_process_window(pid: u32) -> Result<Option<ProcessWindowState>> {
+        let mut context = EnumContext { pid, largest: None };
+        unsafe {
+            EnumWindows(
+                Some(enum_process_window),
+                LPARAM((&mut context as *mut EnumContext) as isize),
+            )
+        }
+        .context("EnumWindows 枚举 VALORANT 窗口失败")?;
+        Ok(context.largest)
+    }
+
+    unsafe extern "system" fn enum_process_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let context = unsafe { &mut *(lparam.0 as *mut EnumContext) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != context.pid
+            || !unsafe { IsWindowVisible(hwnd) }.as_bool()
+            || unsafe { IsIconic(hwnd) }.as_bool()
+        {
+            return BOOL(1);
+        }
+        if unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok_and(|owner| !owner.0.is_null()) {
+            return BOOL(1);
+        }
+
+        let mut rect = RECT::default();
+        if unsafe { GetClientRect(hwnd, &mut rect) }.is_err() {
+            return BOOL(1);
+        }
+        let Ok(client_width) = u32::try_from(rect.right.saturating_sub(rect.left)) else {
+            return BOOL(1);
+        };
+        let Ok(client_height) = u32::try_from(rect.bottom.saturating_sub(rect.top)) else {
+            return BOOL(1);
+        };
+        if client_width == 0 || client_height == 0 {
+            return BOOL(1);
+        }
+        let candidate = ProcessWindowState {
+            client_width,
+            client_height,
+        };
+        let candidate_area = u64::from(client_width) * u64::from(client_height);
+        let largest_area = context
+            .largest
+            .map(|window| u64::from(window.client_width) * u64::from(window.client_height))
+            .unwrap_or(0);
+        if candidate_area > largest_area {
+            context.largest = Some(candidate);
+        }
+        BOOL(1)
+    }
+
+    pub(super) fn flush_desktop_composition() -> Result<()> {
+        unsafe { DwmFlush() }.context("DwmFlush 等待引导模式合成失败")
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::ProcessWindowState;
+    use anyhow::{bail, Result};
+
+    pub(super) fn largest_visible_process_window(_pid: u32) -> Result<Option<ProcessWindowState>> {
+        bail!("VALORANT 游戏窗口探针仅支持 Windows")
+    }
+
+    pub(super) fn flush_desktop_composition() -> Result<()> {
+        bail!("桌面合成同步仅支持 Windows")
+    }
 }
 
 #[cfg(test)]
@@ -244,5 +493,48 @@ mod tests {
             .join("VALORANT-Win64-Shipping.exe");
 
         assert_eq!(live_root_from_process_path(&path), None);
+    }
+
+    #[test]
+    fn exact_window_mode_requires_consecutive_stable_observations() {
+        let mut stable = StableWindowObservation::new(
+            WindowExpectation::Exact {
+                width: 1280,
+                height: 882,
+            },
+            3,
+        )
+        .unwrap();
+        let guide = Some(ProcessWindowState {
+            client_width: 1280,
+            client_height: 882,
+        });
+
+        assert!(!stable.observe(guide));
+        assert!(!stable.observe(guide));
+        assert!(!stable.observe(Some(ProcessWindowState {
+            client_width: 1440,
+            client_height: 1080,
+        })));
+        assert!(!stable.observe(guide));
+        assert!(!stable.observe(guide));
+        assert!(stable.observe(guide));
+    }
+
+    #[test]
+    fn ready_window_requires_stable_substantial_client_area() {
+        let mut stable = StableWindowObservation::new(WindowExpectation::Ready, 2).unwrap();
+        assert!(!stable.observe(Some(ProcessWindowState {
+            client_width: 320,
+            client_height: 200,
+        })));
+        assert!(!stable.observe(Some(ProcessWindowState {
+            client_width: 1280,
+            client_height: 720,
+        })));
+        assert!(stable.observe(Some(ProcessWindowState {
+            client_width: 1280,
+            client_height: 720,
+        })));
     }
 }

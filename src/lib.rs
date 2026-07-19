@@ -19,6 +19,7 @@ pub mod i18n;
 pub mod manual_display_state;
 pub mod monitor;
 pub mod monitor_device;
+pub mod monitor_disable_auto;
 pub mod monitor_disable_route;
 pub mod process;
 pub mod qres;
@@ -37,7 +38,10 @@ mod ui_contract_tests {
     const APP_WINDOW: &str = include_str!("../ui/app-window.slint");
     const COMPONENTS: &str = include_str!("../ui/components.slint");
     const MAIN: &str = include_str!("main.rs");
+    const MONITOR_AUTO: &str = include_str!("monitor_disable_auto.rs");
     const THEME: &str = include_str!("../ui/theme.slint");
+    const ZH_CN: &str = include_str!("../assets/i18n/zh-CN.toml");
+    const EN: &str = include_str!("../assets/i18n/en.toml");
 
     #[test]
     fn existing_driver_mode_can_be_applied_and_unregistered() {
@@ -70,9 +74,17 @@ mod ui_contract_tests {
     fn active_driver_mode_is_derived_from_resolution_and_refresh_rate() {
         assert!(APP_WINDOW.contains("active: bool,"));
         assert!(APP_WINDOW.contains("text: root.t(\"home.active_mode\");"));
-        assert!(APP_WINDOW.contains(": (row.active ? Theme.success-bg : Theme.surface-raised);"));
+        assert!(APP_WINDOW.contains(": (row.active ? Theme.success-bg"));
+        assert!(
+            APP_WINDOW.contains(": (row.auto-target ? Theme.accent-soft : Theme.surface-raised));")
+        );
         assert!(MAIN.contains("active: mode.is_active_on(&catalog.target),"));
-        assert_eq!(APP_WINDOW.matches("enabled: !row.active;").count(), 2);
+        assert_eq!(
+            APP_WINDOW
+                .matches("enabled: !row.active && !root.monitor-auto-locked;")
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -201,11 +213,18 @@ mod ui_contract_tests {
 
     #[test]
     fn driver_manager_uses_a_taller_window() {
-        assert!(APP_WINDOW.contains("root.driver-manager-visible ? 620px"));
+        assert!(APP_WINDOW.contains("? (root.mode == 0 ? 700px : 620px)"));
         assert!(APP_WINDOW.contains("changed driver-manager-visible =>"));
-        assert!(
-            MAIN.contains("let initial_height = if saved.resolution_route == 1 {\n        620.0")
-        );
+        let initial_height = MAIN
+            .split_once("let initial_height = if saved.resolution_route == 1 {")
+            .unwrap()
+            .1
+            .split_once("center_window_on_current_display")
+            .unwrap()
+            .0;
+        assert!(initial_height.contains("if saved.mode == 0 {"));
+        assert!(initial_height.contains("700.0"));
+        assert!(initial_height.contains("620.0"));
     }
 
     #[test]
@@ -229,7 +248,7 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn driver_mode_create_and_restore_actions_share_one_row() {
+    fn driver_mode_actions_expose_confirmed_current_mode_adoption() {
         let actions = APP_WINDOW
             .split_once("mode-actions-row := HorizontalLayout")
             .unwrap()
@@ -238,11 +257,44 @@ mod ui_contract_tests {
             .unwrap()
             .0;
 
-        assert!(actions.contains("y: 174px;"));
+        assert!(actions.contains("y: 174px + root.driver-manager-mode-offset;"));
         assert!(actions.contains("create-modes-button := ActionButton"));
         assert!(actions.contains("restore-mode-button := ActionButton"));
         assert_eq!(actions.matches("horizontal-stretch: 1;").count(), 2);
-        assert!(APP_WINDOW.contains("mode-list-scroll := ScrollView {\n                        x: 0px;\n                        y: 216px;"));
+        assert!(actions.contains(
+            "if root.original-mode-available: adopt-current-mode-button := ActionButton"
+        ));
+        assert!(actions.contains("clicked => { root.adopt-current-dialog-visible = true; }"));
+        assert!(APP_WINDOW.contains(
+            "y: 216px + root.driver-manager-mode-offset + root.manual-display-action-offset;"
+        ));
+        assert!(APP_WINDOW.contains(
+            "property <length> manual-display-action-offset: root.original-mode-available ? 42px : 0px;"
+        ));
+    }
+
+    #[test]
+    fn adopting_current_mode_requires_confirmation_and_stays_topmost() {
+        let dialog = APP_WINDOW
+            .split_once("if root.adopt-current-dialog-visible: Dialog")
+            .unwrap()
+            .1;
+
+        assert!(dialog.contains("root.saved-original-mode-label"));
+        assert!(dialog.contains("root.current-display-mode-label"));
+        assert!(dialog.contains("root.adopt-current-display-mode();"));
+        assert!(dialog.contains("root.adopt-current-dialog-visible = false;"));
+        assert!(
+            APP_WINDOW
+                .find("if root.adopt-current-dialog-visible: Dialog")
+                .unwrap()
+                > APP_WINDOW.find("if root.need-dir-hint: Dialog").unwrap()
+        );
+        assert!(MAIN.contains("ui.on_adopt_current_display_mode(move ||"));
+        assert!(MAIN.contains("manual_display_state::adopt_current_mode_as_original()?"));
+        assert!(MAIN.contains("if ui.get_driver_mode_busy() || ui.get_auto_mode()"));
+        assert!(APP_WINDOW
+            .contains("&& !root.original-mode-available\n        && !root.monitor-route-active"));
     }
 
     #[test]
@@ -347,9 +399,10 @@ mod ui_contract_tests {
         let row_layout = custom_row.split_once("CompactCheckBox {").unwrap().0;
         assert!(row_layout.contains("spacing: 4px;"));
         assert!(!row_layout.contains("alignment: center;"));
-        assert!(custom_row.contains(
-            "checked <=> root.custom-mode-selected;\n                            horizontal-stretch: 1;"
-        ));
+        assert!(custom_row.contains("checked <=> root.custom-mode-selected;"));
+        assert!(
+            custom_row.contains("enabled: !root.monitor-auto-locked && !root.driver-mode-busy;")
+        );
         assert_eq!(custom_row.matches("horizontal-stretch: 1;").count(), 4);
         assert!(custom_row.contains("text: \"@\";"));
         assert!(custom_row.contains("custom-mode-refresh-input := CompactSpinBox"));
@@ -493,11 +546,10 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn monitor_disabled_route_marks_auto_mode_as_coming_soon() {
-        assert!(APP_WINDOW.contains(
-            "root.resolution-route == 1 ? root.t(\"mode.auto_coming_soon\") : root.t(\"mode.auto\")"
-        ));
-        assert!(APP_WINDOW.contains("disabled-index: root.resolution-route == 1 ? 0 : -1;"));
+    fn monitor_disabled_route_exposes_gated_auto_mode() {
+        assert!(APP_WINDOW
+            .contains("property <[string]> mode-options: [\n        root.t(\"mode.auto\"),"));
+        assert!(APP_WINDOW.contains("disabled-index: root.monitor-auto-locked ? 1 : -1;"));
         let route_change = APP_WINDOW
             .split_once("changed resolution-route => {")
             .unwrap()
@@ -505,9 +557,340 @@ mod ui_contract_tests {
             .split_once("changed auto-mode")
             .unwrap()
             .0;
-        assert!(route_change.contains("if (root.resolution-route == 1) {"));
-        assert!(route_change.contains("root.mode = 1;"));
-        assert!(route_change.contains("root.auto-mode = false;"));
+        assert!(!route_change.contains("root.mode = 1;"));
+        assert!(!route_change.contains("root.auto-mode = false;"));
+        assert!(APP_WINDOW.contains("property <bool> monitor-auto-can-enable:"));
+        assert!(APP_WINDOW.contains("enabled: root.auto-mode || root.monitor-auto-can-enable;"));
+        assert!(APP_WINDOW.contains("callback repair-monitor-auto-config();"));
+        assert!(APP_WINDOW.contains("callback set-monitor-auto-target(string);"));
+        assert!(APP_WINDOW.contains("text: row.auto-target"));
+        assert!(MAIN.contains("MonitorDisableAuto::start"));
+        assert!(MAIN.contains("config::repair_monitor_auto_config_files"));
+        assert!(MAIN.contains("monitor_auto_target_mode_id: ui.get_monitor_auto_target_mode_id()"));
+    }
+
+    #[test]
+    fn monitor_auto_gate_tracks_any_compliant_region_without_manual_selection() {
+        assert!(!APP_WINDOW.contains("property <bool> monitor-auto-selected-config-compliant:"));
+        assert!(APP_WINDOW.contains(
+            "&& (root.monitor-auto-config-compliant-cn || root.monitor-auto-config-compliant-intl)"
+        ));
+        assert!(APP_WINDOW.contains("enabled: root.auto-mode || root.monitor-auto-can-enable;"));
+
+        let auto_panel = APP_WINDOW
+            .split_once("if root.mode == 0: RegionStatusSwitch {")
+            .unwrap()
+            .1
+            .split_once("FieldLabel {")
+            .unwrap()
+            .0;
+        assert!(auto_panel.contains("selectable: false;"));
+        assert!(auto_panel.contains("detected-label: root.t(\"monitor_auto.config_compliant\");"));
+        assert!(auto_panel
+            .contains("not-detected-label: root.t(\"monitor_auto.config_non_compliant\");"));
+        assert!(auto_panel.contains("cn-ready: root.monitor-auto-config-compliant-cn;"));
+        assert!(auto_panel.contains("intl-ready: root.monitor-auto-config-compliant-intl;"));
+        assert!(!auto_panel.contains("changed(i)"));
+        assert!(!auto_panel.contains("root.monitor-auto-config-status-cn"));
+        assert!(!auto_panel.contains("root.monitor-auto-config-status-intl"));
+        assert!(!auto_panel.contains("root.config-root-cn"));
+        assert!(!auto_panel.contains("root.config-root-intl"));
+
+        assert!(MAIN.contains("config_root_cn: PathBuf::from(&settings.config_root_cn),"));
+        assert!(MAIN.contains("config_root_intl: PathBuf::from(&settings.config_root_intl),"));
+        assert!(!MAIN.contains("region: game_region(settings.monitor_auto_region),"));
+        assert!(MONITOR_AUTO.contains("select_process_config(&cfg, &process)"));
+    }
+
+    #[test]
+    fn monitor_auto_runtime_statuses_retranslate_and_compact_actions_fit() {
+        for (property, default_key) in [
+            ("monitor-auto-phase-key", "monitor_auto.phase_disabled"),
+            (
+                "monitor-auto-guide-status-key",
+                "monitor_auto.guide_missing",
+            ),
+        ] {
+            assert!(APP_WINDOW.contains(&format!(
+                "in property <string> {property}: \"{default_key}\";"
+            )));
+            assert!(APP_WINDOW.contains(&format!("root.t(root.{property})")));
+        }
+
+        assert!(!APP_WINDOW.contains("monitor-auto-config-status-cn-key"));
+        assert!(!APP_WINDOW.contains("monitor-auto-config-status-intl-key"));
+        assert!(!MAIN.contains("set_monitor_auto_config_status_cn_key"));
+        assert!(!MAIN.contains("set_monitor_auto_config_status_intl_key"));
+        assert!(MAIN.contains("ui.set_monitor_auto_guide_status_key(key.into());"));
+        assert!(MAIN.contains("ui.set_monitor_auto_phase_key(key.into());"));
+        assert!(!APP_WINDOW.contains("\"1280×882 · \""));
+
+        assert!(ZH_CN.contains("repair_selected = \"修改配置\""));
+        assert!(EN.contains("repair_selected = \"Fix config\""));
+        assert!(ZH_CN.contains("guide_missing = \"开启时准备 1280×882 引导分辨率\""));
+        assert!(ZH_CN.contains("guide_ready = \"1280×882 引导分辨率已准备\""));
+        assert!(EN.contains("guide_missing = \"1280x882 guide mode prepared when enabled\""));
+        assert!(EN.contains("guide_ready = \"1280x882 guide mode ready\""));
+    }
+
+    #[test]
+    fn monitor_auto_repair_rechecks_gate_and_target_uses_stable_mode_id() {
+        let repair = MAIN
+            .split_once("ui.on_repair_monitor_auto_config(move || {")
+            .unwrap()
+            .1
+            .split_once("ui.on_refresh_monitor_auto_config(move || {")
+            .unwrap()
+            .0;
+        assert!(repair.contains("config::repair_monitor_auto_config_files("));
+        assert!(repair.contains("refresh_all_region_config_status(&ui);"));
+        assert!(repair.contains("ui.set_driver_mode_busy(false);"));
+        assert!(repair.contains("ui.get_monitor_auto_config_repairable_cn()"));
+        assert!(repair.contains("ui.get_monitor_auto_config_repairable_intl()"));
+        assert!(!repair.contains("ui.get_monitor_auto_region()"));
+
+        assert!(MAIN.contains("ui.on_set_monitor_auto_target(move |mode_id|"));
+        assert!(MAIN.contains("ui.set_monitor_auto_target_mode_id(mode_id.into());"));
+        assert!(MAIN.contains("row.auto_target = row.id.as_str() == target;"));
+        assert!(APP_WINDOW.contains("clicked => { root.set-monitor-auto-target(row.id); }"));
+        assert!(APP_WINDOW.contains("text: row.auto-target"));
+    }
+
+    #[test]
+    fn monitor_auto_locks_every_mode_and_path_mutation_surface() {
+        assert!(APP_WINDOW.contains("enabled: !root.monitor-auto-locked;\n                            clicked => { root.refresh-driver-modes(); }"));
+        assert!(APP_WINDOW.contains("enabled: !root.monitor-route-active && !root.auto-mode;"));
+        assert!(
+            APP_WINDOW.contains("enabled: !root.auto-configuring && !root.monitor-auto-locked;")
+        );
+        assert!(APP_WINDOW
+            .contains("enabled: !root.driver-mode-busy && !root.monitor-auto-locked && ("));
+        assert!(APP_WINDOW.contains("&& !root.monitor-auto-locked\n                                                && !root.driver-mode-reorder-settling"));
+        assert!(APP_WINDOW.contains("enabled: !row.active && !root.monitor-auto-locked;"));
+        assert!(APP_WINDOW.contains("enabled: !row.auto-target && !root.monitor-auto-locked;"));
+        assert!(MAIN.contains("if ui.get_driver_mode_busy() || ui.get_auto_mode() {"));
+        assert!(MAIN.contains(
+            "if ui.get_resolution_route() != 1 || ui.get_driver_mode_busy() || ui.get_auto_mode()"
+        ));
+
+        let region_switch = COMPONENTS
+            .split_once("export component RegionSwitch inherits Rectangle {")
+            .unwrap()
+            .1
+            .split_once("export component SquareButton")
+            .unwrap()
+            .0;
+        assert!(region_switch.contains("in property <bool> enabled: true;"));
+        assert!(region_switch.contains("enabled: root.enabled;"));
+        assert!(region_switch.contains("mouse-cursor: root.enabled ? pointer : default;"));
+    }
+
+    #[test]
+    fn monitor_auto_reports_runtime_phases_and_uses_prepared_catalog() {
+        for key in [
+            "monitor_auto.phase_waiting",
+            "monitor_auto.phase_rechecking",
+            "monitor_auto.phase_waiting_window",
+            "monitor_auto.phase_disabling_monitors",
+            "monitor_auto.phase_switching_guide",
+            "monitor_auto.phase_waiting_guide_window",
+            "monitor_auto.phase_waiting_guide_delay",
+            "monitor_auto.phase_switching_target",
+            "monitor_auto.phase_active",
+            "monitor_auto.phase_restoring",
+            "monitor_auto.phase_failed_pid",
+            "monitor_auto.phase_disabled",
+        ] {
+            assert!(MAIN.contains(key), "missing runtime phase key: {key}");
+        }
+        assert!(MAIN.contains(
+            "MonitorDisableAutoEvent::ModesPrepared(catalog) => apply_driver_catalog(ui, &catalog)"
+        ));
+        let start = MONITOR_AUTO
+            .split_once("pub fn start<F>")
+            .unwrap()
+            .1
+            .split_once("pub fn stop")
+            .unwrap()
+            .0;
+        let prepare = start.find("prepare_session(&cfg)?").unwrap();
+        let catalog = start.find("enumerate_primary_modes()?").unwrap();
+        let spawn = start.find("thread::spawn").unwrap();
+        assert!(prepare < catalog && catalog < spawn);
+    }
+
+    #[test]
+    fn monitor_auto_waits_for_game_window_and_guide_adoption_before_target() {
+        let apply = MONITOR_AUTO
+            .split_once("fn apply_external_state")
+            .unwrap()
+            .1
+            .split_once("fn set_phase")
+            .unwrap()
+            .0;
+
+        let wait_window = apply.find("ops.wait_for_game_window_ready").unwrap();
+        let disable = apply.find("ops.disable_monitor").unwrap();
+        let guide = apply.find("ops.apply_mode(&journal.guide_mode)").unwrap();
+        let wait_guide = apply.find("ops.wait_for_game_window_mode").unwrap();
+        let guide_delay = apply.find("ops.wait_for_guide_delay").unwrap();
+        let target = apply.find("ops.apply_mode(&journal.target_mode)").unwrap();
+        assert!(wait_window < disable);
+        assert!(guide < wait_guide && wait_guide < guide_delay && guide_delay < target);
+
+        let wait_process_mode = MONITOR_AUTO
+            .find("process::wait_for_process_window_mode")
+            .unwrap();
+        let flush_composition = MONITOR_AUTO
+            .find("process::flush_desktop_composition")
+            .unwrap();
+        let recheck_display = MONITOR_AUTO
+            .find("let actual = display::get_display_mode")
+            .unwrap();
+        assert!(wait_process_mode < flush_composition && flush_composition < recheck_display);
+    }
+
+    #[test]
+    fn monitor_auto_guide_delay_is_persisted_configurable_and_locked_while_active() {
+        assert!(APP_WINDOW.contains("in-out property <int> monitor-auto-guide-delay-ms: 1000;"));
+        let delay_control = APP_WINDOW
+            .split_once("text: root.t(\"monitor_auto.guide_delay_label\");")
+            .unwrap()
+            .1
+            .split_once("FieldLabel {")
+            .unwrap()
+            .0;
+        assert!(delay_control.contains("value <=> root.monitor-auto-guide-delay-ms;"));
+        assert!(delay_control.contains("minimum: 100;"));
+        assert!(delay_control.contains("maximum: 30000;"));
+        assert!(delay_control.contains("step: 100;"));
+        assert!(
+            delay_control.contains("enabled: !root.monitor-auto-locked && !root.driver-mode-busy;")
+        );
+        assert!(APP_WINDOW
+            .contains("changed monitor-auto-guide-delay-ms => { root.persist-settings(); }"));
+
+        assert!(MAIN.contains(
+            "ui.set_monitor_auto_guide_delay_ms(saved.monitor_auto_guide_delay_ms as i32);"
+        ));
+        assert!(MAIN
+            .contains("monitor_auto_guide_delay_ms: ui.get_monitor_auto_guide_delay_ms() as u32,"));
+        assert!(MAIN.contains("guide_delay: Duration::from_millis("));
+    }
+
+    #[test]
+    fn monitor_auto_layout_centers_switch_compacts_spacing_and_layers_delay_tips() {
+        let status_card = APP_WINDOW
+            .split_once("if root.mode == 0: Rectangle {")
+            .unwrap()
+            .1
+            .split_once("if root.mode == 0: RegionStatusSwitch {")
+            .unwrap()
+            .0;
+        let switch_wrapper = status_card
+            .split_once("auto-toggle-wrap := VerticalLayout {")
+            .unwrap()
+            .1
+            .split_once("ToggleSwitch {")
+            .unwrap()
+            .0;
+        assert!(switch_wrapper.contains("alignment: center;"));
+
+        assert!(APP_WINDOW.contains(
+            "property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;"
+        ));
+        assert!(APP_WINDOW.contains("y: 142px;\n                        width: 100%;\n                        height: 32px;"));
+        assert!(APP_WINDOW.contains("y: 178px;\n                        width: 100%;\n                        height: 30px;"));
+        let delay_row = APP_WINDOW
+            .split_once("monitor-auto-guide-delay-row := HorizontalLayout {")
+            .unwrap()
+            .1
+            .split_once("FieldLabel {")
+            .unwrap()
+            .0;
+        assert!(delay_row.contains("z: 100;"));
+        assert!(delay_row.contains("monitor-auto-guide-delay-tips := Tips {"));
+        assert!(delay_row.contains("text: root.t(\"monitor_auto.guide_delay_tip\");"));
+        assert!(delay_row.contains("popup-x: -monitor-auto-guide-delay-tips.x;"));
+        assert!(delay_row.contains("popup-width: monitor-auto-guide-delay-row.width;"));
+    }
+
+    #[test]
+    fn monitor_auto_target_button_reserves_space_for_chinese_and_english_labels() {
+        let target_action = APP_WINDOW
+            .split_once("if root.mode == 0 && !root.driver-mode-busy: VerticalLayout {")
+            .unwrap()
+            .1
+            .split_once("if !root.driver-mode-busy: VerticalLayout {")
+            .unwrap()
+            .0;
+
+        assert!(target_action.contains("width: 100px;"));
+        assert!(target_action.contains("root.t(\"monitor_auto.set_target\")"));
+        assert!(target_action.contains("root.t(\"monitor_auto.target_selected\")"));
+        assert!(ZH_CN.contains("set_target = \"设为目标\""));
+        assert!(ZH_CN.contains("target_selected = \"自动目标\""));
+        assert!(EN.contains("set_target = \"Set target\""));
+        assert!(EN.contains("target_selected = \"Auto target\""));
+    }
+
+    #[test]
+    fn monitor_auto_reasserts_config_after_a_confirmed_game_exit() {
+        let active_cycle = MONITOR_AUTO
+            .split_once("if let Some(cycle) = active.as_ref() {")
+            .unwrap()
+            .1
+            .split_once("let processes = watcher.valorant_processes();")
+            .unwrap()
+            .0;
+
+        assert!(active_cycle.contains("confirmed_game_exit"));
+        assert!(active_cycle.contains("if confirmed_game_exit {"));
+        let restore = active_cycle.find("restore_transaction_if").unwrap();
+        let repair = active_cycle
+            .find("reassert_monitor_auto_config_after_exit")
+            .unwrap();
+        let waiting = active_cycle
+            .rfind("MonitorDisableAutoPhase::WaitingForGame")
+            .unwrap();
+        assert!(restore < repair && repair < waiting);
+        assert!(MONITOR_AUTO.contains("MonitorDisableAutoEvent::ConfigReasserted"));
+    }
+
+    #[test]
+    fn valorant_config_directory_is_available_on_both_resolution_routes() {
+        let config_section = APP_WINDOW
+            .split_once("// ② VALORANT 安装或配置目录")
+            .unwrap()
+            .1
+            .split_once("// NVIDIA App 缩放设置")
+            .unwrap()
+            .0;
+
+        assert!(config_section.contains("config-path-title-row := HorizontalLayout"));
+        assert!(!config_section.contains("if root.resolution-route == 0: VerticalLayout"));
+        assert!(!config_section.contains("if root.resolution-route == 0: Rectangle"));
+
+        let startup_refresh = MAIN
+            .split_once("// 启动时若已有保存的安装或配置目录")
+            .unwrap()
+            .1
+            .split_once("// 自动监控句柄")
+            .unwrap()
+            .0;
+        assert!(startup_refresh.contains("for region in [0, 1]"));
+        assert!(!startup_refresh.contains("if saved.resolution_route == 0"));
+
+        let route_change = MAIN
+            .split_once("ui.on_resolution_route_changed(move |route| {")
+            .unwrap()
+            .1
+            .split_once("// ---- 自动模式开关 ----")
+            .unwrap()
+            .0;
+        assert!(route_change.contains(
+            "            }\n            refresh_all_region_config_status(&ui);\n            save_settings(&ui);"
+        ));
     }
 
     #[test]
