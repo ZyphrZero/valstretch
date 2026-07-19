@@ -435,6 +435,25 @@ dist\SHA256SUMS.txt
 
 `SHA256SUMS.txt` 包含包内 exe 和 zip 的 SHA256。
 
+## GitHub Actions 发布
+
+自动发布工作流位于：
+
+```text
+.github/workflows/release.yml
+```
+
+推送匹配 `v*` 的 Tag 会触发 Windows `windows-latest` 构建。工作流会先校验 Tag 必须与 `Cargo.toml` 的 package version 完全一致，然后运行格式检查、核心测试、Windows GUI bridge 测试和 Clippy，最后调用 `scripts\release.cmd -SkipTests -Jobs 2` 构建 `dist` profile 并生成：
+
+```text
+dist\valstretch-<version>-windows-x64.zip
+dist\SHA256SUMS.txt
+```
+
+发布工作流调用 `release.cmd` 时不会传入 `-Pack`，因此 ZIP 中发布的是 `target\dist\valstretch.exe`，即未经过 VMProtect 的普通构建。发布包校验只允许主程序 `valstretch.exe`，不会把 `display-probe.exe` 或 `qres.exe` 放入 ZIP。构建产物同时上传为 Actions artifact；工作流使用内置 `GITHUB_TOKEN` 创建或更新 GitHub Release，并上传 ZIP 与校验文件，不需要额外保存长期访问令牌。
+
+也可以在 Actions 页面手动运行 `Windows Release`，填写例如 `v0.4.1` 的 Tag，并选择 Draft / Prerelease。若该 Tag 尚不存在，Release 步骤会把它创建在本次手动运行所选提交上；若 Tag 已存在，工作流会切换到该 Tag 的提交重新构建，并创建 Release 或覆盖已有 Release 的资产，避免发布内容与 Tag 指向的源码不一致。预发布 Tag（例如 `v0.4.1-rc.1`）会自动标记为 prerelease，但仍要求 `Cargo.toml` 使用完全相同的版本号。
+
 ## VMProtect 发布注意事项
 
 `-Pack` 不会调用 VMProtect，也不会调用 UPX。它只负责把已经生成好的 `target\dist\valstretch.vmp.exe` 复制进发布包，并在包内命名为 `valstretch.exe`。

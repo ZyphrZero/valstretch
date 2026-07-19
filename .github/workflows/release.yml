@@ -1,0 +1,223 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v0.4.1"
+        required: true
+        type: string
+      draft:
+        description: "Create the GitHub Release as a draft"
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Mark the GitHub Release as a prerelease"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve and validate release identity
+        id: release
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_TAG: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if ($env:EVENT_NAME -eq "push") {
+            $tag = $env:PUSH_TAG
+            $tagExists = $true
+          } else {
+            $tag = $env:INPUT_TAG
+            $tagExists = $false
+          }
+
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "Release tag '$tag' must use vMAJOR.MINOR.PATCH, with an optional prerelease suffix."
+          }
+
+          if ($env:EVENT_NAME -eq 'workflow_dispatch') {
+            git show-ref --verify --quiet "refs/tags/$tag"
+            if ($LASTEXITCODE -eq 0) {
+              git checkout --detach "refs/tags/$tag"
+              if ($LASTEXITCODE -ne 0) {
+                throw "Could not check out existing release tag $tag."
+              }
+              $tagExists = $true
+            }
+          }
+
+          $versionMatch = Select-String -Path Cargo.toml -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if ($null -eq $versionMatch) {
+            throw "Could not read the package version from Cargo.toml."
+          }
+          $version = $versionMatch.Matches[0].Groups[1].Value
+          if ($tag -ne "v$version") {
+            throw "Release tag '$tag' does not match Cargo.toml version v$version."
+          }
+
+          $isPrerelease = $tag.Contains('-') -or $env:INPUT_PRERELEASE -eq 'true'
+          $packageName = "valstretch-$version-windows-x64"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "package_name=$packageName" >> $env:GITHUB_OUTPUT
+          "tag_exists=$($tagExists.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "prerelease=$($isPrerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          $isDraft = $env:INPUT_DRAFT -eq 'true'
+          "draft=$($isDraft.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run core tests
+        run: cargo test --locked --no-default-features --lib
+
+      - name: Run Windows GUI bridge tests
+        run: cargo test --locked --bin valstretch -- --test-threads=1
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build and package unprotected dist profile
+        run: cmd /c scripts\release.cmd -SkipTests -Jobs 2
+
+      - name: Verify release package
+        id: package
+        env:
+          PACKAGE_NAME: ${{ steps.release.outputs.package_name }}
+        run: |
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          $zip = Join-Path $dist "$env:PACKAGE_NAME.zip"
+          $checksums = Join-Path $dist 'SHA256SUMS.txt'
+          if (!(Test-Path -LiteralPath $zip)) {
+            throw "Release ZIP was not produced: $zip"
+          }
+          if (!(Test-Path -LiteralPath $checksums)) {
+            throw "Release checksums were not produced: $checksums"
+          }
+
+          $entries = @(tar.exe -tf $zip)
+          $files = @($entries | Where-Object { !$_.EndsWith('/') })
+          $expectedPayload = "$env:PACKAGE_NAME/valstretch.exe"
+          if ($files.Count -ne 1 -or $files[0] -ne $expectedPayload) {
+            throw "The release ZIP must contain only $expectedPayload. Entries: $($entries -join ', ')"
+          }
+
+          $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToUpperInvariant()
+          $checksumText = Get-Content -LiteralPath $checksums -Raw
+          if ($checksumText -notmatch "(?m)^$zipHash\s+$([regex]::Escape($env:PACKAGE_NAME))\.zip\s*$") {
+            throw "SHA256SUMS.txt does not contain the ZIP hash $zipHash."
+          }
+
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          "checksums=$checksums" >> $env:GITHUB_OUTPUT
+
+      - name: Upload build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.release.outputs.package_name }}
+          if-no-files-found: error
+          path: |
+            dist/${{ steps.release.outputs.package_name }}.zip
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Tag and Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ github.sha }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_TAG_EXISTS: ${{ steps.release.outputs.tag_exists }}
+          RELEASE_PACKAGE: ${{ steps.release.outputs.package_name }}
+          RELEASE_PRERELEASE: ${{ steps.release.outputs.prerelease }}
+          RELEASE_DRAFT: ${{ steps.release.outputs.draft }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $zip = Join-Path $env:GITHUB_WORKSPACE "dist\$env:RELEASE_PACKAGE.zip"
+          $checksums = Join-Path $env:GITHUB_WORKSPACE 'dist\SHA256SUMS.txt'
+
+          $releaseExists = $true
+          gh release view $env:RELEASE_TAG --repo $repo *> $null
+          if ($LASTEXITCODE -ne 0) {
+            $releaseExists = $false
+          }
+
+          if ($releaseExists) {
+            gh release upload $env:RELEASE_TAG $zip $checksums --repo $repo --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not upload assets to the existing release $env:RELEASE_TAG."
+            }
+
+            $editArgs = @(
+              'release', 'edit', $env:RELEASE_TAG,
+              '--repo', $repo,
+              '--title', "ValStretch $env:RELEASE_TAG",
+              "--draft=$env:RELEASE_DRAFT",
+              "--prerelease=$env:RELEASE_PRERELEASE"
+            )
+            if ($env:RELEASE_TAG_EXISTS -eq 'true') {
+              $editArgs += '--verify-tag'
+            } else {
+              $editArgs += @('--target', $env:COMMIT_SHA)
+            }
+
+            gh @editArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not update GitHub Release $env:RELEASE_TAG."
+            }
+            exit 0
+          }
+
+          $createArgs = @(
+            'release', 'create', $env:RELEASE_TAG, $zip, $checksums,
+            '--repo', $repo,
+            '--title', "ValStretch $env:RELEASE_TAG",
+            '--generate-notes'
+          )
+          if ($env:RELEASE_PRERELEASE -eq 'true') {
+            $createArgs += '--prerelease'
+          }
+          if ($env:RELEASE_DRAFT -eq 'true') {
+            $createArgs += '--draft'
+          }
+
+          if ($env:RELEASE_TAG_EXISTS -eq 'true') {
+            $createArgs += '--verify-tag'
+          } else {
+            $createArgs += @('--target', $env:COMMIT_SHA)
+          }
+
+          gh @createArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not create GitHub Release $env:RELEASE_TAG."
+          }
