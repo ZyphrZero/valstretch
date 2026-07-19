@@ -66,7 +66,7 @@ The project is closed-source for now; whether it goes open-source later is to be
 
 ### Still seeing black bars?
 
-First make sure the target resolution is a common 4:3 mode your monitor and GPU support, e.g. `1440x1080`, `1280x960`, `1280x1024`.
+First make sure the target resolution is a mode your monitor and GPU support, e.g. `1440x1080`, `1280x960`, or `1980x1440`.
 
 If black bars still appear, enable the NVIDIA scaling override option under "Advanced settings" in ValStretch. This option is synchronized with NVIDIA App and remains unchanged when the game or ValStretch exits.
 

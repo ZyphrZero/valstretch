@@ -15,6 +15,7 @@ export struct DriverModeRow {
     owned: bool,
     registered-existing: bool,
     active: bool,
+    auto-target-eligible: bool,
     auto-target: bool,
     hotkey-label: string,
     hotkey-bound: bool,
@@ -219,23 +220,11 @@ export component AppWindow inherits Window {
     in-out property <int> monitor-auto-region: 0;
     in-out property <string> monitor-auto-target-mode-id;
     in-out property <int> monitor-auto-guide-delay-ms: 1000;
-    in property <bool> monitor-auto-config-compliant-cn: false;
-    in property <bool> monitor-auto-config-compliant-intl: false;
-    in property <bool> monitor-auto-config-repairable-cn: false;
-    in property <bool> monitor-auto-config-repairable-intl: false;
     in property <string> monitor-auto-phase-key: "monitor_auto.phase_disabled";
     in property <string> monitor-auto-guide-status-key: "monitor_auto.guide_missing";
     in property <bool> monitor-auto-guide-ready: false;
     in property <bool> monitor-auto-target-valid: false;
-    in property <bool> monitor-auto-elevated: false;
     property <bool> monitor-auto-locked: root.resolution-route == 1 && root.auto-mode;
-    property <bool> monitor-auto-can-enable: root.monitor-auto-elevated
-        && (root.monitor-auto-config-compliant-cn || root.monitor-auto-config-compliant-intl)
-        && root.monitor-auto-target-valid
-        && !root.original-mode-available
-        && !root.monitor-route-active
-        && !root.driver-mode-busy
-        && !root.auto-configuring;
     property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;
     property <length> manual-display-action-offset: root.original-mode-available ? 42px : 0px;
     in property <string> driver-target-text: root.t("home.driver_target_unknown");
@@ -258,7 +247,7 @@ export component AppWindow inherits Window {
     in-out property <int> custom-mode-refresh: 240;
     in-out property <bool> preset-1440-selected: false;
     in-out property <bool> preset-1280-960-selected: false;
-    in-out property <bool> preset-1280-1024-selected: false;
+    in-out property <bool> preset-1980-1440-selected: false;
     in-out property <bool> original-mode-available: false;
     in-out property <string> saved-original-mode-label: root.original-res;
     in-out property <string> current-display-mode-label: root.current-res;
@@ -320,7 +309,6 @@ export component AppWindow inherits Window {
     callback adopt-current-display-mode();
     callback disable-monitors();
     callback enable-monitors();
-    callback repair-monitor-auto-config();
     callback refresh-monitor-auto-config();
     callback set-monitor-auto-target(string);
     callback auto-mode-toggled(bool);
@@ -671,6 +659,7 @@ export component AppWindow inherits Window {
     }
     changed mode => {
         root.resize-panel(root.desired-panel-height());
+        root.sync-driver-hotkeys();
         root.persist-settings();
     }
 
@@ -1171,7 +1160,7 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 ToggleSwitch {
                                     checked <=> root.auto-mode;
-                                    enabled: root.auto-mode || root.monitor-auto-can-enable;
+                                    enabled: root.auto-mode || (!root.driver-mode-busy && !root.auto-configuring);
                                     toggled => { root.auto-mode-toggled(self.checked); }
                                 }
                             }
@@ -1185,10 +1174,10 @@ export component AppWindow inherits Window {
                         height: 40px;
                         selectable: false;
                         options: root.config-region-options;
-                        detected-label: root.t("monitor_auto.config_compliant");
-                        not-detected-label: root.t("monitor_auto.config_non_compliant");
-                        cn-ready: root.monitor-auto-config-compliant-cn;
-                        intl-ready: root.monitor-auto-config-compliant-intl;
+                        detected-label: root.detected-label;
+                        not-detected-label: root.not-detected-label;
+                        cn-ready: root.config-ready-cn;
+                        intl-ready: root.config-ready-intl;
                     }
 
                     if root.mode == 0: HorizontalLayout {
@@ -1205,15 +1194,6 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                             overflow: elide;
-                        }
-                        ActionButton {
-                            width: 108px;
-                            btn-height: 30px;
-                            text: root.t("monitor_auto.repair_selected");
-                            enabled: !root.monitor-auto-locked && !root.driver-mode-busy
-                                && (root.monitor-auto-config-repairable-cn
-                                    || root.monitor-auto-config-repairable-intl);
-                            clicked => { root.repair-monitor-auto-config(); }
                         }
                         IconButton {
                             icon: "\u{E72C}";
@@ -1236,7 +1216,6 @@ export component AppWindow inherits Window {
                             font-size: Theme.fs-tiny;
                             font-family: Theme.font-family;
                             vertical-alignment: center;
-                            horizontal-stretch: 1;
                         }
                         monitor-auto-guide-delay-tips := Tips {
                             title: root.t("monitor_auto.guide_delay_label");
@@ -1245,6 +1224,7 @@ export component AppWindow inherits Window {
                             popup-x: -monitor-auto-guide-delay-tips.x;
                             popup-width: monitor-auto-guide-delay-row.width;
                         }
+                        Rectangle { horizontal-stretch: 1; }
                         CompactSpinBox {
                             width: 132px;
                             value <=> root.monitor-auto-guide-delay-ms;
@@ -1263,12 +1243,25 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    FieldLabel {
+                    driver-mode-presets-title-row := HorizontalLayout {
                         x: 0px;
                         y: 78px + root.driver-manager-mode-offset;
                         width: 100%;
                         height: 14px;
-                        text: root.t("home.presets");
+                        z: 100;
+                        spacing: 6px;
+                        FieldLabel {
+                            text: root.t("home.presets");
+                            vertical-alignment: center;
+                        }
+                        driver-mode-presets-tips := Tips {
+                            title: root.t("home.presets");
+                            text: root.t("home.presets_tip");
+                            anchor-height: 14px;
+                            popup-x: -driver-mode-presets-tips.x;
+                            popup-width: driver-mode-presets-title-row.width;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
                     }
                     HorizontalLayout {
                         x: 0px;
@@ -1283,14 +1276,14 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                         }
                         CompactCheckBox {
-                            text: "1280×960";
-                            checked <=> root.preset-1280-960-selected;
+                            text: "1980×1440";
+                            checked <=> root.preset-1980-1440-selected;
                             enabled: !root.monitor-auto-locked && !root.driver-mode-busy;
                             horizontal-stretch: 1;
                         }
                         CompactCheckBox {
-                            text: "1280×1024";
-                            checked <=> root.preset-1280-1024-selected;
+                            text: "1280×960";
+                            checked <=> root.preset-1280-960-selected;
                             enabled: !root.monitor-auto-locked && !root.driver-mode-busy;
                             horizontal-stretch: 1;
                         }
@@ -1367,7 +1360,7 @@ export component AppWindow inherits Window {
                             enabled: !root.driver-mode-busy && !root.monitor-auto-locked && (
                                 root.preset-1440-selected
                                 || root.preset-1280-960-selected
-                                || root.preset-1280-1024-selected
+                                || root.preset-1980-1440-selected
                                 || root.custom-mode-selected
                             );
                             clicked => {
@@ -1377,7 +1370,7 @@ export component AppWindow inherits Window {
                                 root.create-driver-modes(
                                     root.preset-1440-selected,
                                     root.preset-1280-960-selected,
-                                    root.preset-1280-1024-selected,
+                                    root.preset-1980-1440-selected,
                                     root.custom-mode-selected,
                                     root.custom-mode-width,
                                     root.custom-mode-height,
@@ -1563,7 +1556,7 @@ export component AppWindow inherits Window {
                                     mode-label-cell := Rectangle {
                                         horizontal-stretch: 1;
 
-                                        Text {
+                                        mode-label-text := Text {
                                             width: 100%;
                                             height: 100%;
                                             text: row.label;
@@ -1575,6 +1568,8 @@ export component AppWindow inherits Window {
                                         }
 
                                         mode-label-touch := TouchArea {
+                                            width: min(parent.width, mode-label-text.preferred-width);
+                                            height: 100%;
                                             mouse-cursor: help;
                                             changed has-hover => {
                                                 if (self.has-hover) {
@@ -1586,7 +1581,7 @@ export component AppWindow inherits Window {
                                                         ? root.t("home.valstretch_owned")
                                                         : root.t("home.external_owned"));
                                                     root.driver-mode-tooltip-x = mode-label-cell.x
-                                                        + mode-label-cell.width;
+                                                        + mode-label-touch.width;
                                                 } else if (root.driver-mode-tooltip-row == row.order-index
                                                     && root.driver-mode-tooltip-source == 1) {
                                                     root.driver-mode-tooltip-row = -1;
@@ -1637,7 +1632,7 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
-                                    if !root.driver-mode-busy: VerticalLayout {
+                                    if root.mode == 1 && !root.driver-mode-busy: VerticalLayout {
                                         alignment: center;
                                         ActionButton {
                                             width: 64px;
@@ -1648,7 +1643,7 @@ export component AppWindow inherits Window {
                                             clicked => { root.switch-driver-mode(row.id); }
                                         }
                                     }
-                                    if root.mode == 0 && !root.driver-mode-busy: VerticalLayout {
+                                    if root.mode == 0 && row.auto-target-eligible && !root.driver-mode-busy: VerticalLayout {
                                         alignment: center;
                                         ActionButton {
                                             width: 100px;

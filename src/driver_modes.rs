@@ -20,6 +20,10 @@ const ACTIVE_MODE_REFRESH_TOLERANCE_HZ: f64 = 0.05;
 pub const MONITOR_AUTO_GUIDE_WIDTH: u32 = 1280;
 pub const MONITOR_AUTO_GUIDE_HEIGHT: u32 = 882;
 
+pub const fn is_monitor_auto_target_eligible(width: u32, height: u32) -> bool {
+    width != MONITOR_AUTO_GUIDE_WIDTH || height != MONITOR_AUTO_GUIDE_HEIGHT
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuVendor {
@@ -1273,6 +1277,14 @@ fn unregister_existing_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_auto_guide_resolution_is_not_target_eligible() {
+        assert!(!is_monitor_auto_target_eligible(1280, 882));
+        assert!(is_monitor_auto_target_eligible(1280, 883));
+        assert!(is_monitor_auto_target_eligible(1279, 882));
+        assert!(is_monitor_auto_target_eligible(1980, 1440));
+    }
 
     fn test_registry_target() -> RegistryTarget {
         RegistryTarget {

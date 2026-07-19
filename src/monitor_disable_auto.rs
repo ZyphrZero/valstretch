@@ -1,7 +1,7 @@
 //! 禁用 Monitor 路线的独立自动状态机与崩溃恢复事务。
 //!
-//! 本模块只拥有 Monitor devnode 和桌面显示模式；VALORANT INI 只作为启动门禁，
-//! 不进入 journal，也不会在游戏退出、关闭自动模式或程序退出时恢复。
+//! 本模块只拥有 Monitor devnode 和桌面显示模式；VALORANT INI 在开启和每个游戏周期
+//! 开始前自动修正门禁字段，但不进入 journal，也不会在关闭自动模式或程序退出时恢复。
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,8 @@ const GAME_WINDOW_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const GUIDE_WINDOW_MODE_TIMEOUT: Duration = Duration::from_secs(15);
 const GAME_WINDOW_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const GAME_WINDOW_STABLE_SAMPLES: usize = 3;
+const CONFIG_MANAGER_PROBLEM_DISABLED: u32 = 22;
+const AUTO_TARGET_REQUIRED_GUIDANCE: &str = "所选自动目标已不存在或不可用。请先创建需要的拉伸分辨率，再在“可应用分辨率”列表中点击“设为目标”；1280x882 是引导分辨率";
 #[cfg(windows)]
 const WATCHDOG_READY_TIMEOUT: Duration = Duration::from_secs(3);
 #[cfg(windows)]
@@ -200,7 +202,7 @@ fn validate_runtime_config(cfg: &MonitorDisableAutoConfig) -> Result<()> {
         bail!("国服和国际服目录均未设置");
     }
     if cfg.target_mode_id.is_empty() {
-        bail!("尚未选择自动目标模式");
+        bail!(AUTO_TARGET_REQUIRED_GUIDANCE);
     }
     if cfg.guide_delay < Duration::from_millis(MIN_MONITOR_AUTO_GUIDE_DELAY_MS.into())
         || cfg.guide_delay > Duration::from_millis(MAX_MONITOR_AUTO_GUIDE_DELAY_MS.into())
@@ -227,12 +229,19 @@ fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
     if manual_display_state::load_saved_original()?.is_some() {
         bail!("存在尚未恢复的手动显示模式事务");
     }
-    ensure_any_config_compliant(cfg)?;
-
     // 先锁定用户明确选择的目标；目标缺失时不得因为创建引导模式而产生其他写操作。
-    let target_mode = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)?;
+    let target_mode = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)
+        .context(AUTO_TARGET_REQUIRED_GUIDANCE)?;
+    if !driver_modes::is_monitor_auto_target_eligible(
+        target_mode.display_mode.width,
+        target_mode.display_mode.height,
+    ) {
+        bail!("1280x882 是引导分辨率，不能设为自动目标；请创建并选择其他拉伸分辨率");
+    }
+    ensure_any_config_ready(cfg)?;
     let guide_mode = driver_modes::ensure_monitor_auto_guide_mode()?;
-    let verified_target = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)?;
+    let verified_target = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)
+        .context(AUTO_TARGET_REQUIRED_GUIDANCE)?;
     if target_mode != verified_target {
         bail!("创建引导模式后自动目标身份发生变化，请重新选择目标模式");
     }
@@ -243,39 +252,58 @@ fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
     })
 }
 
-fn ensure_any_config_compliant(cfg: &MonitorDisableAutoConfig) -> Result<()> {
-    let reports = [
-        (
-            GameRegion::Cn,
-            config::inspect_monitor_auto_config(&cfg.config_root_cn, GameRegion::Cn),
-        ),
-        (
-            GameRegion::Intl,
-            config::inspect_monitor_auto_config(&cfg.config_root_intl, GameRegion::Intl),
-        ),
-    ];
-    if reports.iter().any(|(_, report)| report.is_compliant()) {
-        return Ok(());
+fn ensure_any_config_ready(cfg: &MonitorDisableAutoConfig) -> Result<()> {
+    let mut ready_regions = 0;
+    let mut unavailable_regions = Vec::new();
+    let mut errors = Vec::new();
+
+    for (region, root) in [
+        (GameRegion::Cn, cfg.config_root_cn.as_path()),
+        (GameRegion::Intl, cfg.config_root_intl.as_path()),
+    ] {
+        match ensure_region_config_ready(root, region) {
+            Ok(Some(_)) => ready_regions += 1,
+            Ok(None) => unavailable_regions.push(region.name()),
+            Err(error) => errors.push(format!("{}: {error:#}", region.name())),
+        }
     }
 
-    let diagnostics = reports
-        .into_iter()
-        .map(|(region, report)| format!("{}: {}", region.name(), report.diagnostics.join("; ")))
-        .collect::<Vec<_>>()
-        .join(" | ");
-    bail!("国服和国际服配置均未通过 Monitor 自动门禁: {diagnostics}")
-}
-
-fn ensure_config_compliant(selected: &SelectedProcessConfig) -> Result<()> {
-    let report = config::inspect_monitor_auto_config(&selected.config_root, selected.region);
-    if !report.is_compliant() {
+    if !errors.is_empty() {
+        bail!("自动修改 VALORANT 配置失败: {}", errors.join(" | "));
+    }
+    if ready_regions == 0 {
         bail!(
-            "检测到的{}配置未通过 Monitor 自动门禁: {}",
-            selected.region.name(),
-            report.diagnostics.join("; ")
+            "未检测到可供自动拉伸使用的配置文件: {}",
+            unavailable_regions.join(" / ")
         );
     }
     Ok(())
+}
+
+fn ensure_config_ready(selected: &SelectedProcessConfig) -> Result<()> {
+    ensure_region_config_ready(&selected.config_root, selected.region)?
+        .with_context(|| format!("检测到{}进程，但未找到生效配置", selected.region.name()))?;
+    Ok(())
+}
+
+fn ensure_region_config_ready(
+    config_root: &Path,
+    region: GameRegion,
+) -> Result<Option<config::MonitorAutoConfigReport>> {
+    let report = config::inspect_monitor_auto_config(config_root, region);
+    match report.status {
+        config::MonitorAutoConfigStatus::RootNotConfigured
+        | config::MonitorAutoConfigStatus::EffectiveConfigNotFound => Ok(None),
+        config::MonitorAutoConfigStatus::ReadFailed => {
+            bail!("读取配置失败: {}", report.diagnostics.join("; "))
+        }
+        config::MonitorAutoConfigStatus::NonCompliant => {
+            config::repair_monitor_auto_config_files(config_root, region)
+                .with_context(|| format!("自动修改{}配置失败", region.name()))
+                .map(Some)
+        }
+        config::MonitorAutoConfigStatus::Compliant => Ok(Some(report)),
+    }
 }
 
 fn recheck_session(
@@ -283,7 +311,7 @@ fn recheck_session(
     prepared: &PreparedSession,
     selected: &SelectedProcessConfig,
 ) -> Result<()> {
-    ensure_config_compliant(selected)?;
+    ensure_config_ready(selected)?;
     let guide = driver_modes::resolve_primary_mode_for_auto(&prepared.guide_mode.mode_id)?;
     let target = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)?;
     if guide != prepared.guide_mode {
@@ -528,6 +556,9 @@ where
             Ok(monitors)
         })
         .map_err(BeginCycleError::Recovered)?;
+    if let Some(message) = pre_stopped_monitor_notice(&monitors) {
+        callback(MonitorDisableAutoEvent::Log(message));
+    }
     let path = journal_path().map_err(BeginCycleError::Recovered)?;
     if path.exists() {
         return Err(BeginCycleError::Recovered(anyhow!(
@@ -754,23 +785,25 @@ where
     ops.wait_for_game_window_ready(journal.game_pid, &mut should_abort)
         .context("等待 VALORANT 游戏窗口就绪失败")?;
 
-    set_phase(
-        journal,
-        MonitorAutoTransactionPhase::DisablingMonitors,
-        &mut persist_phase,
-    )?;
-    for monitor in journal.monitors.iter().filter(|monitor| monitor.started) {
-        if should_abort() {
-            bail!("游戏已退出或自动模式正在关闭，取消 Monitor 禁用");
+    if journal.monitors.iter().any(|monitor| monitor.started) {
+        set_phase(
+            journal,
+            MonitorAutoTransactionPhase::DisablingMonitors,
+            &mut persist_phase,
+        )?;
+        for monitor in journal.monitors.iter().filter(|monitor| monitor.started) {
+            if should_abort() {
+                bail!("游戏已退出或自动模式正在关闭，取消 Monitor 禁用");
+            }
+            ops.disable_monitor(&monitor.instance_id)
+                .with_context(|| format!("禁用 Monitor {} 失败", monitor.instance_id))?;
         }
-        ops.disable_monitor(&monitor.instance_id)
-            .with_context(|| format!("禁用 Monitor {} 失败", monitor.instance_id))?;
+        set_phase(
+            journal,
+            MonitorAutoTransactionPhase::MonitorsDisabled,
+            &mut persist_phase,
+        )?;
     }
-    set_phase(
-        journal,
-        MonitorAutoTransactionPhase::MonitorsDisabled,
-        &mut persist_phase,
-    )?;
 
     if should_abort() {
         bail!("游戏已退出或自动模式正在关闭，取消引导模式切换");
@@ -879,7 +912,6 @@ fn validate_monitor_states(monitors: &[MonitorDeviceState]) -> Result<()> {
         bail!("设备管理器中没有 present Monitor");
     }
     let mut seen = HashSet::with_capacity(monitors.len());
-    let mut started = 0usize;
     for monitor in monitors {
         if !seen.insert(monitor.instance_id.to_ascii_uppercase()) {
             bail!("Monitor 列表包含重复 instance ID: {}", monitor.instance_id);
@@ -887,14 +919,36 @@ fn validate_monitor_states(monitors: &[MonitorDeviceState]) -> Result<()> {
         if monitor.started && !monitor.disableable {
             bail!("Monitor {} 未报告 DN_DISABLEABLE", monitor.instance_id);
         }
-        if monitor.started {
-            started += 1;
-        }
-    }
-    if started == 0 {
-        bail!("没有处于 started 状态的 Monitor");
     }
     Ok(())
+}
+
+fn pre_stopped_monitor_notice(monitors: &[MonitorDeviceState]) -> Option<String> {
+    let stopped = monitors.iter().filter(|monitor| !monitor.started).count();
+    if stopped == 0 {
+        return None;
+    }
+    let started = monitors.len() - stopped;
+    let disabled = monitors
+        .iter()
+        .filter(|monitor| {
+            !monitor.started && monitor.problem_code == CONFIG_MANAGER_PROBLEM_DISABLED
+        })
+        .count();
+
+    if started == 0 && disabled == stopped {
+        return Some(format!(
+            "检测到 {stopped} 个 Monitor 均已被禁用（可能是在设备管理器中手动禁用）。ValStretch 将保留当前状态，跳过重复禁用并继续自动拉伸。"
+        ));
+    }
+    if started == 0 {
+        return Some(format!(
+            "检测到 {stopped} 个 Monitor 均未启动（其中 {disabled} 个报告为已禁用）。ValStretch 将保留当前状态，跳过 Monitor 禁用步骤并继续自动拉伸。"
+        ));
+    }
+    Some(format!(
+        "检测到 {stopped} 个 Monitor 在自动拉伸前已停止。ValStretch 将保留这些设备的原状态，仅临时禁用其余 {started} 个已启动 Monitor。"
+    ))
 }
 
 pub fn journal_path() -> Result<PathBuf> {
@@ -1324,6 +1378,26 @@ mod tests {
     use crate::display::AvailableDisplayMode;
     use crate::driver_modes::GpuVendor;
 
+    fn write_non_compliant_intl_config(tag: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "valstretch_{tag}_{}_{}",
+            std::process::id(),
+            write_nonce()
+        ));
+        let ini_dir = config::config_dir(&root).join("WindowsClient");
+        std::fs::create_dir_all(&ini_dir).unwrap();
+        let ini = ini_dir.join("GameUserSettings.ini");
+        std::fs::write(
+            &ini,
+            "[/Script/ShooterGame.ShooterGameUserSettings]\n\
+bShouldLetterbox=True\n\
+bLastConfirmedShouldLetterbox=True\n\
+FullscreenMode=0\n",
+        )
+        .unwrap();
+        (root, ini)
+    }
+
     fn resolved(id: &str, width: u32, height: u32) -> ResolvedDriverMode {
         ResolvedDriverMode {
             mode_id: id.to_string(),
@@ -1377,6 +1451,55 @@ mod tests {
             guide_mode: resolved("guide", 1280, 882),
             target_mode: resolved("target", 1440, 1080),
         }
+    }
+
+    #[test]
+    fn enabling_auto_repairs_a_detected_non_compliant_config() {
+        let (root, ini) = write_non_compliant_intl_config("auto_enable_repair");
+        let cfg = MonitorDisableAutoConfig {
+            config_root_cn: PathBuf::new(),
+            config_root_intl: root.clone(),
+            target_mode_id: "target".to_string(),
+            guide_delay: Duration::from_secs(1),
+            poll_interval: Duration::from_millis(500),
+        };
+
+        ensure_any_config_ready(&cfg).unwrap();
+
+        let report = config::inspect_monitor_auto_config(&root, GameRegion::Intl);
+        assert!(report.is_compliant());
+        let repaired = std::fs::read_to_string(&ini).unwrap();
+        assert!(repaired.contains("bShouldLetterbox=False"));
+        assert!(repaired.contains("bLastConfirmedShouldLetterbox=False"));
+        assert!(repaired.contains("FullscreenMode=1"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn enabling_auto_reports_the_read_only_config_path() {
+        let (root, ini) = write_non_compliant_intl_config("auto_enable_read_only");
+        let mut permissions = std::fs::metadata(&ini).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&ini, permissions).unwrap();
+        let cfg = MonitorDisableAutoConfig {
+            config_root_cn: PathBuf::new(),
+            config_root_intl: root.clone(),
+            target_mode_id: "target".to_string(),
+            guide_delay: Duration::from_secs(1),
+            poll_interval: Duration::from_millis(500),
+        };
+
+        let error = ensure_any_config_ready(&cfg).unwrap_err();
+        let detail = format!("{error:#}");
+        assert!(detail.contains("自动修改 VALORANT 配置失败"));
+        assert!(detail.contains("自动修改国际服配置失败"));
+        assert!(detail.contains("配置文件为只读，无法修改"));
+        assert!(detail.contains(&ini.display().to_string()));
+
+        let mut permissions = std::fs::metadata(&ini).unwrap().permissions();
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&ini, permissions).unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[derive(Default)]
@@ -1516,6 +1639,91 @@ mod tests {
                 "restore-display"
             ]
         );
+    }
+
+    #[test]
+    fn pre_stopped_monitors_are_preserved_while_modes_are_applied_and_restored() {
+        let mut journal = sample_journal();
+        for monitor in &mut journal.monitors {
+            monitor.devnode_status = 0;
+            monitor.problem_code = CONFIG_MANAGER_PROBLEM_DISABLED;
+            monitor.started = false;
+            monitor.disableable = false;
+        }
+        validate_monitor_states(&journal.monitors).unwrap();
+        assert_eq!(
+            pre_stopped_monitor_notice(&journal.monitors).as_deref(),
+            Some(
+                "检测到 2 个 Monitor 均已被禁用（可能是在设备管理器中手动禁用）。ValStretch 将保留当前状态，跳过重复禁用并继续自动拉伸。"
+            )
+        );
+
+        let mut ops = FakeOps::default();
+        let mut persisted_phases = Vec::new();
+        apply_external_state(
+            &mut journal,
+            &mut ops,
+            Duration::from_secs(1),
+            || false,
+            |phase, _| {
+                persisted_phases.push(phase);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!persisted_phases.contains(&MonitorAutoTransactionPhase::DisablingMonitors));
+        assert!(!persisted_phases.contains(&MonitorAutoTransactionPhase::MonitorsDisabled));
+        assert_eq!(
+            ops.calls,
+            [
+                "wait-window-ready",
+                "mode:guide",
+                "wait-window-mode:1280x882",
+                "wait-guide-delay:1000ms",
+                "mode:target"
+            ]
+        );
+
+        let errors = restore_external_state(&journal, &mut ops);
+        assert!(errors.is_empty());
+        assert_eq!(ops.calls.last().unwrap(), "restore-display");
+        assert!(!ops.calls.iter().any(|call| {
+            call.starts_with("disable:")
+                || call.starts_with("query:")
+                || call.starts_with("enable:")
+        }));
+    }
+
+    #[test]
+    fn mixed_monitor_states_only_toggle_devices_that_started_before_the_cycle() {
+        let mut journal = sample_journal();
+        journal.monitors[1].devnode_status = 0;
+        journal.monitors[1].problem_code = CONFIG_MANAGER_PROBLEM_DISABLED;
+        journal.monitors[1].started = false;
+        journal.monitors[1].disableable = false;
+        validate_monitor_states(&journal.monitors).unwrap();
+
+        let notice = pre_stopped_monitor_notice(&journal.monitors).unwrap();
+        assert!(notice.contains("1 个 Monitor 在自动拉伸前已停止"));
+        assert!(notice.contains("仅临时禁用其余 1 个已启动 Monitor"));
+
+        let mut ops = FakeOps::default();
+        apply_external_state(
+            &mut journal,
+            &mut ops,
+            Duration::from_secs(1),
+            || false,
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert!(ops.calls.contains(&"disable:MONITOR-A".to_string()));
+        assert!(!ops.calls.contains(&"disable:MONITOR-B".to_string()));
+
+        let errors = restore_external_state(&journal, &mut ops);
+        assert!(errors.is_empty());
+        assert!(ops.calls.contains(&"enable:MONITOR-A".to_string()));
+        assert!(!ops.calls.contains(&"query:MONITOR-B".to_string()));
+        assert!(!ops.calls.contains(&"enable:MONITOR-B".to_string()));
     }
 
     #[test]
@@ -1747,7 +1955,7 @@ bLastConfirmedShouldLetterbox=True\r\n",
     }
 
     #[test]
-    fn enable_gate_accepts_either_compliant_region() {
+    fn enable_preparation_accepts_either_ready_region() {
         let root = std::env::temp_dir().join(format!(
             "valstretch-monitor-auto-any-region-{}",
             transaction_id()
@@ -1770,7 +1978,7 @@ bLastConfirmedShouldLetterbox=False\n",
             poll_interval: Duration::from_millis(250),
         };
 
-        ensure_any_config_compliant(&cfg).unwrap();
+        ensure_any_config_ready(&cfg).unwrap();
         let _ = fs::remove_dir_all(root);
     }
 

@@ -602,6 +602,12 @@ where
         changes.push((path.clone(), original, repaired));
     }
 
+    for (path, original, repaired) in &changes {
+        if original != repaired {
+            ensure_config_file_writable(path)?;
+        }
+    }
+
     let mut written: Vec<usize> = Vec::new();
     for (change_index, (path, original, repaired)) in changes.iter().enumerate() {
         if original == repaired {
@@ -627,6 +633,19 @@ where
             );
         }
         written.push(change_index);
+    }
+    Ok(())
+}
+
+fn ensure_config_file_writable(path: &Path) -> Result<()> {
+    let permissions = fs::metadata(path)
+        .with_context(|| format!("读取配置文件属性失败: {}", path.display()))?
+        .permissions();
+    if permissions.readonly() {
+        bail!(
+            "配置文件为只读，无法修改；请取消“只读”属性后重试: {}",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -1437,6 +1456,31 @@ mod tests {
 
         assert!(report.is_compliant());
         assert!(!backup_path(&ini).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn monitor_auto_read_only_config_reports_actionable_reason_without_changes() {
+        let base = temp_dir("monitor_auto_read_only");
+        let cfg = config_dir(&base);
+        let ini = write_top_level_ini(&cfg);
+        fs::write(&ini, MONITOR_AUTO_SAMPLE_LF).unwrap();
+        let mut permissions = fs::metadata(&ini).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&ini, permissions).unwrap();
+
+        let error = repair_monitor_auto_config_files(&base, GameRegion::Intl).unwrap_err();
+        let detail = format!("{error:#}");
+
+        assert!(detail.contains("配置文件为只读，无法修改"));
+        assert!(detail.contains("取消“只读”属性后重试"));
+        assert!(detail.contains(&ini.display().to_string()));
+        assert_eq!(fs::read_to_string(&ini).unwrap(), MONITOR_AUTO_SAMPLE_LF);
+        assert!(fs::metadata(&ini).unwrap().permissions().readonly());
+
+        let mut permissions = fs::metadata(&ini).unwrap().permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&ini, permissions).unwrap();
         let _ = fs::remove_dir_all(&base);
     }
 

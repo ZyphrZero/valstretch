@@ -76,7 +76,7 @@ mod ui_contract_tests {
             "padding-left: 4px;\n                                    padding-right: 3px;"
         ));
         assert!(APP_WINDOW.contains(
-            "if !root.driver-mode-busy: VerticalLayout {\n                                        alignment: center;\n                                        ActionButton {\n                                            width: 64px;\n                                            btn-height: 26px;\n                                            text: root.t(\"home.apply_mode\");"
+            "if root.mode == 1 && !root.driver-mode-busy: VerticalLayout {\n                                        alignment: center;\n                                        ActionButton {\n                                            width: 64px;\n                                            btn-height: 26px;\n                                            text: root.t(\"home.apply_mode\");"
         ));
         assert!(APP_WINDOW.contains(
             "if !root.driver-mode-busy: VerticalLayout {\n                                        alignment: center;\n                                        IconButton {\n                                            icon: \"\\u{E74D}\";"
@@ -183,6 +183,68 @@ mod ui_contract_tests {
     }
 
     #[test]
+    fn driver_mode_hotkeys_are_registered_only_in_the_manual_view() {
+        let mode_change = APP_WINDOW
+            .split_once("changed mode => {")
+            .unwrap()
+            .1
+            .split_once("// 整窗外框")
+            .unwrap()
+            .0;
+        assert!(mode_change.contains("root.sync-driver-hotkeys();"));
+
+        let predicate = MAIN
+            .split_once("fn manual_driver_hotkeys_enabled(ui: &AppWindow) -> bool {")
+            .unwrap()
+            .1
+            .split_once("fn replace_registered_driver_hotkeys(")
+            .unwrap()
+            .0;
+        assert!(predicate.contains("ui.get_resolution_route() == 1"));
+        assert!(predicate.contains("ui.get_mode() == 1"));
+        assert!(predicate.contains("!ui.get_auto_mode()"));
+
+        let sync = MAIN
+            .split_once("ui.on_sync_driver_hotkeys(move || {")
+            .unwrap()
+            .1
+            .split_once("ui.on_remove_deleted_driver_hotkey")
+            .unwrap()
+            .0;
+        assert!(sync.contains("manual_driver_hotkeys_enabled(&ui)"));
+        assert!(sync.contains("!ui.get_driver_hotkey_dialog_visible()"));
+
+        let auto_mode = MAIN
+            .split_once("fn set_auto_mode(")
+            .unwrap()
+            .1
+            .split_once("fn request_close(")
+            .unwrap()
+            .0;
+        assert!(
+            auto_mode
+                .matches("manual_driver_hotkeys_enabled(ui)")
+                .count()
+                >= 2
+        );
+        assert!(!auto_mode.contains("driver_hotkey_state, tray_state, true"));
+
+        assert!(MAIN.contains("let enabled = manual_driver_hotkeys_enabled(ui);"));
+        assert!(MAIN.contains(
+            "manual_driver_hotkeys_enabled(ui),\n    ) {\n        report_driver_mode_error"
+        ));
+
+        let switch = MAIN
+            .split_once("fn switch_driver_mode_async(ui: &AppWindow, mode_id: String) {")
+            .unwrap()
+            .1
+            .split_once("fn refresh_driver_modes_async")
+            .unwrap()
+            .0;
+        assert!(switch.contains("if !manual_driver_hotkeys_enabled(ui)"));
+    }
+
+    #[test]
     fn driver_mode_hotkey_tooltip_uses_a_list_level_top_overlay() {
         assert!(APP_WINDOW
             .contains("out property <bool> hovered: hotkey-touch.has-hover && root.enabled;"));
@@ -216,6 +278,12 @@ mod ui_contract_tests {
         assert!(rows.contains("text: row.hotkey-bound ? row.hotkey-label : \"\";"));
         assert!(rows.contains("width: 82px;"));
         assert!(rows.contains("mode-label-touch := TouchArea {"));
+        assert!(rows.contains("mode-label-text := Text {"));
+        assert!(rows.contains("width: min(parent.width, mode-label-text.preferred-width);"));
+        assert!(rows.contains(
+            "root.driver-mode-tooltip-x = mode-label-cell.x\n                                                        + mode-label-touch.width;"
+        ));
+        assert!(!rows.contains("+ mode-label-cell.width;"));
         assert!(rows.contains("changed has-hover => {"));
         assert!(rows.contains("root.driver-mode-tooltip-text = row.registered-existing"));
         assert!(!rows.contains(
@@ -306,8 +374,6 @@ mod ui_contract_tests {
         assert!(MAIN.contains("ui.on_adopt_current_display_mode(move ||"));
         assert!(MAIN.contains("manual_display_state::adopt_current_mode_as_original()?"));
         assert!(MAIN.contains("if ui.get_driver_mode_busy() || ui.get_auto_mode()"));
-        assert!(APP_WINDOW
-            .contains("&& !root.original-mode-available\n        && !root.monitor-route-active"));
     }
 
     #[test]
@@ -513,12 +579,14 @@ mod ui_contract_tests {
             .0;
 
         assert!(toast.contains(
-            "out property <length> content-height: max(56px, content-layout.preferred-height + 4px);"
+            "out property <length> content-height: max(56px, message-text.preferred-height + 28px);"
         ));
         assert!(toast.contains("content-layout := HorizontalLayout {"));
         assert!(toast.contains("message-layout := VerticalLayout {"));
+        assert!(toast.contains("width: max(0px, root.width - 88px);"));
         assert!(toast.contains("padding-top: 2px;"));
         assert!(toast.contains("padding-bottom: 2px;"));
+        assert!(toast.contains("message-text := Text {"));
         assert!(toast.contains("wrap: char-wrap;"));
         assert!(!toast.contains("overflow: elide;"));
         assert!(APP_WINDOW.contains(
@@ -559,7 +627,7 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn monitor_disabled_route_exposes_gated_auto_mode() {
+    fn monitor_disabled_route_exposes_auto_mode() {
         assert!(APP_WINDOW
             .contains("property <[string]> mode-options: [\n        root.t(\"mode.auto\"),"));
         assert!(APP_WINDOW.contains("disabled-index: root.monitor-auto-locked ? 1 : -1;"));
@@ -572,24 +640,29 @@ mod ui_contract_tests {
             .0;
         assert!(!route_change.contains("root.mode = 1;"));
         assert!(!route_change.contains("root.auto-mode = false;"));
-        assert!(APP_WINDOW.contains("property <bool> monitor-auto-can-enable:"));
-        assert!(APP_WINDOW.contains("enabled: root.auto-mode || root.monitor-auto-can-enable;"));
-        assert!(APP_WINDOW.contains("callback repair-monitor-auto-config();"));
+        assert!(!APP_WINDOW.contains("callback repair-monitor-auto-config();"));
+        assert!(!APP_WINDOW.contains("monitor_auto.repair_selected"));
         assert!(APP_WINDOW.contains("callback set-monitor-auto-target(string);"));
         assert!(APP_WINDOW.contains("text: row.auto-target"));
         assert!(MAIN.contains("MonitorDisableAuto::start"));
-        assert!(MAIN.contains("config::repair_monitor_auto_config_files"));
+        assert!(MONITOR_AUTO.contains("config::repair_monitor_auto_config_files"));
         assert!(MAIN.contains("monitor_auto_target_mode_id: ui.get_monitor_auto_target_mode_id()"));
     }
 
     #[test]
-    fn monitor_auto_gate_tracks_any_compliant_region_without_manual_selection() {
-        assert!(!APP_WINDOW.contains("property <bool> monitor-auto-selected-config-compliant:"));
+    fn monitor_auto_toggle_reaches_runtime_preflight_when_prerequisites_are_missing() {
         assert!(APP_WINDOW.contains(
-            "&& (root.monitor-auto-config-compliant-cn || root.monitor-auto-config-compliant-intl)"
+            "enabled: root.auto-mode || (!root.driver-mode-busy && !root.auto-configuring);"
         ));
-        assert!(APP_WINDOW.contains("enabled: root.auto-mode || root.monitor-auto-can-enable;"));
+        assert!(!APP_WINDOW.contains("monitor-auto-can-enable"));
+        assert!(!APP_WINDOW.contains("monitor-auto-elevated"));
+        assert!(!MAIN.contains("set_monitor_auto_elevated"));
+        assert!(MONITOR_AUTO.contains("if !monitor_device::process_is_elevated()?"));
+        assert!(MONITOR_AUTO.contains("manual_display_state::load_saved_original()?.is_some()"));
+    }
 
+    #[test]
+    fn monitor_auto_status_matches_the_cfg_route_install_detection() {
         let auto_panel = APP_WINDOW
             .split_once("if root.mode == 0: RegionStatusSwitch {")
             .unwrap()
@@ -598,16 +671,16 @@ mod ui_contract_tests {
             .unwrap()
             .0;
         assert!(auto_panel.contains("selectable: false;"));
-        assert!(auto_panel.contains("detected-label: root.t(\"monitor_auto.config_compliant\");"));
-        assert!(auto_panel
-            .contains("not-detected-label: root.t(\"monitor_auto.config_non_compliant\");"));
-        assert!(auto_panel.contains("cn-ready: root.monitor-auto-config-compliant-cn;"));
-        assert!(auto_panel.contains("intl-ready: root.monitor-auto-config-compliant-intl;"));
+        assert!(auto_panel.contains("detected-label: root.detected-label;"));
+        assert!(auto_panel.contains("not-detected-label: root.not-detected-label;"));
+        assert!(auto_panel.contains("cn-ready: root.config-ready-cn;"));
+        assert!(auto_panel.contains("intl-ready: root.config-ready-intl;"));
         assert!(!auto_panel.contains("changed(i)"));
-        assert!(!auto_panel.contains("root.monitor-auto-config-status-cn"));
-        assert!(!auto_panel.contains("root.monitor-auto-config-status-intl"));
-        assert!(!auto_panel.contains("root.config-root-cn"));
-        assert!(!auto_panel.contains("root.config-root-intl"));
+        assert!(!APP_WINDOW.contains("monitor-auto-config-compliant-cn"));
+        assert!(!APP_WINDOW.contains("monitor-auto-config-compliant-intl"));
+        assert!(!APP_WINDOW.contains("monitor-auto-config-repairable-cn"));
+        assert!(!APP_WINDOW.contains("monitor-auto-config-repairable-intl"));
+        assert!(!MAIN.contains("refresh_monitor_auto_config_status"));
 
         assert!(MAIN.contains("config_root_cn: PathBuf::from(&settings.config_root_cn),"));
         assert!(MAIN.contains("config_root_intl: PathBuf::from(&settings.config_root_intl),"));
@@ -638,8 +711,8 @@ mod ui_contract_tests {
         assert!(MAIN.contains("ui.set_monitor_auto_phase_key(key.into());"));
         assert!(!APP_WINDOW.contains("\"1280×882 · \""));
 
-        assert!(ZH_CN.contains("repair_selected = \"修改配置\""));
-        assert!(EN.contains("repair_selected = \"Fix config\""));
+        assert!(!ZH_CN.contains("repair_selected ="));
+        assert!(!EN.contains("repair_selected ="));
         assert!(ZH_CN.contains("guide_missing = \"开启时准备 1280×882 引导分辨率\""));
         assert!(ZH_CN.contains("guide_ready = \"1280×882 引导分辨率已准备\""));
         assert!(EN.contains("guide_missing = \"1280x882 guide mode prepared when enabled\""));
@@ -647,26 +720,120 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn monitor_auto_repair_rechecks_gate_and_target_uses_stable_mode_id() {
-        let repair = MAIN
-            .split_once("ui.on_repair_monitor_auto_config(move || {")
+    fn monitor_auto_repairs_config_during_enable_and_recheck() {
+        assert!(!MAIN.contains("ui.on_repair_monitor_auto_config(move || {"));
+
+        let prepare = MONITOR_AUTO
+            .split_once("fn prepare_session(")
             .unwrap()
             .1
-            .split_once("ui.on_refresh_monitor_auto_config(move || {")
+            .split_once("fn ensure_any_config_ready(")
             .unwrap()
             .0;
-        assert!(repair.contains("config::repair_monitor_auto_config_files("));
-        assert!(repair.contains("refresh_all_region_config_status(&ui);"));
-        assert!(repair.contains("ui.set_driver_mode_busy(false);"));
-        assert!(repair.contains("ui.get_monitor_auto_config_repairable_cn()"));
-        assert!(repair.contains("ui.get_monitor_auto_config_repairable_intl()"));
-        assert!(!repair.contains("ui.get_monitor_auto_region()"));
+        assert!(prepare.contains("ensure_any_config_ready(cfg)?;"));
 
+        let ensure_any = MONITOR_AUTO
+            .split_once("fn ensure_any_config_ready(")
+            .unwrap()
+            .1
+            .split_once("fn ensure_config_ready(")
+            .unwrap()
+            .0;
+        assert!(ensure_any.contains("ensure_region_config_ready("));
+
+        let ensure_region = MONITOR_AUTO
+            .split_once("fn ensure_region_config_ready(")
+            .unwrap()
+            .1
+            .split_once("fn recheck_session(")
+            .unwrap()
+            .0;
+        assert!(ensure_region.contains("config::inspect_monitor_auto_config("));
+        assert!(ensure_region.contains("config::repair_monitor_auto_config_files("));
+
+        let recheck = MONITOR_AUTO
+            .split_once("fn recheck_session(")
+            .unwrap()
+            .1
+            .split_once("fn ensure_same_display_source(")
+            .unwrap()
+            .0;
+        assert!(recheck.contains("ensure_config_ready(selected)?;"));
+    }
+
+    #[test]
+    fn monitor_auto_target_uses_stable_mode_id() {
         assert!(MAIN.contains("ui.on_set_monitor_auto_target(move |mode_id|"));
         assert!(MAIN.contains("ui.set_monitor_auto_target_mode_id(mode_id.into());"));
-        assert!(MAIN.contains("row.auto_target = row.id.as_str() == target;"));
+        assert!(MAIN
+            .contains("row.auto_target = row.auto_target_eligible && row.id.as_str() == target;"));
         assert!(APP_WINDOW.contains("clicked => { root.set-monitor-auto-target(row.id); }"));
         assert!(APP_WINDOW.contains("text: row.auto-target"));
+    }
+
+    #[test]
+    fn monitor_auto_missing_target_is_cleared_and_explained_actionably() {
+        let apply_catalog = MAIN
+            .split_once("fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {")
+            .unwrap()
+            .1
+            .split_once("fn refresh_driver_mode_target_rows")
+            .unwrap()
+            .0;
+        assert!(apply_catalog.contains("if !target_valid && !target_mode_id.is_empty()"));
+        assert!(apply_catalog.contains("ui.set_monitor_auto_target_mode_id(\"\".into());"));
+
+        assert!(ZH_CN.contains(
+            "monitor_auto_mode_requires_target = \"尚未设置自动目标。请先创建需要的拉伸分辨率，再在“可应用分辨率”列表中点击“设为目标”；1280×882 是引导分辨率。\""
+        ));
+        assert!(MONITOR_AUTO.contains("所选自动目标已不存在或不可用"));
+
+        let enable = MAIN
+            .split_once("fn set_auto_mode(")
+            .unwrap()
+            .1
+            .split_once("fn request_close(")
+            .unwrap()
+            .0;
+        assert!(enable.contains("set_status(ui, &message, ToastKind::Error);"));
+    }
+
+    #[test]
+    fn monitor_auto_failed_pid_prompt_explains_retry_scope_and_recovery() {
+        assert!(ZH_CN
+            .contains("phase_failed_pid = \"本次游戏自动拉伸失败；请按错误提示处理后重启游戏\""));
+        assert!(ZH_CN.contains(
+            "monitor_auto_failed_for_pid = \"VALORANT PID {0} 自动拉伸失败: {1}。为避免重复切换，本次游戏运行期间不会再次尝试；请退出 VALORANT，处理问题后重新启动游戏。\""
+        ));
+    }
+
+    #[test]
+    fn monitor_auto_restores_an_active_manual_monitor_route_before_starting() {
+        let enable = MAIN
+            .split_once("fn set_auto_mode(")
+            .unwrap()
+            .1
+            .split_once("fn request_close(")
+            .unwrap()
+            .0;
+
+        assert!(enable
+            .contains("monitor_disable_slot: &Rc<RefCell<Option<ActiveMonitorDisableRoute>>>"));
+        let take = enable
+            .find("let manual_route = monitor_disable_slot.borrow_mut().take();")
+            .unwrap();
+        let restore = enable.find("active.restore()").unwrap();
+        let auto_start = enable.find("MonitorDisableAuto::start").unwrap();
+        assert!(take < restore && restore < auto_start);
+
+        assert!(enable.contains("ui.set_monitor_route_active(false);"));
+        assert!(enable.contains("runtime.monitor_auto_manual_route_restored"));
+        assert!(enable.contains("*monitor_disable_slot.borrow_mut() = Some(active);"));
+        assert!(enable.contains("ui.set_monitor_route_active(true);"));
+        assert!(enable.contains("runtime.monitor_auto_manual_route_restore_failed"));
+        assert!(ZH_CN.contains(
+            "monitor_auto_manual_route_restore_failed = \"无法切换到自动拉伸：恢复手动禁用的 Monitor 失败。请先返回手动界面点击“启用 Monitor”，确认恢复成功后再重试：{0}\""
+        ));
     }
 
     #[test]
@@ -719,6 +886,9 @@ mod ui_contract_tests {
         assert!(MAIN.contains(
             "MonitorDisableAutoEvent::ModesPrepared(catalog) => apply_driver_catalog(ui, &catalog)"
         ));
+        assert!(
+            MONITOR_AUTO.contains("if let Some(message) = pre_stopped_monitor_notice(&monitors)")
+        );
         let start = MONITOR_AUTO
             .split_once("pub fn start<F>")
             .unwrap()
@@ -826,12 +996,27 @@ mod ui_contract_tests {
         assert!(delay_row.contains("text: root.t(\"monitor_auto.guide_delay_tip\");"));
         assert!(delay_row.contains("popup-x: -monitor-auto-guide-delay-tips.x;"));
         assert!(delay_row.contains("popup-width: monitor-auto-guide-delay-row.width;"));
+        assert!(ZH_CN.contains("guide_delay_label = \"引导分辨率延迟时间\""));
+
+        let label = delay_row
+            .find("text: root.t(\"monitor_auto.guide_delay_label\");")
+            .unwrap();
+        let tips = delay_row
+            .find("monitor-auto-guide-delay-tips := Tips {")
+            .unwrap();
+        let spacer = delay_row
+            .find("Rectangle { horizontal-stretch: 1; }")
+            .unwrap();
+        let spin_box = delay_row.find("CompactSpinBox {").unwrap();
+        assert!(label < tips && tips < spacer && spacer < spin_box);
     }
 
     #[test]
     fn monitor_auto_target_button_reserves_space_for_chinese_and_english_labels() {
         let target_action = APP_WINDOW
-            .split_once("if root.mode == 0 && !root.driver-mode-busy: VerticalLayout {")
+            .split_once(
+                "if root.mode == 0 && row.auto-target-eligible && !root.driver-mode-busy: VerticalLayout {",
+            )
             .unwrap()
             .1
             .split_once("if !root.driver-mode-busy: VerticalLayout {")
@@ -845,6 +1030,93 @@ mod ui_contract_tests {
         assert!(ZH_CN.contains("target_selected = \"自动目标\""));
         assert!(EN.contains("set_target = \"Set target\""));
         assert!(EN.contains("target_selected = \"Auto target\""));
+    }
+
+    #[test]
+    fn monitor_auto_guide_resolution_cannot_be_selected_as_the_target() {
+        assert!(APP_WINDOW.contains("auto-target-eligible: bool,"));
+        assert!(
+            MAIN.contains("auto_target_eligible: driver_modes::is_monitor_auto_target_eligible(")
+        );
+
+        let select_target = MAIN
+            .split_once("ui.on_set_monitor_auto_target(move |mode_id| {")
+            .unwrap()
+            .1
+            .split_once("// ---- NVIDIA / AMD custom mode 管理 ----")
+            .unwrap()
+            .0;
+        assert!(select_target.contains("if !row.auto_target_eligible"));
+
+        let prepare = MONITOR_AUTO
+            .split_once("fn prepare_session(")
+            .unwrap()
+            .1
+            .split_once("fn ensure_any_config_ready")
+            .unwrap()
+            .0;
+        let reject = prepare.find("is_monitor_auto_target_eligible").unwrap();
+        let repair = prepare.find("ensure_any_config_ready(cfg)?;").unwrap();
+        let create_guide = prepare.find("ensure_monitor_auto_guide_mode()").unwrap();
+        assert!(reject < repair && repair < create_guide);
+        assert!(prepare.contains("1280x882 是引导分辨率，不能设为自动目标"));
+    }
+
+    #[test]
+    fn driver_mode_presets_replace_1280x1024_with_1980x1440() {
+        assert!(APP_WINDOW.contains("preset-1980-1440-selected"));
+        assert!(APP_WINDOW.contains("text: \"1980×1440\";"));
+        assert!(!APP_WINDOW.contains("preset-1280-1024-selected"));
+        assert!(!APP_WINDOW.contains("text: \"1280×1024\";"));
+
+        let create = MAIN
+            .split_once("ui.on_create_driver_modes(")
+            .unwrap()
+            .1
+            .split_once("ui.on_switch_driver_mode")
+            .unwrap()
+            .0;
+        assert!(create.contains("preset_1980_1440"));
+        assert!(create.contains("CustomModeRequest::new(1980, 1440)"));
+        assert!(create.contains("ui.set_preset_1980_1440_selected(false);"));
+        assert!(!create.contains("preset_1280_1024"));
+        assert!(!create.contains("CustomModeRequest::new(1280, 1024)"));
+    }
+
+    #[test]
+    fn driver_mode_presets_are_ordered_and_explain_the_recommended_targets() {
+        let presets = APP_WINDOW
+            .split_once("driver-mode-presets-title-row := HorizontalLayout {")
+            .unwrap()
+            .1
+            .split_once("custom-mode-row := HorizontalLayout {")
+            .unwrap()
+            .0;
+
+        assert!(presets.contains("z: 100;"));
+        assert!(presets.contains("text: root.t(\"home.presets\");"));
+        assert!(presets.contains("driver-mode-presets-tips := Tips {"));
+        assert!(presets.contains("text: root.t(\"home.presets_tip\");"));
+        assert!(presets.contains("popup-x: -driver-mode-presets-tips.x;"));
+        assert!(presets.contains("popup-width: driver-mode-presets-title-row.width;"));
+
+        let label = presets.find("text: root.t(\"home.presets\");").unwrap();
+        let tips = presets.find("driver-mode-presets-tips := Tips {").unwrap();
+        let spacer = presets
+            .find("Rectangle { horizontal-stretch: 1; }")
+            .unwrap();
+        assert!(label < tips && tips < spacer);
+
+        let preset_1440 = presets.find("text: \"1440×1080\";").unwrap();
+        let preset_1980 = presets.find("text: \"1980×1440\";").unwrap();
+        let preset_1280 = presets.find("text: \"1280×960\";").unwrap();
+        assert!(preset_1440 < preset_1980 && preset_1980 < preset_1280);
+
+        assert!(ZH_CN
+            .contains("presets_tip = \"建议使用 1440×1080 或 1980×1440 作为拉伸目标分辨率。\""));
+        assert!(EN.contains(
+            "presets_tip = \"1440x1080 or 1980x1440 is recommended as the stretch target resolution.\""
+        ));
     }
 
     #[test]

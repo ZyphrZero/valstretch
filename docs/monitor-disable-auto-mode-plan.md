@@ -27,7 +27,7 @@
 
 ## 2. 配置是永久合规门禁
 
-本路线不会在游戏启动时写入目标分辨率。开启自动模式时要求国服或国际服至少一个配置合规；检测到游戏进程后，只复检该进程实际区服的生效 `GameUserSettings.ini`：
+本路线不会在游戏启动时写入目标分辨率。开启自动模式时会检查并自动修正当前检测到的国服和国际服配置，至少一个区服准备成功后才能进入待机；检测到游戏进程后，会再次检查并自动修正该进程实际区服的生效 `GameUserSettings.ini`：
 
 ```ini
 bShouldLetterbox=False
@@ -59,7 +59,7 @@ FullscreenMode=1
 - 国服先通过 `config::find_ini_files(root, Cn)` 和 `LastKnownUser` 定位生效账户快照；只有账户快照存在时，才把同一 Config 目录下已存在的顶层 `WindowsClient\GameUserSettings.ini` 加入同步配置集合。检查与修复必须同时覆盖账户快照和顶层同步文件，避免游戏周期把顶层的宽屏状态重新传播到账户快照。
 - 国际服检查顶层 `Config\WindowsClient\GameUserSettings.ini`，不扫描账户快照作为替代。
 
-国服顶层文件不能在账户快照缺失时充当 fallback，区服路径也不互相 fallback。UI 使用与 cfg 路线一致的只读区服状态条，始终展示国服和国际服是否合规；主页不重复显示两区目录，目录与详细检测信息由高级设置和日志负责。“修改配置”处理当前两区中所有可修复的不合规配置，不提供人工自动区服选择。
+国服顶层文件不能在账户快照缺失时充当 fallback，区服路径也不互相 fallback。UI 使用与 cfg 路线一致的只读区服状态条，只展示国服和国际服安装/配置目录是否检测到；主页不重复显示两区目录，也不提供“修改配置”按钮。目录与自动修正失败详情由高级设置、日志和错误通知负责，不提供人工自动区服选择。
 
 合规报告区分：未设置目录、未找到生效配置、读取失败、不符合要求、符合要求。修复完成后必须重新读取全部目标文件，只有新的报告为“符合要求”时才算成功。
 
@@ -84,7 +84,7 @@ FullscreenMode=1
 monitor_auto_target_mode_id
 ```
 
-目标身份包含 GPU vendor、GDI 显示源、宽、高、色深、精确刷新率与 Windows 应用频率。同尺寸不同刷新率是不同模式。保存的 ID 缺失、重复、不再发布到 Windows 目录或无法精确应用时，自动模式关闭并要求重新选择；不得按宽高猜测或回退。
+目标身份包含 GPU vendor、GDI 显示源、宽、高、色深、精确刷新率与 Windows 应用频率。同尺寸不同刷新率是不同模式。保存的 ID 缺失、重复、不再发布到 Windows 目录或无法精确应用时，目录刷新会清除失效 ID；开启自动模式会明确提示用户先创建需要的拉伸分辨率，再在可应用分辨率列表中设为目标。不得按宽高猜测或回退。
 
 `1280x882` 是内部引导模式。用户开启自动模式的同步预检阶段，`driver_modes::ensure_monitor_auto_guide_mode()` 按当前主显示器刷新率创建或复用该模式：
 
@@ -121,8 +121,8 @@ monitor_auto_guide_delay_ms  # 引导模式稳定后的停留时间，默认 100
 3. 不存在未恢复的手动 Monitor journal。
 4. 不存在未恢复的 Monitor 自动 journal。
 5. 不存在 `manual-display-state.json` 手动显示事务。
-6. 国服或国际服至少一个配置存在且合规。
-7. 目标 `mode_id` 唯一、已发布且可精确应用。
+6. 目标 `mode_id` 唯一、已发布且可精确应用。
+7. 自动修正所有已检测到的不合规配置，并要求至少一个区服准备成功。
 8. `1280x882` 已创建或复用、已发布且可精确应用。
 9. 引导和目标的显示源、宽高、色深和刷新率身份保持稳定。
 
@@ -161,7 +161,7 @@ monitor_auto_guide_delay_ms  # 引导模式稳定后的停留时间，默认 100
 
 ## 7. Monitor 与显示事务
 
-每个游戏周期在任何外部设备变更前读取完整 `DisplayModeSnapshot`，枚举全部 present Monitor，并验证至少一个原本 started 的目标设备。随后创建严格 schema 的 journal：
+每个游戏周期在任何外部设备变更前读取完整 `DisplayModeSnapshot`，枚举全部 present Monitor，并验证 instance ID 唯一以及每个原本 started 的设备都可禁用。允许全部 present Monitor 在事务前已经 stopped：该状态已经满足自动路线的设备条件，禁用阶段不操作任何 Monitor，恢复时也保持这些设备原有的 stopped 状态，只恢复完整桌面模式。随后创建严格 schema 的 journal：
 
 ```text
 %APPDATA%\valstretch\monitor-disable-auto-transaction.json
@@ -206,7 +206,7 @@ journal 使用同目录临时文件、flush 和原子替换更新。Windows 安�
 ```text
 保存完整桌面快照
 -> 持久化 journal 并启动 watchdog
--> 禁用原本 started 的所有目标 Monitor
+-> 禁用原本 started 的所有目标 Monitor；若已全部 stopped 则不操作设备
 -> 应用并回读验证精确 1280x882
 -> 应用并回读验证精确目标模式
 -> Active
@@ -217,7 +217,7 @@ journal 使用同目录临时文件、flush 和原子替换更新。Windows 安�
 恢复固定为：
 
 ```text
-逆序启用所有原本 started 的 Monitor
+逆序启用所有原本 started 且本周期被停止的 Monitor；事务前已 stopped 的设备保持不变
 -> 恢复完整原始桌面模式
 ```
 
@@ -229,8 +229,8 @@ journal 使用同目录临时文件、flush 和原子替换更新。Windows 安�
 
 路线 1 自动页提供：
 
-- 与 cfg 路线同款的只读国服/国际服合规状态条，不重复显示目录明细。
-- 修改所有可修复的不合规配置、重新检测。
+- 与 cfg 路线同款的只读国服/国际服安装目录检测状态条，不重复显示目录明细。
+- 重新检测安装/配置目录；开启自动拉伸时自动修正不合规配置。
 - 预设与自定义模式创建。
 - 已登记可用模式列表、稳定目标选择与当前目标标识。
 - 明确包含 `1280x882` 的引导状态。

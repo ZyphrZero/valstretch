@@ -936,9 +936,9 @@ export component Toast inherits Rectangle {
     in property <string> text;
     in property <ToastKind> kind: info;
     in property <bool> shown: false;
-    // 软件渲染下回退字体的字形边界可能略高于测得的行框；在布局首选高度之外
-    // 额外保留 4px，并把基础卡片提高到 56px，确保首行上沿和末行下沿都不被裁切。
-    out property <length> content-height: max(56px, content-layout.preferred-height + 4px);
+    // 消息文本必须先按实际可用宽度换行，再由自身 preferred-height 驱动卡片高度。
+    // 28px 包含内容区上下内边距、消息上下内边距，以及软件渲染字形安全空间。
+    out property <length> content-height: max(56px, message-text.preferred-height + 28px);
     out property <bool> hovered: hover-area.has-hover || close-ta.has-hover;
     callback dismiss();
 
@@ -1009,11 +1009,14 @@ export component Toast inherits Rectangle {
             }
 
             message-layout := VerticalLayout {
-                horizontal-stretch: 1;
+                // 392px 卡片宽度减去水平内边距、图标、两段间距和关闭按钮后为 304px。
+                // 显式约束该宽度，避免父 HorizontalLayout 按未换行的单行宽度计算首选高度。
+                width: max(0px, root.width - 88px);
+                horizontal-stretch: 0;
                 padding-top: 2px;
                 padding-bottom: 2px;
 
-                Text {
+                message-text := Text {
                     text: root.text;
                     color: Theme.text-primary;
                     font-size: Theme.fs-body;

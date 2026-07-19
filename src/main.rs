@@ -26,7 +26,6 @@ use vs::driver_modes::{self, CustomModeRequest, DriverModeCatalog};
 use vs::i18n::{self, Language};
 use vs::manual_display_state;
 use vs::monitor::{Monitor, MonitorConfig, MonitorEvent};
-use vs::monitor_device;
 use vs::monitor_disable_auto::{
     self, MonitorDisableAuto, MonitorDisableAutoConfig, MonitorDisableAutoEvent,
     MonitorDisableAutoPhase,
@@ -416,13 +415,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_notify_position(saved.notify_position);
     ui.set_notify_duration_secs(saved.notify_duration_secs as i32);
     ui.set_poll_interval_ms(saved.poll_interval_ms as i32);
-    match monitor_device::process_is_elevated() {
-        Ok(elevated) => ui.set_monitor_auto_elevated(elevated),
-        Err(error) => {
-            ui.set_monitor_auto_elevated(false);
-            log::warn!("读取管理员权限状态失败: {error:#}");
-        }
-    }
     let mut nvidia_settings_changed = false;
     let nvidia_scaling_settings = match scaling::get_primary_scaling_settings() {
         Ok(settings) => {
@@ -647,6 +639,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
+        let monitor_disable_slot = monitor_disable_slot.clone();
         let language_state = language_state.clone();
         let driver_hotkey_state = driver_hotkey_state.clone();
         let tray_state = tray_state.clone();
@@ -660,6 +653,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 refresh_auto_mode_after_config_root_changed(
                     &ui,
                     &monitor_slot,
+                    &monitor_disable_slot,
                     &language_state,
                     &driver_hotkey_state,
                     &tray_state,
@@ -899,91 +893,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ---- Monitor 自动路线：永久修正所有不合规配置门禁（无 .valbak / 无退出恢复） ----
-    {
-        let ui_weak = ui.as_weak();
-        ui.on_repair_monitor_auto_config(move || {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            if ui.get_auto_mode() || ui.get_driver_mode_busy() {
-                return;
-            }
-            let repairs = [
-                (
-                    0,
-                    region_root(&ui, 0),
-                    ui.get_monitor_auto_config_repairable_cn(),
-                ),
-                (
-                    1,
-                    region_root(&ui, 1),
-                    ui.get_monitor_auto_config_repairable_intl(),
-                ),
-            ]
-            .into_iter()
-            .filter(|(_, root, repairable)| *repairable && !root.as_os_str().is_empty())
-            .map(|(region, root, _)| (region, root))
-            .collect::<Vec<_>>();
-            if repairs.is_empty() {
-                let message = t(&ui, "monitor_auto.config_not_found");
-                push_log(&ui, &format_error_line(&ui, &message));
-                set_status(&ui, &message, ToastKind::Warning);
-                return;
-            }
-            ui.set_driver_mode_busy(true);
-            let weak = ui.as_weak();
-            std::thread::spawn(move || {
-                let results = repairs
-                    .into_iter()
-                    .map(|(region, root)| {
-                        (
-                            region,
-                            config::repair_monitor_auto_config_files(&root, game_region(region)),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_driver_mode_busy(false);
-                    refresh_all_region_config_status(&ui);
-                    let mut repaired_regions = Vec::new();
-                    let mut repaired_files = 0;
-                    let mut errors = Vec::new();
-                    for (region, result) in results {
-                        match result {
-                            Ok(report) => {
-                                repaired_regions.push(config_region_name(&ui, region));
-                                repaired_files += report.files.len();
-                            }
-                            Err(error) => errors
-                                .push(format!("{}: {error:#}", config_region_name(&ui, region))),
-                        }
-                    }
-                    if !repaired_regions.is_empty() {
-                        let message = tr(
-                            &ui,
-                            "runtime.monitor_auto_config_repaired",
-                            [repaired_regions.join(" / "), repaired_files.to_string()],
-                        );
-                        push_log(&ui, &message);
-                        if errors.is_empty() {
-                            set_status(&ui, &message, ToastKind::Success);
-                        }
-                    }
-                    if !errors.is_empty() {
-                        let message = tr(
-                            &ui,
-                            "runtime.monitor_auto_config_repair_failed",
-                            [errors.join("; ")],
-                        );
-                        push_log(&ui, &format_error_line(&ui, &message));
-                        set_status(&ui, &message, ToastKind::Error);
-                    }
-                    save_settings(&ui);
-                });
-            });
-        });
-    }
     {
         let ui_weak = ui.as_weak();
         ui.on_refresh_monitor_auto_config(move || {
@@ -1032,7 +941,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             let mode_id = mode_id.to_string();
-            let label = driver_mode_row_label(&ui, &mode_id).unwrap_or_else(|| mode_id.clone());
+            let Some(row) = ui
+                .get_driver_mode_rows()
+                .iter()
+                .find(|row| row.id.as_str() == mode_id)
+            else {
+                return;
+            };
+            if !row.auto_target_eligible {
+                return;
+            }
+            let label = row.label.to_string();
             ui.set_monitor_auto_target_mode_id(mode_id.into());
             refresh_driver_mode_target_rows(&ui);
             let message = tr(&ui, "runtime.monitor_auto_target_selected", [label]);
@@ -1090,7 +1009,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_create_driver_modes(
             move |preset_1440,
                   preset_1280_960,
-                  preset_1280_1024,
+                  preset_1980_1440,
                   custom_selected,
                   custom_width,
                   custom_height,
@@ -1106,8 +1025,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if preset_1280_960 {
                     requests.push(CustomModeRequest::new(1280, 960));
                 }
-                if preset_1280_1024 {
-                    requests.push(CustomModeRequest::new(1280, 1024));
+                if preset_1980_1440 {
+                    requests.push(CustomModeRequest::new(1980, 1440));
                 }
                 if custom_selected {
                     requests.push(CustomModeRequest::with_refresh_rate(
@@ -1126,7 +1045,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Ok(result) => {
                                 ui.set_preset_1440_selected(false);
                                 ui.set_preset_1280_960_selected(false);
-                                ui.set_preset_1280_1024_selected(false);
+                                ui.set_preset_1980_1440_selected(false);
                                 ui.set_custom_mode_selected(false);
                                 apply_driver_catalog(&ui, &result.catalog);
                                 let (message, toast_kind) = if result.created_count == 0
@@ -1280,7 +1199,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &ui,
                         &driver_hotkey_state,
                         &tray_state,
-                        ui.get_resolution_route() == 1 && !ui.get_auto_mode(),
+                        manual_driver_hotkeys_enabled(&ui),
                     );
                     let message_key = driver_hotkey_commit_error_message_key(&error);
                     let message_arg = if message_key == "home.hotkey_registration_failed" {
@@ -1322,7 +1241,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &ui,
                         &driver_hotkey_state,
                         &tray_state,
-                        ui.get_resolution_route() == 1 && !ui.get_auto_mode(),
+                        manual_driver_hotkeys_enabled(&ui),
                     );
                     ui.set_driver_hotkey_error(error.to_string().into());
                 }
@@ -1354,9 +1273,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect();
             driver_hotkey_state.borrow_mut().catalog_mode_ids = mode_ids;
             refresh_driver_hotkey_rows(&ui, &driver_hotkey_state.borrow());
-            let enabled = ui.get_resolution_route() == 1
-                && !ui.get_auto_mode()
-                && !ui.get_driver_hotkey_dialog_visible();
+            let enabled =
+                manual_driver_hotkeys_enabled(&ui) && !ui.get_driver_hotkey_dialog_visible();
             if let Err(error) =
                 replace_registered_driver_hotkeys(&ui, &driver_hotkey_state, &tray_state, enabled)
             {
@@ -1549,6 +1467,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
+        let monitor_disable_slot = monitor_disable_slot.clone();
         let language_state = language_state.clone();
         let driver_hotkey_state = driver_hotkey_state.clone();
         let tray_state = tray_state.clone();
@@ -1558,6 +1477,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             set_auto_mode(
                 &ui,
                 &monitor_slot,
+                &monitor_disable_slot,
                 &language_state,
                 &driver_hotkey_state,
                 &tray_state,
@@ -2165,6 +2085,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if startup_auto_mode {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
+        let monitor_disable_slot = monitor_disable_slot.clone();
         let language_state = language_state.clone();
         let driver_hotkey_state = driver_hotkey_state.clone();
         let tray_state = tray_state.clone();
@@ -2175,6 +2096,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 set_auto_mode(
                     &ui,
                     &monitor_slot,
+                    &monitor_disable_slot,
                     &language_state,
                     &driver_hotkey_state,
                     &tray_state,
@@ -2353,10 +2275,9 @@ fn display_mode_label(mode: &display::DisplayModeSnapshot) -> SharedString {
 }
 
 fn switch_driver_mode_async(ui: &AppWindow, mode_id: String) {
-    if ui.get_resolution_route() != 1
+    if !manual_driver_hotkeys_enabled(ui)
         || ui.get_driver_mode_busy()
         || ui.get_driver_hotkey_dialog_visible()
-        || ui.get_auto_mode()
     {
         return;
     }
@@ -2454,8 +2375,14 @@ fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
         "monitor_auto.guide_missing"
     };
     ui.set_monitor_auto_guide_status_key(key.into());
-    let target_valid =
-        !target_mode_id.is_empty() && catalog.modes.iter().any(|mode| mode.id == target_mode_id);
+    let target_valid = !target_mode_id.is_empty()
+        && catalog.modes.iter().any(|mode| {
+            mode.id == target_mode_id
+                && driver_modes::is_monitor_auto_target_eligible(mode.width, mode.height)
+        });
+    if !target_valid && !target_mode_id.is_empty() {
+        ui.set_monitor_auto_target_mode_id("".into());
+    }
     ui.set_monitor_auto_target_valid(target_valid);
     let rows = catalog
         .modes
@@ -2473,7 +2400,12 @@ fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
                 owned: mode.owned_by_valstretch,
                 registered_existing: mode.registered_existing,
                 active: mode.is_active_on(&catalog.target),
-                auto_target: mode.id == target_mode_id,
+                auto_target_eligible: driver_modes::is_monitor_auto_target_eligible(
+                    mode.width,
+                    mode.height,
+                ),
+                auto_target: mode.id == target_mode_id
+                    && driver_modes::is_monitor_auto_target_eligible(mode.width, mode.height),
             }
         })
         .collect::<Vec<_>>();
@@ -2498,7 +2430,7 @@ fn refresh_driver_mode_target_rows(ui: &AppWindow) {
     let mut valid = false;
     let mut rows = ui.get_driver_mode_rows().iter().collect::<Vec<_>>();
     for row in &mut rows {
-        row.auto_target = row.id.as_str() == target;
+        row.auto_target = row.auto_target_eligible && row.id.as_str() == target;
         valid |= row.auto_target;
     }
     ui.set_monitor_auto_target_valid(valid && !target.is_empty());
@@ -2516,6 +2448,10 @@ fn refresh_driver_hotkey_rows(ui: &AppWindow, driver_hotkey_state: &DriverHotkey
         row.hotkey_bound = hotkey.is_some();
     }
     ui.set_driver_mode_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+fn manual_driver_hotkeys_enabled(ui: &AppWindow) -> bool {
+    ui.get_resolution_route() == 1 && ui.get_mode() == 1 && !ui.get_auto_mode()
 }
 
 fn replace_registered_driver_hotkeys(
@@ -2588,7 +2524,7 @@ fn commit_driver_hotkeys(
         let state = driver_hotkey_state.borrow();
         (state.store.clone(), state.catalog_mode_ids.clone())
     };
-    let enabled = ui.get_resolution_route() == 1 && !ui.get_auto_mode();
+    let enabled = manual_driver_hotkeys_enabled(ui);
     replace_registered_driver_hotkeys_for_store(
         ui,
         &candidate,
@@ -2682,7 +2618,7 @@ fn cancel_driver_hotkey_edit(
         ui,
         driver_hotkey_state,
         tray_state,
-        ui.get_resolution_route() == 1 && !ui.get_auto_mode(),
+        manual_driver_hotkeys_enabled(ui),
     ) {
         report_driver_mode_error(ui, "runtime.driver_hotkey_register_failed", &error);
     }
@@ -2801,7 +2737,6 @@ fn clear_region_ini_files(ui: &AppWindow, region: i32) {
     if ui.get_config_region() == region {
         set_ini_files(ui, &[]);
     }
-    refresh_monitor_auto_config_status(ui, region);
 }
 
 fn refresh_ini_files_for_region(ui: &AppWindow, region: i32) -> Vec<PathBuf> {
@@ -2812,30 +2747,7 @@ fn refresh_ini_files_for_region(ui: &AppWindow, region: i32) -> Vec<PathBuf> {
         config::find_ini_files(&root, game_region(region))
     };
     set_region_ini_files(ui, region, &files);
-    refresh_monitor_auto_config_status(ui, region);
     files
-}
-
-fn refresh_monitor_auto_config_status(ui: &AppWindow, region: i32) {
-    let report = config::inspect_monitor_auto_config(&region_root(ui, region), game_region(region));
-    let (compliant, repairable) = match report.status {
-        config::MonitorAutoConfigStatus::NonCompliant => (false, true),
-        config::MonitorAutoConfigStatus::Compliant => (true, false),
-        config::MonitorAutoConfigStatus::RootNotConfigured
-        | config::MonitorAutoConfigStatus::EffectiveConfigNotFound
-        | config::MonitorAutoConfigStatus::ReadFailed => (false, false),
-    };
-    match region {
-        0 => {
-            ui.set_monitor_auto_config_compliant_cn(compliant);
-            ui.set_monitor_auto_config_repairable_cn(repairable);
-        }
-        1 => {
-            ui.set_monitor_auto_config_compliant_intl(compliant);
-            ui.set_monitor_auto_config_repairable_intl(repairable);
-        }
-        _ => {}
-    }
 }
 
 fn refresh_all_region_config_status(ui: &AppWindow) -> bool {
@@ -2851,6 +2763,7 @@ fn refresh_all_region_config_status(ui: &AppWindow) -> bool {
 fn refresh_auto_mode_after_config_root_changed(
     ui: &AppWindow,
     monitor_slot: &Rc<RefCell<Option<AutoMonitorHandle>>>,
+    monitor_disable_slot: &Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
     language_state: &Arc<AtomicI32>,
     driver_hotkey_state: &Rc<RefCell<DriverHotkeyRuntime>>,
     tray_state: &Rc<RefCell<Option<TrayState>>>,
@@ -2863,6 +2776,7 @@ fn refresh_auto_mode_after_config_root_changed(
         set_auto_mode(
             ui,
             monitor_slot,
+            monitor_disable_slot,
             language_state,
             driver_hotkey_state,
             tray_state,
@@ -2872,6 +2786,7 @@ fn refresh_auto_mode_after_config_root_changed(
         set_auto_mode(
             ui,
             monitor_slot,
+            monitor_disable_slot,
             language_state,
             driver_hotkey_state,
             tray_state,
@@ -2883,6 +2798,7 @@ fn refresh_auto_mode_after_config_root_changed(
         set_auto_mode(
             ui,
             monitor_slot,
+            monitor_disable_slot,
             language_state,
             driver_hotkey_state,
             tray_state,
@@ -2900,6 +2816,7 @@ fn refresh_auto_mode_after_config_root_changed(
 fn set_auto_mode(
     ui: &AppWindow,
     monitor_slot: &Rc<RefCell<Option<AutoMonitorHandle>>>,
+    monitor_disable_slot: &Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
     language_state: &Arc<AtomicI32>,
     driver_hotkey_state: &Rc<RefCell<DriverHotkeyRuntime>>,
     tray_state: &Rc<RefCell<Option<TrayState>>>,
@@ -2938,12 +2855,9 @@ fn set_auto_mode(
                 if ui.get_resolution_route() == 1 {
                     ui.set_monitor_auto_phase_key("monitor_auto.phase_blocked".into());
                 }
-                push_log(ui, &format_validation_failed(ui, &e));
-                set_status(
-                    ui,
-                    &t(ui, "runtime.validation_failed_title"),
-                    ToastKind::Error,
-                );
+                let message = format_validation_failed(ui, &e);
+                push_log(ui, &message);
+                set_status(ui, &message, ToastKind::Error);
                 save_settings(ui);
                 return;
             }
@@ -2973,6 +2887,34 @@ fn set_auto_mode(
                 guide_delay: Duration::from_millis(settings.monitor_auto_guide_delay_ms as u64),
                 poll_interval: Duration::from_millis(settings.poll_interval_ms as u64),
             };
+            let manual_route = monitor_disable_slot.borrow_mut().take();
+            if let Some(mut active) = manual_route {
+                match active.restore() {
+                    Ok(()) => {
+                        ui.set_monitor_route_active(false);
+                        push_log(ui, &t(ui, "runtime.monitor_auto_manual_route_restored"));
+                    }
+                    Err(error) => {
+                        *monitor_disable_slot.borrow_mut() = Some(active);
+                        ui.set_monitor_route_active(true);
+                        ui.set_auto_mode(false);
+                        ui.set_monitor_auto_phase_key("monitor_auto.phase_blocked".into());
+                        let message = tr(
+                            ui,
+                            "runtime.monitor_auto_manual_route_restore_failed",
+                            [format!("{error:#}")],
+                        );
+                        push_log(ui, &format_error_line(ui, &message));
+                        if notify {
+                            set_status(ui, &message, ToastKind::Error);
+                        } else {
+                            set_status_silent(ui, &message, ToastKind::Error);
+                        }
+                        save_settings(ui);
+                        return;
+                    }
+                }
+            }
             if let Err(error) =
                 replace_registered_driver_hotkeys(ui, driver_hotkey_state, tray_state, false)
             {
@@ -2989,9 +2931,12 @@ fn set_auto_mode(
             }) {
                 Ok(monitor) => AutoMonitorHandle::MonitorDisabled(monitor),
                 Err(error) => {
-                    if let Err(restore_error) =
-                        replace_registered_driver_hotkeys(ui, driver_hotkey_state, tray_state, true)
-                    {
+                    if let Err(restore_error) = replace_registered_driver_hotkeys(
+                        ui,
+                        driver_hotkey_state,
+                        tray_state,
+                        manual_driver_hotkeys_enabled(ui),
+                    ) {
                         report_driver_mode_error(
                             ui,
                             "runtime.driver_hotkey_register_failed",
@@ -3047,9 +2992,12 @@ fn set_auto_mode(
             ui.set_monitor_auto_phase_key("monitor_auto.phase_disabled".into());
             refresh_all_region_config_status(ui);
             refresh_driver_modes_async(ui, false);
-            if let Err(error) =
-                replace_registered_driver_hotkeys(ui, driver_hotkey_state, tray_state, true)
-            {
+            if let Err(error) = replace_registered_driver_hotkeys(
+                ui,
+                driver_hotkey_state,
+                tray_state,
+                manual_driver_hotkeys_enabled(ui),
+            ) {
                 report_driver_mode_error(ui, "runtime.driver_hotkey_register_failed", &error);
             }
         }
@@ -4349,8 +4297,22 @@ fn hide_toast_win() {}
 
 #[cfg(all(test, windows))]
 mod toast_tests {
-    use super::{toast_physical_metrics, toast_position, toast_timeout_remaining};
+    use super::{
+        toast_physical_metrics, toast_position, toast_timeout_remaining, ToastWindow, TOAST_HEIGHT,
+    };
     use std::time::Duration;
+
+    #[test]
+    fn long_read_only_error_expands_the_toast_window() {
+        let toast = ToastWindow::new().unwrap();
+        toast.set_text("修改配置失败: 国服: 配置文件为只读，无法修改；请取消“只读”属性后重试: D:\\Media\\Games\\ACLOS\\Tencent Games\\VALORANT\\live\\ShooterGame\\Saved\\Config\\WindowsClient\\GameUserSettings.ini".into());
+
+        assert!(
+            toast.get_required_height() >= 96.0 && toast.get_required_height() > TOAST_HEIGHT,
+            "wrapped toast height was {}px",
+            toast.get_required_height()
+        );
+    }
 
     #[test]
     fn first_toast_uses_native_window_dpi() {
