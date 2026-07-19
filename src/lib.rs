@@ -433,6 +433,43 @@ mod ui_contract_tests {
     }
 
     #[test]
+    fn both_auto_routes_guide_missing_configs_to_advanced_settings() {
+        let blocker = MAIN
+            .split_once("fn block_auto_mode(ui: &AppWindow, hint: &str, log: &str) {")
+            .unwrap()
+            .1
+            .split_once("fn region_root(")
+            .unwrap()
+            .0;
+        assert!(blocker.contains("ui.set_need_dir_hint(true);"));
+        assert!(blocker.contains(
+            "if ui.get_resolution_route() == 1 {\n        ui.set_monitor_auto_phase_key(\"monitor_auto.phase_blocked\".into());"
+        ));
+
+        let auto_mode = MAIN
+            .split_once("fn set_auto_mode(")
+            .unwrap()
+            .1
+            .split_once("fn request_close(")
+            .unwrap()
+            .0;
+        assert!(auto_mode.contains("if !refresh_all_region_config_status(ui) {"));
+        assert!(!auto_mode.contains(
+            "if ui.get_resolution_route() == 0 && !refresh_all_region_config_status(ui) {"
+        ));
+
+        let directory_hint = APP_WINDOW
+            .split_once("if root.need-dir-hint: Dialog")
+            .unwrap()
+            .1
+            .split_once("if root.adopt-current-dialog-visible: Dialog")
+            .unwrap()
+            .0;
+        assert!(directory_hint.contains("root.need-dir-hint = false;"));
+        assert!(directory_hint.contains("root.advanced-page = true;"));
+    }
+
+    #[test]
     fn icon_button_disabled_state_blocks_pointer_input() {
         let icon_button = COMPONENTS
             .split_once("export component IconButton")

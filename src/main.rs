@@ -2692,6 +2692,9 @@ fn refresh_driver_modes_async(ui: &AppWindow, notify: bool) {
 /// 自动模式因前置条件不满足而拒绝开启：关掉开关、给出引导提示并记录日志。
 fn block_auto_mode(ui: &AppWindow, hint: &str, log: &str) {
     ui.set_auto_mode(false);
+    if ui.get_resolution_route() == 1 {
+        ui.set_monitor_auto_phase_key("monitor_auto.phase_blocked".into());
+    }
     ui.set_hint_text(hint.into());
     ui.set_need_dir_hint(true);
     push_log(ui, log);
@@ -2811,7 +2814,7 @@ fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, no
             return;
         }
 
-        if ui.get_resolution_route() == 0 && !refresh_all_region_config_status(ui) {
+        if !refresh_all_region_config_status(ui) {
             block_auto_mode(
                 ui,
                 &t(ui, "runtime.auto_mode_block_hint"),
