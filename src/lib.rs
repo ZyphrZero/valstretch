@@ -1058,9 +1058,7 @@ mod ui_contract_tests {
         assert!(MAIN.contains(
             "MonitorDisableAutoEvent::ModesPrepared(catalog) => apply_driver_catalog(ui, &catalog)"
         ));
-        assert!(
-            MONITOR_AUTO.contains("if let Some(message) = pre_stopped_monitor_notice(&monitors)")
-        );
+        assert!(MONITOR_AUTO.contains("ensure_all_monitors_started_for_auto(&monitors)?;"));
         let start = MONITOR_AUTO
             .split_once("pub fn start<F>")
             .unwrap()

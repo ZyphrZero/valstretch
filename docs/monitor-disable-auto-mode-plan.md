@@ -161,7 +161,7 @@ monitor_auto_guide_delay_ms  # 引导模式稳定后的停留时间，默认 100
 
 ## 7. Monitor 与显示事务
 
-每个游戏周期在任何外部设备变更前读取完整 `DisplayModeSnapshot`，枚举全部 present Monitor，并验证 instance ID 唯一以及每个原本 started 的设备都可禁用。允许全部 present Monitor 在事务前已经 stopped：该状态已经满足自动路线的设备条件，禁用阶段不操作任何 Monitor，恢复时也保持这些设备原有的 stopped 状态，只恢复完整桌面模式。随后创建严格 schema 的 journal：
+每个游戏周期在任何外部设备变更前读取完整 `DisplayModeSnapshot`，枚举全部 present Monitor，并验证 instance ID 唯一、全部设备均处于 started 状态且都可禁用。Monitor 自动模式负责自行禁用和恢复设备，用户不得预先在设备管理器中手动禁用 Monitor。检测到任一设备未启动时，本局在创建 journal、启动 watchdog 或改变显示状态之前失败；错误必须显示未启动及已禁用数量，并要求用户先重新启用全部 Monitor、完全退出 VALORANT 后重新启动游戏。随后创建严格 schema 的 journal：
 
 ```text
 %APPDATA%\valstretch\monitor-disable-auto-transaction.json
@@ -206,7 +206,7 @@ journal 使用同目录临时文件、flush 和原子替换更新。Windows 安�
 ```text
 保存完整桌面快照
 -> 持久化 journal 并启动 watchdog
--> 禁用原本 started 的所有目标 Monitor；若已全部 stopped 则不操作设备
+-> 禁用所有目标 Monitor
 -> 应用并回读验证精确 1280x882
 -> 应用并回读验证精确目标模式
 -> Active
@@ -217,7 +217,7 @@ journal 使用同目录临时文件、flush 和原子替换更新。Windows 安�
 恢复固定为：
 
 ```text
-逆序启用所有原本 started 且本周期被停止的 Monitor；事务前已 stopped 的设备保持不变
+逆序启用所有本周期被停止的 Monitor
 -> 恢复完整原始桌面模式
 ```
 

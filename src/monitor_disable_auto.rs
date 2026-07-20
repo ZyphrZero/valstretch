@@ -553,12 +553,10 @@ where
     let monitors = monitor_device::enumerate_present_monitors()
         .and_then(|monitors| {
             validate_monitor_states(&monitors)?;
+            ensure_all_monitors_started_for_auto(&monitors)?;
             Ok(monitors)
         })
         .map_err(BeginCycleError::Recovered)?;
-    if let Some(message) = pre_stopped_monitor_notice(&monitors) {
-        callback(MonitorDisableAutoEvent::Log(message));
-    }
     let path = journal_path().map_err(BeginCycleError::Recovered)?;
     if path.exists() {
         return Err(BeginCycleError::Recovered(anyhow!(
@@ -923,32 +921,20 @@ fn validate_monitor_states(monitors: &[MonitorDeviceState]) -> Result<()> {
     Ok(())
 }
 
-fn pre_stopped_monitor_notice(monitors: &[MonitorDeviceState]) -> Option<String> {
+fn ensure_all_monitors_started_for_auto(monitors: &[MonitorDeviceState]) -> Result<()> {
     let stopped = monitors.iter().filter(|monitor| !monitor.started).count();
     if stopped == 0 {
-        return None;
+        return Ok(());
     }
-    let started = monitors.len() - stopped;
     let disabled = monitors
         .iter()
         .filter(|monitor| {
             !monitor.started && monitor.problem_code == CONFIG_MANAGER_PROBLEM_DISABLED
         })
         .count();
-
-    if started == 0 && disabled == stopped {
-        return Some(format!(
-            "检测到 {stopped} 个 Monitor 均已被禁用（可能是在设备管理器中手动禁用）。ValStretch 将保留当前状态，跳过重复禁用并继续自动拉伸。"
-        ));
-    }
-    if started == 0 {
-        return Some(format!(
-            "检测到 {stopped} 个 Monitor 均未启动（其中 {disabled} 个报告为已禁用）。ValStretch 将保留当前状态，跳过 Monitor 禁用步骤并继续自动拉伸。"
-        ));
-    }
-    Some(format!(
-        "检测到 {stopped} 个 Monitor 在自动拉伸前已停止。ValStretch 将保留这些设备的原状态，仅临时禁用其余 {started} 个已启动 Monitor。"
-    ))
+    bail!(
+        "检测到 {stopped} 个 Monitor 未启动（其中 {disabled} 个已在设备管理器中被禁用）。Monitor 自动模式会自行禁用并恢复监视器，请不要在设备管理器中手动禁用监视器；请先重新启用全部 Monitor，确认设备恢复正常后，完全退出 VALORANT 并重新启动游戏"
+    )
 }
 
 pub fn journal_path() -> Result<PathBuf> {
@@ -1655,7 +1641,7 @@ FullscreenMode=0\n",
     }
 
     #[test]
-    fn pre_stopped_monitors_are_preserved_while_modes_are_applied_and_restored() {
+    fn pre_stopped_monitors_are_rejected_with_manual_disable_guidance() {
         let mut journal = sample_journal();
         for monitor in &mut journal.monitors {
             monitor.devnode_status = 0;
@@ -1664,51 +1650,18 @@ FullscreenMode=0\n",
             monitor.disableable = false;
         }
         validate_monitor_states(&journal.monitors).unwrap();
-        assert_eq!(
-            pre_stopped_monitor_notice(&journal.monitors).as_deref(),
-            Some(
-                "检测到 2 个 Monitor 均已被禁用（可能是在设备管理器中手动禁用）。ValStretch 将保留当前状态，跳过重复禁用并继续自动拉伸。"
-            )
-        );
-
-        let mut ops = FakeOps::default();
-        let mut persisted_phases = Vec::new();
-        apply_external_state(
-            &mut journal,
-            &mut ops,
-            Duration::from_secs(1),
-            || false,
-            |phase, _| {
-                persisted_phases.push(phase);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert!(!persisted_phases.contains(&MonitorAutoTransactionPhase::DisablingMonitors));
-        assert!(!persisted_phases.contains(&MonitorAutoTransactionPhase::MonitorsDisabled));
-        assert_eq!(
-            ops.calls,
-            [
-                "wait-window-ready",
-                "mode:guide",
-                "wait-window-mode:1280x882",
-                "wait-guide-delay:1000ms",
-                "mode:target"
-            ]
-        );
-
-        let errors = restore_external_state(&journal, &mut ops);
-        assert!(errors.is_empty());
-        assert_eq!(ops.calls.last().unwrap(), "restore-display");
-        assert!(!ops.calls.iter().any(|call| {
-            call.starts_with("disable:")
-                || call.starts_with("query:")
-                || call.starts_with("enable:")
-        }));
+        let error = ensure_all_monitors_started_for_auto(&journal.monitors).unwrap_err();
+        let detail = error.to_string();
+        assert!(detail.contains("检测到 2 个 Monitor 未启动"));
+        assert!(detail.contains("其中 2 个已在设备管理器中被禁用"));
+        assert!(detail.contains("自动模式会自行禁用并恢复监视器"));
+        assert!(detail.contains("请不要在设备管理器中手动禁用监视器"));
+        assert!(detail.contains("请先重新启用全部 Monitor"));
+        assert!(detail.contains("完全退出 VALORANT 并重新启动游戏"));
     }
 
     #[test]
-    fn mixed_monitor_states_only_toggle_devices_that_started_before_the_cycle() {
+    fn mixed_monitor_states_are_rejected_before_the_cycle() {
         let mut journal = sample_journal();
         journal.monitors[1].devnode_status = 0;
         journal.monitors[1].problem_code = CONFIG_MANAGER_PROBLEM_DISABLED;
@@ -1716,27 +1669,10 @@ FullscreenMode=0\n",
         journal.monitors[1].disableable = false;
         validate_monitor_states(&journal.monitors).unwrap();
 
-        let notice = pre_stopped_monitor_notice(&journal.monitors).unwrap();
-        assert!(notice.contains("1 个 Monitor 在自动拉伸前已停止"));
-        assert!(notice.contains("仅临时禁用其余 1 个已启动 Monitor"));
-
-        let mut ops = FakeOps::default();
-        apply_external_state(
-            &mut journal,
-            &mut ops,
-            Duration::from_secs(1),
-            || false,
-            |_, _| Ok(()),
-        )
-        .unwrap();
-        assert!(ops.calls.contains(&"disable:MONITOR-A".to_string()));
-        assert!(!ops.calls.contains(&"disable:MONITOR-B".to_string()));
-
-        let errors = restore_external_state(&journal, &mut ops);
-        assert!(errors.is_empty());
-        assert!(ops.calls.contains(&"enable:MONITOR-A".to_string()));
-        assert!(!ops.calls.contains(&"query:MONITOR-B".to_string()));
-        assert!(!ops.calls.contains(&"enable:MONITOR-B".to_string()));
+        let error = ensure_all_monitors_started_for_auto(&journal.monitors).unwrap_err();
+        let detail = error.to_string();
+        assert!(detail.contains("检测到 1 个 Monitor 未启动"));
+        assert!(detail.contains("其中 1 个已在设备管理器中被禁用"));
     }
 
     #[test]
