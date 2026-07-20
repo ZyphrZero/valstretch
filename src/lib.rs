@@ -22,7 +22,6 @@ pub mod monitor_device;
 pub mod monitor_disable_auto;
 pub mod monitor_disable_route;
 pub mod process;
-pub mod qres;
 pub mod runtime_log;
 pub mod scaling;
 pub mod settings;

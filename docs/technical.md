@@ -1,6 +1,6 @@
 # ValStretch 技术文档
 
-本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`。Rust QRes 的独立构建、CLI 接口和显示模式语义见 [`qres.md`](qres.md)；禁用 Monitor 手动路线的实施记录见 [`monitor-disable-route-plan.md`](monitor-disable-route-plan.md)；禁用 Monitor 自动模式的现行契约与待完成实机验收见 [`monitor-disable-auto-mode-plan.md`](monitor-disable-auto-mode-plan.md)。
+本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`。禁用 Monitor 手动路线的实施记录见 [`monitor-disable-route-plan.md`](monitor-disable-route-plan.md)；禁用 Monitor 自动模式的现行契约与待完成实机验收见 [`monitor-disable-auto-mode-plan.md`](monitor-disable-auto-mode-plan.md)。
 
 ## 项目定位
 
@@ -23,7 +23,6 @@ valstretch/
 │   └── svg/
 ├── docs/
 │   ├── technical.md
-│   ├── qres.md
 │   ├── monitor-disable-route-plan.md
 │   ├── monitor-disable-auto-mode-plan.md
 │   └── monitor-disable-route-analysis.md
@@ -35,13 +34,11 @@ valstretch/
     ├── lib.rs
     ├── main.rs
     ├── bin/
-    │   ├── display-probe.rs
-    │   └── qres.rs
+    │   └── display-probe.rs
     ├── config.rs
     ├── display.rs
     ├── display_target.rs
     ├── process.rs
-    ├── qres.rs
     ├── monitor.rs
     ├── monitor_disable_auto.rs
     ├── monitor_disable_route.rs
@@ -64,7 +61,6 @@ valstretch/
 - `src/display.rs`：读取和切换桌面分辨率。
 - `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备、主显示 GDI 名称与 NVIDIA display ID。
 - `src/process.rs`：检测 VALORANT 进程，并根据进程路径判断区服。
-- `src/qres.rs` / `src/bin/qres.rs`：Rust QRes 的严格命令行解析、精确主显示模式选择和独立 CLI 入口。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
 - `src/monitor_disable_auto.rs`：禁用 Monitor 路线的独立自动状态机、精确引导/目标模式切换、Monitor 与桌面恢复 journal，以及崩溃 watchdog。
 - `src/monitor_disable_route.rs`：禁用全部 present 且 started 的 Monitor devnode，持久化原设备状态，并通过正常退出、`Drop` 与独立 watchdog 尽力恢复本次禁用的设备。
@@ -451,7 +447,7 @@ dist\valstretch-<version>-windows-x64.zip
 dist\SHA256SUMS.txt
 ```
 
-发布工作流调用 `release.cmd` 时不会传入 `-Pack`，因此 ZIP 中发布的是 `target\dist\valstretch.exe`，即未经过 VMProtect 的普通构建。发布包校验只允许主程序 `valstretch.exe`，不会把 `display-probe.exe` 或 `qres.exe` 放入 ZIP。构建产物同时上传为 Actions artifact；工作流使用内置 `GITHUB_TOKEN` 创建或更新 GitHub Release，并上传 ZIP 与校验文件，不需要额外保存长期访问令牌。
+发布工作流调用 `release.cmd` 时不会传入 `-Pack`，因此 ZIP 中发布的是 `target\dist\valstretch.exe`，即未经过 VMProtect 的普通构建。发布包校验只允许主程序 `valstretch.exe`，不会把 `display-probe.exe` 放入 ZIP。构建产物同时上传为 Actions artifact；工作流使用内置 `GITHUB_TOKEN` 创建或更新 GitHub Release，并上传 ZIP 与校验文件，不需要额外保存长期访问令牌。
 
 也可以在 Actions 页面手动运行 `Windows Release`，填写例如 `v0.4.1` 的 Tag，并选择 Draft / Prerelease。若该 Tag 尚不存在，Release 步骤会把它创建在本次手动运行所选提交上；若 Tag 已存在，工作流会切换到该 Tag 的提交重新构建，并创建 Release 或覆盖已有 Release 的资产，避免发布内容与 Tag 指向的源码不一致。预发布 Tag（例如 `v0.4.1-rc.1`）会自动标记为 prerelease，但仍要求 `Cargo.toml` 使用完全相同的版本号。
 

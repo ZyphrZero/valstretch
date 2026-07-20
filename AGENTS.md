@@ -31,7 +31,7 @@ cargo test --no-default-features --lib     # 核心逻辑单测，跨平台，�
 cargo check --target x86_64-pc-windows-gnu # Linux/WSL 类型检查（需先 rustup target add）
 ```
 
-- 本 package 除 `valstretch` 外还有 Cargo 自动从 `src/bin/*.rs` 发现的 `display-probe` 与 `qres` 二进制 target。未指定 `--bin` 的 `cargo build` 会构建所有适用的二进制，因此会在对应的 `target/<profile>/` 下同时生成 `display-probe.exe` 和 `qres.exe`；`default-run = "valstretch"` 只决定裸 `cargo run` 启动哪个程序，不限制 `cargo build`。`display-probe.exe` 是只读的显示身份诊断工具，以 JSON 输出活动显示路径、Monitor PnP 与 NVIDIA 映射，不会修改系统；`qres.exe` 是独立的分辨率命令行工具。两者都不是主程序的运行时依赖。只需正式主程序时必须显式使用 `--bin valstretch`。
+- 本 package 除 `valstretch` 外还有 Cargo 自动从 `src/bin/*.rs` 发现的 `display-probe` 二进制 target。未指定 `--bin` 的 `cargo build` 会构建所有适用的二进制，因此会在对应的 `target/<profile>/` 下同时生成 `display-probe.exe`；`default-run = "valstretch"` 只决定裸 `cargo run` 启动哪个程序，不限制 `cargo build`。`display-probe.exe` 是只读的显示身份诊断工具，以 JSON 输出活动显示路径、Monitor PnP 与 NVIDIA 映射，不会修改系统，也不是主程序的运行时依赖。只需正式主程序时必须显式使用 `--bin valstretch`。
 - `[profile.release]` 为日常验证优化：关闭 LTO、8 个 codegen unit、开启增量编译；`[profile.dist]` 才是发布配置：fat LTO、单 codegen unit、关闭增量编译。需降低编译并行压力时给 Cargo 加 `--jobs 1`。
 - `scripts\release.cmd` 始终构建 `dist` profile，并从 `target\dist` 打包；构建阶段未指定 `--bin`，所以会顺带构建上述辅助工具，但发布包只收录 `valstretch.exe`。`-Jobs N` 同时传给测试和构建，`0` / 省略表示 Cargo 默认并行度。`-Pack` 期待 `target\dist\valstretch.vmp.exe`。CMD 入口检查 Cargo、ZIP 和 SHA-256 工具的退出码，不得失败后继续打包旧 exe。
 - 在 Linux/WSL 上直接 `cargo build`（带 GUI）会因 `fontconfig`（slint 依赖）失败。用 `--no-default-features --lib` 或交叉 `check` 绕过；`RUST_FONTCONFIG_DLOPEN=1` 对当前 slint 版本无效，不要用它。
