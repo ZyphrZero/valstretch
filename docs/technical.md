@@ -290,7 +290,7 @@ FullscreenMode=1
 
 Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子更新。Windows 安全软件或只读扫描句柄短暂占用目标文件时，仅对 `ACCESS_DENIED`、`SHARING_VIOLATION` 和 `LOCK_VIOLATION` 做最长 2 秒的条件重试；文件可替换后立即继续，其他错误立即进入恢复。
 
-开启前同步预检管理员权限、三个互斥事务域、稳定目标模式，以及至少一个已检测到且可自动修正通过的区服配置。配置修正失败会保留具体文件与系统错误并阻止开启；配置准备完成后才创建或复用 `1280x882` 引导模式。引导模式按当前主显示器刷新率发布到 Windows 模式目录后与目标一起精确验证。预检结束直接把最终模式目录交给 UI，运行期间禁止异步目录刷新。
+开启前同步预检管理员权限、自动 Monitor journal 与两个手动状态域的冲突、稳定目标模式，以及至少一个已检测到且可自动修正通过的区服配置。配置修正失败会保留具体文件与系统错误并阻止开启；配置准备完成后才创建或复用 `1280x882` 引导模式。引导模式按当前主显示器刷新率发布到 Windows 模式目录后与目标一起精确验证。预检结束直接把最终模式目录交给 UI，运行期间禁止异步目录刷新。
 
 检测到游戏进程后，状态机先从进程路径显式识别区服。国服使用该进程解析出的 `live_root`，国际服使用已检测的本地配置目录；未知布局明确失败，不默认区服，也不在两区目录间 fallback。通过对应区服配置复检后，状态机枚举全部 present Monitor，并要求它们都处于 started 状态。Monitor 自动模式会自行禁用和恢复设备；若用户已在设备管理器中手动禁用任一 Monitor，本局会在创建 journal、启动 watchdog 或改变显示状态之前失败，错误明确要求先重新启用全部 Monitor、完全退出 VALORANT 后重新启动游戏。门禁通过后仍不会立即禁用 Monitor：必须先等待该 PID 创建可见、非最小化且客户区稳定的顶层游戏窗口。精确应用并回读验证 `1280x882` 后，状态机还会等待游戏窗口客户区连续三次精确采用 `1280x882`，执行 `DwmFlush`，并重新读取 Windows 模式确认设备名、宽高、色深和刷新率仍精确匹配。随后进入持久化的 `WaitingForGuideDelay` 阶段，按 `monitor_auto_guide_delay_ms` 停留后才切换最终目标。停留等待按短间隔检查游戏退出与自动模式停止信号；60 秒窗口就绪超时和 15 秒引导采用超时只作为失败上限。窗口未就绪、未采用引导模式、游戏提前退出或用户停止时不调用目标模式并立即走完整恢复。
 
@@ -306,8 +306,8 @@ Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `M
 
 1. **Monitor 设备状态**：用户可在 APP 内显式“禁用监视器”或“开启监视器”。禁用时只记录并处理本次操作前处于 started 状态的 present Monitor，恢复时按逆序重新开启。
 2. **驱动自定义模式**：用户可同时选择 1440×1080、1280×960、1980×1440 三个预设，并可勾选一组自定义宽、高和整数刷新率，再批量写入当前主显示对应的 NVIDIA/AMD 驱动。预设沿用当前主显示器刷新率，自定义项使用输入的 `1..=1000Hz`；只有宽、高和刷新率都相同才视为重复，同一分辨率的不同刷新率可分别创建。批量中任一项失败会逆序删除本批已创建项。
-3. **桌面模式**：切换驱动模式前只在第一次保存完整原模式；后续切换不覆盖。Monitor 开启、APP 正常退出或崩溃恢复都不会自动改回桌面分辨率。用户可点击“恢复原始分辨率”按完整快照恢复并清理记录；若外部已经把桌面恢复到真正的日常模式，而状态文件仍保存了错误或过期还原点，则必须在确认框同时核对已保存模式与当前模式，再用“将当前设为原始分辨率”清理记录。后者校验同一 GDI 显示源以及两个 Monitor journal 均为空，只删除 `manual-display-state.json`，绝不切换桌面模式；下一次手动切换或自动游戏周期会以当前模式重新建立完整恢复快照。
-4. **全局快捷键**：每个已创建或登记的可应用模式最多绑定一个快捷键，绑定通过稳定模式 ID 跟随模式，不受拖动排序、刷新目录或重启影响。快捷键触发与列表“应用”按钮复用 `manual_display_state::switch_primary_mode(mode_id)`，只切换主显示器的分辨率、色深和刷新率并维护原模式快照，不改写 VALORANT ini，也不提交 NVIDIA 缩放设置。
+3. **桌面模式**：切换驱动模式前只在第一次保存完整原模式；后续切换不覆盖。Monitor 开启、APP 正常退出或崩溃恢复都不会自动改回桌面分辨率。用户只能点击“恢复原始分辨率”按完整快照恢复并清理记录；应用不提供将当前模式重设为原始模式或直接清除快照的入口。恢复失败必须明确报错，不按分辨率大小或所谓原生模式猜测新的恢复基准。
+4. **全局快捷键**：每个已创建或登记的可应用模式最多绑定一个快捷键，绑定通过稳定模式 ID 跟随模式，不受拖动排序、刷新目录或重启影响。快捷键触发与列表“应用”按钮复用 `manual_display_state::switch_primary_mode(mode_id, active_transaction_id)`，只切换主显示器的分辨率、色深和刷新率并维护原模式快照，不改写 VALORANT ini，也不提交 NVIDIA 缩放设置。存在手动 Monitor journal 时，只有当前进程持有的活动 handle 与 journal 事务 ID 一致且阶段为 `Active` 才允许切换；遗留、错配和阶段异常全部明确拒绝。
 
 `EnumDisplaySettingsW` 返回的 Windows/PC 模式只作为创建时的隐藏查重来源，不会在刷新时全量展示。用户在 ValStretch 中选择预设时，若 Windows 已有相同宽高、色深和刷新率的模式，则验证其精确 `DEVMODEW` 可应用并把这一项登记到驱动模式目录，不再向 NVAPI/ADL 重复提交 custom mode；未被用户选择的其他 PC 模式不进入目录。复用项应用时直接切换已验证的精确 Windows `DEVMODEW`，不进入只适用于 NVIDIA/AMD custom catalog 的发布流程；从 ValStretch 列表移除时只注销引用，不删除驱动中的实际模式。UI 将这些可操作项统一列在“可应用分辨率”下；默认按创建/登记顺序倒序排列，最新模式在顶部，用户拖拽后的顺序写入独立状态文件并跨刷新、重启保留，之后新增模式仍自动插到顶部。当前主显示器的宽高和刷新率与某项一致时，该项显示“使用中”标识，刷新率匹配允许 `0.05Hz` 的驱动上报误差。标记为“使用中”的项会同时禁用应用和删除按钮，删除 API 也会在刷新主显示器状态后拒绝删除或注销当前模式。
 
@@ -502,10 +502,10 @@ cargo build --profile dist
 
 ```text
 monitor_auto_target_mode_id  # 用户明确选择的稳定驱动模式 ID
-monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 1000ms，范围 100..=30000ms
+monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms，范围 100..=30000ms
 ```
 
-旧版本写入的 `monitor_auto_region` 仍保留在严格设置 schema 中，避免现有设置文件出现未知字段。加载器继续接受并校验历史值，但不会把它传入 Slint；UI、开启门禁和运行时选路均不读取它，下一次正常 UI 设置持久化时统一写回 `0`。目标 ID 首次升级默认为空，不从旧宽高或现有同尺寸模式推断。引导停留时间缺失时补齐为 `1000ms`，UI 以 `100ms` 为步进调整，自动模式运行期间锁定。已保存的路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，加载时会关闭 `auto_mode` 并回写；应用启动恢复自动状态时还会重新执行管理员、配置、模式和事务预检，失败后同样关闭并保存。
+旧版本写入的 `monitor_auto_region` 仍保留在严格设置 schema 中，避免现有设置文件出现未知字段。加载器继续接受并校验历史值，但不会把它传入 Slint；UI、开启门禁和运行时选路均不读取它，下一次正常 UI 设置持久化时统一写回 `0`。目标 ID 首次升级默认为空，不从旧宽高或现有同尺寸模式推断。引导停留时间缺失时补齐为 `3000ms`，UI 以 `100ms` 为步进调整，自动模式运行期间锁定。已保存的路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，加载时会关闭 `auto_mode` 并回写；应用启动恢复自动状态时还会重新执行管理员、配置、模式和事务预检，失败后同样关闭并保存。
 
 路线 1 使用六个互不替代的状态文件：
 
@@ -518,7 +518,7 @@ monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 1000ms
 %APPDATA%\valstretch\manual-display-state.json
 ```
 
-`monitor-disable-transaction.json` 只服务手动 Monitor 路线并保存原设备状态。`monitor-disable-auto-transaction.json` 只服务自动周期，保存事务 ID、游戏 PID、阶段、Monitor 状态、完整原始显示快照以及精确引导/目标模式；严格禁止包含任何 VALORANT INI 路径、内容或备份。两个 Monitor journal 与 `manual-display-state.json` 互斥，恢复完成前禁止新事务覆盖现场。自动 journal 的独立 watchdog 在 ValStretch 崩溃后按“逆序启用 Monitor，再恢复桌面模式”恢复。
+`monitor-disable-transaction.json` 只服务手动 Monitor 路线并保存原设备状态。`monitor-disable-auto-transaction.json` 只服务自动周期，保存事务 ID、游戏 PID、阶段、Monitor 状态、完整原始显示快照以及精确引导/目标模式；严格禁止包含任何 VALORANT INI 路径、内容或备份。自动 Monitor journal 与手动 Monitor journal、`manual-display-state.json` 互斥。当前进程正常持有的 `Active` 手动 Monitor journal 可与 `manual-display-state.json` 共存，应用模式时必须核对事务 ID；没有匹配活动 handle 的遗留 journal 会阻止切换。两种 watchdog 复用当前主程序，最多等待 15 秒完成冷启动握手，未就绪时严格中止事务，不会在缺少恢复进程时继续。自动 journal 的独立 watchdog 在 ValStretch 崩溃后按“逆序启用 Monitor，再恢复桌面模式”恢复。
 
 `custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v1 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除 NVIDIA App 或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次手动桌面模式切换前的完整快照；显式恢复成功后删除。用户确认采用当前桌面模式时也会删除该文件，但只允许当前快照与已保存快照属于同一 GDI 显示源，且手动/自动 Monitor journal 均不存在；该操作不调用任何显示模式切换 API。
 

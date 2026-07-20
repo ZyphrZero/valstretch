@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// 自动模式进程轮询间隔的默认值（毫秒）。
 pub const DEFAULT_POLL_INTERVAL_MS: u32 = 250;
 /// Monitor 自动路线在引导模式稳定后的默认停留时间（毫秒）。
-pub const DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS: u32 = 1000;
+pub const DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS: u32 = 3000;
 /// Monitor 自动路线引导模式停留时间下限（毫秒）。
 pub const MIN_MONITOR_AUTO_GUIDE_DELAY_MS: u32 = 100;
 /// Monitor 自动路线引导模式停留时间上限（毫秒）。

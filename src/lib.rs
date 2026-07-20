@@ -234,13 +234,44 @@ mod ui_contract_tests {
         ));
 
         let switch = MAIN
-            .split_once("fn switch_driver_mode_async(ui: &AppWindow, mode_id: String) {")
+            .split_once("fn switch_driver_mode_async(")
             .unwrap()
             .1
             .split_once("fn refresh_driver_modes_async")
             .unwrap()
             .0;
         assert!(switch.contains("if !manual_driver_hotkeys_enabled(ui)"));
+    }
+
+    #[test]
+    fn manual_monitor_disable_runs_off_ui_thread_and_rejects_reentry() {
+        let handler = MAIN
+            .split_once("ui.on_disable_monitors(move || {")
+            .unwrap()
+            .1
+            .split_once("ui.on_enable_monitors")
+            .unwrap()
+            .0;
+
+        assert!(handler.contains("ui.get_driver_mode_busy()"));
+        assert!(handler.contains("std::thread::spawn(move ||"));
+        assert!(handler.contains("upgrade_in_event_loop"));
+        assert!(handler.contains("format!(\"{error:#}\")"));
+    }
+
+    #[test]
+    fn manual_display_switch_passes_the_active_monitor_transaction_identity() {
+        let switch = MAIN
+            .split_once("fn switch_driver_mode_async(")
+            .unwrap()
+            .1
+            .split_once("fn refresh_driver_modes_async")
+            .unwrap()
+            .0;
+
+        assert!(switch.contains("monitor_disable_slot: &ManualMonitorSlot"));
+        assert!(switch.contains("active.journal().transaction_id.clone()"));
+        assert!(switch.contains("active_manual_monitor_transaction_id.as_deref()"));
     }
 
     #[test]
@@ -384,7 +415,7 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn driver_mode_actions_expose_confirmed_current_mode_adoption() {
+    fn driver_mode_actions_only_expose_creation_and_restoration() {
         let actions = APP_WINDOW
             .split_once("mode-actions-row := HorizontalLayout")
             .unwrap()
@@ -397,38 +428,15 @@ mod ui_contract_tests {
         assert!(actions.contains("create-modes-button := ActionButton"));
         assert!(actions.contains("restore-mode-button := ActionButton"));
         assert_eq!(actions.matches("horizontal-stretch: 1;").count(), 2);
-        assert!(actions.contains(
-            "if root.original-mode-available: adopt-current-mode-button := ActionButton"
-        ));
-        assert!(actions.contains("clicked => { root.adopt-current-dialog-visible = true; }"));
-        assert!(APP_WINDOW.contains(
-            "y: 216px + root.driver-manager-mode-offset + root.manual-display-action-offset;"
-        ));
-        assert!(APP_WINDOW.contains(
-            "property <length> manual-display-action-offset: root.original-mode-available ? 42px : 0px;"
-        ));
-    }
-
-    #[test]
-    fn adopting_current_mode_requires_confirmation_and_stays_topmost() {
-        let dialog = APP_WINDOW
-            .split_once("if root.adopt-current-dialog-visible: Dialog")
-            .unwrap()
-            .1;
-
-        assert!(dialog.contains("root.saved-original-mode-label"));
-        assert!(dialog.contains("root.current-display-mode-label"));
-        assert!(dialog.contains("root.adopt-current-display-mode();"));
-        assert!(dialog.contains("root.adopt-current-dialog-visible = false;"));
+        assert!(!actions.contains("adopt-current"));
+        assert!(APP_WINDOW.contains("y: 216px + root.driver-manager-mode-offset;"));
         assert!(
-            APP_WINDOW
-                .find("if root.adopt-current-dialog-visible: Dialog")
-                .unwrap()
-                > APP_WINDOW.find("if root.need-dir-hint: Dialog").unwrap()
+            APP_WINDOW.contains("height: parent.height - 216px - root.driver-manager-mode-offset;")
         );
-        assert!(MAIN.contains("ui.on_adopt_current_display_mode(move ||"));
-        assert!(MAIN.contains("manual_display_state::adopt_current_mode_as_original()?"));
-        assert!(MAIN.contains("if ui.get_driver_mode_busy() || ui.get_auto_mode()"));
+        assert!(!APP_WINDOW.contains("adopt-current"));
+        assert!(!MAIN.contains("adopt_current"));
+        assert!(!ZH_CN.contains("adopt_current"));
+        assert!(!ZH_CN.contains("current_display_adopt"));
     }
 
     #[test]
@@ -460,10 +468,7 @@ mod ui_contract_tests {
         let directory_hint = APP_WINDOW
             .split_once("if root.need-dir-hint: Dialog")
             .unwrap()
-            .1
-            .split_once("if root.adopt-current-dialog-visible: Dialog")
-            .unwrap()
-            .0;
+            .1;
         assert!(directory_hint.contains("root.need-dir-hint = false;"));
         assert!(directory_hint.contains("root.advanced-page = true;"));
     }
@@ -734,6 +739,8 @@ mod ui_contract_tests {
         assert!(APP_WINDOW.contains(
             "out property <float> required-height: (toast.content-height + 20px) / 1px;"
         ));
+        assert!(APP_WINDOW.contains("height: root.required-height * 1px;"));
+        assert!(APP_WINDOW.contains("out property <float> layout-height: root.height / 1px;"));
         assert!(MAIN.contains("toast.get_required_height().max(TOAST_HEIGHT)"));
         assert!(
             MAIN.contains("show_toast_win(pos, screen_w as i32, screen_h as i32, toast_height)")
@@ -761,7 +768,7 @@ mod ui_contract_tests {
         assert!(!close_button.contains("vertical-stretch: 0;"));
         assert!(close_button.contains("vertical-alignment: center;"));
         assert!(APP_WINDOW.contains("width: 420px;"));
-        assert!(APP_WINDOW.contains("height: 76px;"));
+        assert!(!APP_WINDOW.contains("height: 76px;"));
         assert!(APP_WINDOW.contains("callback hover-state-changed(bool);"));
         assert!(
             MAIN.contains("wait_for_toast_timeout(&gen_reveal, myg, &hovered_reveal, duration)")
@@ -988,10 +995,9 @@ mod ui_contract_tests {
             .unwrap()
             .0;
 
-        assert!(MAIN
-            .contains("monitor_disable_slot: &'a Rc<RefCell<Option<ActiveMonitorDisableRoute>>>"));
+        assert!(MAIN.contains("monitor_disable_slot: &'a ManualMonitorSlot"));
         let take = enable
-            .find("let manual_route = monitor_disable_slot.borrow_mut().take();")
+            .find("let manual_route = lock_manual_monitor_slot(monitor_disable_slot).take();")
             .unwrap();
         let restore = enable.find("active.restore()").unwrap();
         let auto_start = enable.find("MonitorDisableAuto::start").unwrap();
@@ -999,7 +1005,7 @@ mod ui_contract_tests {
 
         assert!(enable.contains("ui.set_monitor_route_active(false);"));
         assert!(enable.contains("runtime.monitor_auto_manual_route_restored"));
-        assert!(enable.contains("*monitor_disable_slot.borrow_mut() = Some(active);"));
+        assert!(enable.contains("*lock_manual_monitor_slot(monitor_disable_slot) = Some(active);"));
         assert!(enable.contains("ui.set_monitor_route_active(true);"));
         assert!(enable.contains("runtime.monitor_auto_manual_route_restore_failed"));
         assert!(ZH_CN.contains(
@@ -1009,8 +1015,10 @@ mod ui_contract_tests {
 
     #[test]
     fn monitor_auto_locks_every_mode_and_path_mutation_surface() {
-        assert!(APP_WINDOW.contains("enabled: !root.monitor-auto-locked;\n                            clicked => { root.refresh-driver-modes(); }"));
-        assert!(APP_WINDOW.contains("enabled: !root.monitor-route-active && !root.auto-mode;"));
+        assert!(APP_WINDOW.contains("can-refresh: !root.monitor-auto-locked;"));
+        assert!(APP_WINDOW.contains(
+            "enabled: !root.monitor-route-active\n                                        && !root.auto-mode\n                                        && !root.driver-mode-busy;"
+        ));
         assert!(
             APP_WINDOW.contains("enabled: !root.auto-configuring && !root.monitor-auto-locked;")
         );
@@ -1104,7 +1112,7 @@ mod ui_contract_tests {
 
     #[test]
     fn monitor_auto_guide_delay_is_persisted_configurable_and_locked_while_active() {
-        assert!(APP_WINDOW.contains("in-out property <int> monitor-auto-guide-delay-ms: 1000;"));
+        assert!(APP_WINDOW.contains("in-out property <int> monitor-auto-guide-delay-ms: 3000;"));
         let delay_control = APP_WINDOW
             .split_once("text: root.t(\"monitor_auto.guide_delay_label\");")
             .unwrap()
@@ -1177,6 +1185,81 @@ mod ui_contract_tests {
             .unwrap();
         let spin_box = delay_row.find("CompactSpinBox {").unwrap();
         assert!(label < tips && tips < spacer && spacer < spin_box);
+    }
+
+    #[test]
+    fn refresh_buttons_share_one_busy_spinner_and_auto_refresh_scope() {
+        let region_status = APP_WINDOW
+            .split_once("if root.mode == 0: RegionStatusSwitch {")
+            .unwrap()
+            .1
+            .split_once("if root.mode == 0: HorizontalLayout {")
+            .unwrap()
+            .0;
+        assert!(region_status.contains("detecting: root.auto-configuring;"));
+        assert!(region_status.contains("detecting-label: root.t(\"advanced.detecting\");"));
+
+        assert_eq!(APP_WINDOW.matches("RefreshIconButton {").count(), 1);
+        let refresh_button = APP_WINDOW
+            .split_once("RefreshIconButton {")
+            .unwrap()
+            .1
+            .split_once("\n                        }")
+            .unwrap()
+            .0;
+        assert!(refresh_button.contains("busy: root.driver-mode-busy\n                                || (root.mode == 0 && root.auto-configuring);"));
+        assert!(refresh_button.contains("if root.mode == 0 {"));
+        assert!(refresh_button.contains("root.refresh-monitor-auto-config();"));
+        assert!(refresh_button.contains("root.refresh-driver-modes();"));
+
+        let guide_row = APP_WINDOW
+            .split_once("text: root.t(root.monitor-auto-guide-status-key);")
+            .unwrap()
+            .1
+            .split_once("if root.mode == 0: monitor-auto-guide-delay-row")
+            .unwrap()
+            .0;
+        assert!(!guide_row.contains("E72C"));
+        assert!(!guide_row.contains("refresh-monitor-auto-config"));
+
+        assert!(COMPONENTS.contains("in property <bool> detecting: false;"));
+        assert!(COMPONENTS.contains(
+            "text: root.detecting ? root.detecting-label\n                    : (ready ? root.detected-label : root.not-detected-label);"
+        ));
+        assert!(COMPONENTS.contains("in property <bool> spinning: false;"));
+        assert!(COMPONENTS.contains("if !root.spinning: Text {"));
+        assert!(COMPONENTS.contains("if root.spinning: spinning-indicator := Path {"));
+        assert!(COMPONENTS
+            .contains("private property <float> start: 1 * mod(animation-tick(), 800ms) / 800ms;"));
+        assert!(!COMPONENTS.contains("transform-rotation: root.spinning"));
+        assert!(COMPONENTS.contains("export component RefreshIconButton inherits IconButton {"));
+        assert!(COMPONENTS.contains("in property <bool> busy: false;"));
+        assert!(COMPONENTS.contains("enabled: root.can-refresh && !root.busy;"));
+        assert!(COMPONENTS.contains("spinning: root.busy;"));
+
+        let refresh_handler = MAIN
+            .split_once("ui.on_refresh_monitor_auto_config(move || {")
+            .unwrap()
+            .1
+            .split_once("ui.on_set_monitor_auto_target")
+            .unwrap()
+            .0;
+        assert!(refresh_handler.contains("refresh_monitor_auto_page_async(&ui);"));
+
+        let combined_refresh = MAIN
+            .split_once("fn refresh_monitor_auto_page_async(ui: &AppWindow) {")
+            .unwrap()
+            .1
+            .split_once("fn refresh_driver_modes_async")
+            .unwrap()
+            .0;
+        assert!(combined_refresh.contains("ui.set_auto_configuring(true);"));
+        assert!(combined_refresh.contains("ui.set_driver_mode_busy(true);"));
+        assert!(combined_refresh.contains("load_driver_mode_snapshot()"));
+        assert!(combined_refresh.contains("config::discover_cn_install_root()"));
+        assert!(combined_refresh.contains("config::discover_intl_install_root()"));
+        assert!(combined_refresh.contains("ui.set_auto_configuring(false);"));
+        assert!(combined_refresh.contains("ui.set_driver_mode_busy(false);"));
     }
 
     #[test]

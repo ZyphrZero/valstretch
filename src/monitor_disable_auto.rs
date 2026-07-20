@@ -34,7 +34,8 @@ const GAME_WINDOW_STABLE_SAMPLES: usize = 3;
 const CONFIG_MANAGER_PROBLEM_DISABLED: u32 = 22;
 const AUTO_TARGET_REQUIRED_GUIDANCE: &str = "所选自动目标已不存在或不可用。请先创建需要的拉伸分辨率，再在“可应用分辨率”列表中点击“设为目标”；1280x882 是引导分辨率";
 #[cfg(windows)]
-const WATCHDOG_READY_TIMEOUT: Duration = Duration::from_secs(3);
+// 看门狗复用主程序，冷启动需覆盖 Windows 安全扫描；超时后仍严格中止事务。
+const WATCHDOG_READY_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(windows)]
 const JOURNAL_REPLACE_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(windows)]

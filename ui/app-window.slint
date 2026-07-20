@@ -1,6 +1,6 @@
 import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, CompactCheckBox, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, SelectableLogView, Tips, TipsOverlayState, TipsOverlay, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
+import { ActionButton, CompactCheckBox, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, RefreshIconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, SelectableLogView, Tips, TipsOverlayState, TipsOverlay, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
 
 // 分辨率预设：宽 / 高。
 struct Preset {
@@ -218,14 +218,13 @@ export component AppWindow inherits Window {
     in-out property <bool> monitor-route-active: false;
     in-out property <bool> driver-mode-busy: false;
     in-out property <string> monitor-auto-target-mode-id;
-    in-out property <int> monitor-auto-guide-delay-ms: 1000;
+    in-out property <int> monitor-auto-guide-delay-ms: 3000;
     in property <string> monitor-auto-phase-key: "monitor_auto.phase_disabled";
     in property <string> monitor-auto-guide-status-key: "monitor_auto.guide_missing";
     in property <bool> monitor-auto-guide-ready: false;
     in property <bool> monitor-auto-target-valid: false;
     property <bool> monitor-auto-locked: root.resolution-route == 1 && root.auto-mode;
     property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;
-    property <length> manual-display-action-offset: root.original-mode-available ? 42px : 0px;
     in property <string> driver-target-text: root.t("home.driver_target_unknown");
     in property <[DriverModeRow]> driver-mode-rows;
     property <int> driver-mode-drag-source: -1;
@@ -248,9 +247,6 @@ export component AppWindow inherits Window {
     in-out property <bool> preset-1280-960-selected: false;
     in-out property <bool> preset-1980-1440-selected: false;
     in-out property <bool> original-mode-available: false;
-    in-out property <string> saved-original-mode-label: root.original-res;
-    in-out property <string> current-display-mode-label: root.current-res;
-    in-out property <bool> adopt-current-dialog-visible: false;
     in-out property <bool> external-delete-visible: false;
     in-out property <string> external-delete-id;
     in-out property <string> external-delete-label;
@@ -306,7 +302,6 @@ export component AppWindow inherits Window {
     callback sync-driver-hotkeys();
     callback remove-deleted-driver-hotkey(string) -> bool;
     callback restore-original-display-mode();
-    callback adopt-current-display-mode();
     callback disable-monitors();
     callback enable-monitors();
     callback refresh-monitor-auto-config();
@@ -1082,11 +1077,20 @@ export component AppWindow inherits Window {
                             overflow: elide;
                             horizontal-stretch: 1;
                         }
-                        if !root.driver-mode-busy: IconButton {
-                            icon: "\u{E72C}";
-                            label: root.t("home.refresh_modes");
-                            enabled: !root.monitor-auto-locked;
-                            clicked => { root.refresh-driver-modes(); }
+                        RefreshIconButton {
+                            label: root.mode == 0
+                                ? root.t("monitor_auto.redetect")
+                                : root.t("home.refresh_modes");
+                            can-refresh: !root.monitor-auto-locked;
+                            busy: root.driver-mode-busy
+                                || (root.mode == 0 && root.auto-configuring);
+                            clicked => {
+                                if root.mode == 0 {
+                                    root.refresh-monitor-auto-config();
+                                } else {
+                                    root.refresh-driver-modes();
+                                }
+                            }
                         }
                     }
 
@@ -1179,6 +1183,8 @@ export component AppWindow inherits Window {
                         options: root.config-region-options;
                         detected-label: root.detected-label;
                         not-detected-label: root.not-detected-label;
+                        detecting-label: root.t("advanced.detecting");
+                        detecting: root.auto-configuring;
                         cn-ready: root.config-ready-cn;
                         intl-ready: root.config-ready-intl;
                     }
@@ -1197,12 +1203,6 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                             overflow: elide;
-                        }
-                        IconButton {
-                            icon: "\u{E72C}";
-                            label: root.t("monitor_auto.redetect");
-                            enabled: !root.monitor-auto-locked && !root.driver-mode-busy;
-                            clicked => { root.refresh-monitor-auto-config(); }
                         }
                     }
 
@@ -1389,22 +1389,11 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.original-mode-available: adopt-current-mode-button := ActionButton {
+                    mode-list-scroll := ScrollView {
                         x: 0px;
                         y: 216px + root.driver-manager-mode-offset;
                         width: 100%;
-                        height: 34px;
-                        text: root.t("home.adopt_current_as_original");
-                        icon: "\u{E73E}";
-                        enabled: !root.driver-mode-busy && !root.monitor-auto-locked;
-                        clicked => { root.adopt-current-dialog-visible = true; }
-                    }
-
-                    mode-list-scroll := ScrollView {
-                        x: 0px;
-                        y: 216px + root.driver-manager-mode-offset + root.manual-display-action-offset;
-                        width: 100%;
-                        height: parent.height - 216px - root.driver-manager-mode-offset - root.manual-display-action-offset;
+                        height: parent.height - 216px - root.driver-manager-mode-offset;
 
                         Rectangle {
                             width: mode-list-scroll.visible-width;
@@ -1902,7 +1891,9 @@ export component AppWindow inherits Window {
                                     width: 100%;
                                     options: root.resolution-route-options;
                                     current <=> root.resolution-route;
-                                    enabled: !root.monitor-route-active && !root.auto-mode;
+                                    enabled: !root.monitor-route-active
+                                        && !root.auto-mode
+                                        && !root.driver-mode-busy;
                                 }
                             }
 
@@ -3243,54 +3234,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    // 该确认框最后绘制，确保清除手动显示还原点时始终位于同窗口最高层。
-    if root.adopt-current-dialog-visible: Dialog {
-        card-width: root.width - 48px;
-        card-height: 236px;
-        dismissed => { root.adopt-current-dialog-visible = false; }
-
-        VerticalLayout {
-            padding: 14px;
-            spacing: 10px;
-            Text {
-                text: root.t("home.adopt_current_title");
-                color: Theme.text-primary;
-                font-size: Theme.fs-h2;
-                font-weight: 700;
-                font-family: Theme.font-family;
-            }
-            Text {
-                text: root.ta("home.adopt_current_body", [
-                    root.saved-original-mode-label,
-                    root.current-display-mode-label,
-                ]);
-                color: Theme.text-secondary;
-                font-size: Theme.fs-small;
-                font-family: Theme.font-family;
-                wrap: word-wrap;
-                vertical-stretch: 1;
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                ActionButton {
-                    text: root.t("home.cancel_adopt_current");
-                    horizontal-stretch: 1;
-                    clicked => { root.adopt-current-dialog-visible = false; }
-                }
-                ActionButton {
-                    text: root.t("home.confirm_adopt_current");
-                    icon: "\u{E73E}";
-                    kind: "primary";
-                    horizontal-stretch: 1;
-                    clicked => {
-                        root.adopt-current-dialog-visible = false;
-                        root.adopt-current-display-mode();
-                    }
-                }
-            }
-        }
-    }
-
     // Tips 的唯一绘制面：声明在所有页面和 Dialog 之后，始终位于同窗口最高层。
     TipsOverlay {}
 
@@ -3304,13 +3247,14 @@ export component ToastWindow inherits Window {
     always-on-top: true;
     title: "VS-Toast";
     width: 420px;
-    height: 76px;
+    height: root.required-height * 1px;
 
     in property <string> text;
     in property <ToastKind> kind: info;
     in-out property <bool> shown: false;
     // Rust 读取该逻辑像素高度，同时调整 Slint 与原生 HWND，避免换行内容被窗口裁切。
     out property <float> required-height: (toast.content-height + 20px) / 1px;
+    out property <float> layout-height: root.height / 1px;
     out property <bool> hovered: toast.hovered;
     callback dismiss();
     callback hover-state-changed(bool);

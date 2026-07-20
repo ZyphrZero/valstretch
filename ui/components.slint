@@ -915,6 +915,7 @@ export component IconButton inherits Rectangle {
     in property <bool> active: false;     // 选中态：主色软底
     in property <bool> accent: false;     // 强调按钮：常态使用品牌红
     in property <bool> force-idle: false;
+    in property <bool> spinning: false;
     in property <length> icon-size: 14px;
     callback clicked();
 
@@ -925,6 +926,10 @@ export component IconButton inherits Rectangle {
     border-radius: 6px;
     opacity: root.enabled ? 1.0 : 0.45;
     property <bool> hovered: touch.has-hover && root.enabled && !root.force-idle;
+    property <color> icon-color: root.spinning ? Theme.accent
+        : !root.enabled ? Theme.text-muted
+        : (root.danger && root.hovered) ? #ffffff
+        : (root.active || root.accent ? Theme.accent : Theme.text-secondary);
     background: root.hovered
         ? (root.danger ? #e81123 : Theme.hover-bg)
         : (root.active ? Theme.accent-soft : transparent);
@@ -934,17 +939,56 @@ export component IconButton inherits Rectangle {
 
     // 让 Text 占满整个按钮矩形再做对齐，避免字体度量超出 ascent 时被裁切（Segoe Fluent Icons 的
     // 齿轮 / 关于 / 关闭等字形偏高，原先靠 vertical-alignment 在小高度按钮里会出现顶部 / 底部缺一像素）。
-    Text {
+    if !root.spinning: Text {
         width: 100%;
         height: 100%;
         text: root.icon;
         font-family: Theme.icon-font;
         font-size: root.icon-size;
-        color: !root.enabled ? Theme.text-muted
-            : (root.danger && root.hovered) ? #ffffff
-            : (root.active || root.accent ? Theme.accent : Theme.text-secondary);
+        color: root.icon-color;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+
+    if root.spinning: spinning-indicator := Path {
+        private property <float> radius: 42;
+        private property <float> center: 50;
+        private property <float> start: 1 * mod(animation-tick(), 800ms) / 800ms;
+        private property <float> progress: 0.72;
+
+        x: (root.width - root.icon-size) / 2;
+        y: (root.height - root.icon-size) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.icon-color;
+        stroke-width: 2px;
+
+        MoveTo {
+            x: spinning-indicator.center
+                - spinning-indicator.radius * sin(-(spinning-indicator.start - 0.001) * 360deg);
+            y: spinning-indicator.center
+                - spinning-indicator.radius * cos(-(spinning-indicator.start - 0.001) * 360deg);
+        }
+        LineTo {
+            x: spinning-indicator.center
+                - spinning-indicator.radius * sin(-spinning-indicator.start * 360deg);
+            y: spinning-indicator.center
+                - spinning-indicator.radius * cos(-spinning-indicator.start * 360deg);
+        }
+        ArcTo {
+            radius-x: spinning-indicator.radius;
+            radius-y: spinning-indicator.radius;
+            x: spinning-indicator.center
+                - spinning-indicator.radius
+                    * sin(-(spinning-indicator.start + spinning-indicator.progress) * 360deg);
+            y: spinning-indicator.center
+                - spinning-indicator.radius
+                    * cos(-(spinning-indicator.start + spinning-indicator.progress) * 360deg);
+            sweep: true;
+            large-arc: true;
+        }
     }
 
     touch := TouchArea {
@@ -964,6 +1008,16 @@ export component IconButton inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.label != "" ? root.label : root.icon;
+}
+
+// 刷新入口：忙碌期间保留按钮位置并显示软件渲染 Spinner，避免异步刷新时布局跳动。
+export component RefreshIconButton inherits IconButton {
+    in property <bool> busy: false;
+    in property <bool> can-refresh: true;
+
+    icon: "\u{E72C}";
+    enabled: root.can-refresh && !root.busy;
+    spinning: root.busy;
 }
 
 // 通知类型：决定图标字形与强调色（info=品牌色 / success=绿 / warning=橙 / error=红）。
@@ -1163,6 +1217,8 @@ export component RegionStatusSwitch inherits Rectangle {
     in property <[string]> options: ["", ""];
     in property <string> detected-label: "";
     in property <string> not-detected-label: "";
+    in property <string> detecting-label: "";
+    in property <bool> detecting: false;
     in property <bool> cn-ready: false;
     in property <bool> intl-ready: false;
     callback changed(int);
@@ -1231,7 +1287,8 @@ export component RegionStatusSwitch inherits Rectangle {
                         width: 7px;
                         height: 7px;
                         border-radius: 4px;
-                        background: ready ? Theme.success : Theme.text-muted;
+                        background: root.detecting ? Theme.accent
+                            : (ready ? Theme.success : Theme.text-muted);
                         animate background { duration: Theme.motion-150; easing: ease-out; }
                     }
                 }
@@ -1248,8 +1305,10 @@ export component RegionStatusSwitch inherits Rectangle {
                 }
 
                 Text {
-                    text: ready ? root.detected-label : root.not-detected-label;
-                    color: ready ? Theme.success : Theme.text-muted;
+                    text: root.detecting ? root.detecting-label
+                    : (ready ? root.detected-label : root.not-detected-label);
+                    color: root.detecting ? Theme.accent
+                        : (ready ? Theme.success : Theme.text-muted);
                     font-size: Theme.fs-tiny;
                     font-family: Theme.font-family;
                     vertical-alignment: center;

@@ -3,6 +3,7 @@
 use crate::display::{self, AvailableDisplayMode, DisplayModeSnapshot};
 use crate::display_target::RationalRefreshRate;
 use crate::driver_modes;
+use crate::monitor_disable_route::MonitorDisablePhase;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -22,16 +23,23 @@ pub fn load_saved_original() -> Result<Option<DisplayModeSnapshot>> {
     Ok(load_state_from_path(&state_path()?)?.map(|state| state.original))
 }
 
-pub fn switch_primary_mode(mode_id: &str) -> Result<DisplayModeSnapshot> {
+pub fn switch_primary_mode(
+    mode_id: &str,
+    active_manual_monitor_transaction_id: Option<&str>,
+) -> Result<DisplayModeSnapshot> {
     if mode_id.is_empty() {
         bail!("custom mode ID 不能为空");
     }
     if crate::monitor_disable_auto::has_pending_transaction()? {
         bail!("存在尚未恢复的 Monitor 自动事务，拒绝手动切换显示模式");
     }
-    if crate::monitor_disable_route::load_pending_journal()?.is_some() {
-        bail!("存在尚未恢复的手动 Monitor 事务，拒绝切换显示模式");
-    }
+    let pending_manual_monitor = crate::monitor_disable_route::load_pending_journal()?;
+    ensure_manual_monitor_transaction_allows_switch(
+        pending_manual_monitor
+            .as_ref()
+            .map(|journal| (journal.transaction_id.as_str(), journal.phase)),
+        active_manual_monitor_transaction_id,
+    )?;
     let catalog = driver_modes::enumerate_primary_modes()?;
     let matches = catalog
         .modes
@@ -113,6 +121,30 @@ pub fn switch_primary_mode(mode_id: &str) -> Result<DisplayModeSnapshot> {
     Ok(actual)
 }
 
+fn ensure_manual_monitor_transaction_allows_switch(
+    pending: Option<(&str, MonitorDisablePhase)>,
+    active_transaction_id: Option<&str>,
+) -> Result<()> {
+    match (pending, active_transaction_id) {
+        (None, None) => Ok(()),
+        (Some((journal_id, MonitorDisablePhase::Active)), Some(active_id))
+            if journal_id == active_id =>
+        {
+            Ok(())
+        }
+        (Some((journal_id, MonitorDisablePhase::Active)), Some(active_id)) => bail!(
+            "手动 Monitor 事务 ID 不匹配：journal 为 {journal_id}，当前活动事务为 {active_id}；拒绝切换显示模式"
+        ),
+        (Some((_journal_id, phase)), Some(_active_id)) => bail!(
+            "手动 Monitor 事务阶段为 {phase:?}，不是可应用显示模式的 active 阶段；拒绝切换显示模式"
+        ),
+        (Some(_), None) => bail!("存在尚未恢复的手动 Monitor 事务，拒绝切换显示模式"),
+        (None, Some(active_id)) => bail!(
+            "当前进程持有手动 Monitor 事务 {active_id}，但 journal 不存在；拒绝切换显示模式"
+        ),
+    }
+}
+
 pub fn restore_saved_original() -> Result<DisplayModeSnapshot> {
     let path = state_path()?;
     let state = load_state_from_path(&path)?.context("没有已保存的原始显示模式")?;
@@ -120,76 +152,6 @@ pub fn restore_saved_original() -> Result<DisplayModeSnapshot> {
     fs::remove_file(&path)
         .with_context(|| format!("原始模式已恢复，但删除状态文件失败: {}", path.display()))?;
     Ok(state.original)
-}
-
-/// 将当前桌面模式确认为新的原始基准，并清除过期的手动显示事务。
-///
-/// 此操作不会切换显示模式。下一次手动切换或 Monitor 自动事务会重新从
-/// 当前桌面模式建立完整快照。
-pub fn adopt_current_mode_as_original() -> Result<DisplayModeSnapshot> {
-    let path = state_path()?;
-    let state = load_state_from_path(&path)?.context("没有待处理的手动显示模式事务")?;
-
-    ensure_adoption_transactions_clear(
-        crate::monitor_disable_route::load_pending_journal()?.is_some(),
-        crate::monitor_disable_auto::has_pending_transaction()?,
-    )?;
-    let catalog = driver_modes::enumerate_primary_modes()?;
-    if !state
-        .original
-        .gdi_device_name
-        .eq_ignore_ascii_case(&catalog.target.gdi_device_name)
-    {
-        bail!(
-            "当前主显示器为 {}，已保存的还原点属于 {}；拒绝清除其他显示源的还原点",
-            catalog.target.gdi_device_name,
-            state.original.gdi_device_name
-        );
-    }
-    let current = display::get_display_mode(&catalog.target.gdi_device_name)?;
-
-    // 显示查询与状态文件删除之间再次检查，避免覆盖刚开始的 Monitor 事务。
-    ensure_adoption_transactions_clear(
-        crate::monitor_disable_route::load_pending_journal()?.is_some(),
-        crate::monitor_disable_auto::has_pending_transaction()?,
-    )?;
-    adopt_current_mode_at_path(&path, &current)
-}
-
-fn ensure_adoption_transactions_clear(
-    manual_monitor_pending: bool,
-    monitor_auto_pending: bool,
-) -> Result<()> {
-    if manual_monitor_pending {
-        bail!("存在尚未恢复的手动 Monitor 事务，拒绝重设原始显示模式");
-    }
-    if monitor_auto_pending {
-        bail!("存在尚未恢复的 Monitor 自动事务，拒绝重设原始显示模式");
-    }
-    Ok(())
-}
-
-fn adopt_current_mode_at_path(
-    path: &Path,
-    current: &DisplayModeSnapshot,
-) -> Result<DisplayModeSnapshot> {
-    current.validate()?;
-    let state = load_state_from_path(path)?.context("没有待处理的手动显示模式事务")?;
-    if !state
-        .original
-        .gdi_device_name
-        .eq_ignore_ascii_case(&current.gdi_device_name)
-    {
-        bail!(
-            "当前显示模式属于 {}，已保存的还原点属于 {}；拒绝清除其他显示源的还原点",
-            current.gdi_device_name,
-            state.original.gdi_device_name
-        );
-    }
-
-    fs::remove_file(path)
-        .with_context(|| format!("清除过期手动显示状态失败: {}", path.display()))?;
-    Ok(current.clone())
 }
 
 fn rollback_failed_switch(
@@ -274,6 +236,56 @@ fn validate_state(state: &ManualDisplayState) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn active_manual_monitor_transaction_allows_display_switch() {
+        ensure_manual_monitor_transaction_allows_switch(
+            Some(("transaction-1", MonitorDisablePhase::Active)),
+            Some("transaction-1"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn orphaned_manual_monitor_transaction_rejects_display_switch() {
+        let error = ensure_manual_monitor_transaction_allows_switch(
+            Some(("transaction-1", MonitorDisablePhase::Active)),
+            None,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("尚未恢复"));
+    }
+
+    #[test]
+    fn mismatched_manual_monitor_transaction_rejects_display_switch() {
+        let error = ensure_manual_monitor_transaction_allows_switch(
+            Some(("transaction-1", MonitorDisablePhase::Active)),
+            Some("transaction-2"),
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("事务 ID 不匹配"));
+    }
+
+    #[test]
+    fn non_active_manual_monitor_transaction_rejects_display_switch() {
+        let error = ensure_manual_monitor_transaction_allows_switch(
+            Some(("transaction-1", MonitorDisablePhase::Prepared)),
+            Some("transaction-1"),
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("事务阶段"));
+    }
+
+    #[test]
+    fn missing_manual_monitor_journal_rejects_active_identity() {
+        let error = ensure_manual_monitor_transaction_allows_switch(None, Some("transaction-1"))
+            .unwrap_err();
+
+        assert!(error.to_string().contains("journal 不存在"));
+    }
+
     fn temp_state_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "valstretch-manual-display-state-{name}-{}-{}.json",
@@ -310,61 +322,6 @@ mod tests {
         save_state_to_path(&path, &state).unwrap();
         assert_eq!(load_state_from_path(&path).unwrap(), Some(state));
         fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn adopting_current_mode_deletes_state_without_changing_snapshot() {
-        let path = temp_state_path("adopt-current");
-        save_state_to_path(&path, &sample_state()).unwrap();
-        let current = DisplayModeSnapshot {
-            width: 2560,
-            height: 1440,
-            display_frequency: 239,
-            fixed_output: 1,
-            ..sample_state().original
-        };
-
-        let adopted = adopt_current_mode_at_path(&path, &current).unwrap();
-
-        assert_eq!(adopted, current);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn adopting_current_mode_requires_saved_state() {
-        let path = temp_state_path("missing");
-        let error = adopt_current_mode_at_path(&path, &sample_state().original).unwrap_err();
-
-        assert!(error.to_string().contains("没有待处理"));
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn adopting_current_mode_rejects_other_display_and_preserves_state() {
-        let path = temp_state_path("other-display");
-        let state = sample_state();
-        save_state_to_path(&path, &state).unwrap();
-        let mut current = state.original.clone();
-        current.gdi_device_name = r"\\.\DISPLAY2".to_string();
-
-        let error = adopt_current_mode_at_path(&path, &current).unwrap_err();
-
-        assert!(error.to_string().contains("其他显示源"));
-        assert_eq!(load_state_from_path(&path).unwrap(), Some(state));
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn adopting_current_mode_rejects_active_monitor_transactions() {
-        assert!(ensure_adoption_transactions_clear(true, false)
-            .unwrap_err()
-            .to_string()
-            .contains("手动 Monitor"));
-        assert!(ensure_adoption_transactions_clear(false, true)
-            .unwrap_err()
-            .to_string()
-            .contains("Monitor 自动"));
-        ensure_adoption_transactions_clear(false, false).unwrap();
     }
 
     #[test]
@@ -425,7 +382,7 @@ mod tests {
             .find(|mode| mode.width == 1440 && mode.height == 1080)
             .expect("created mode missing from catalog")
             .clone();
-        let switch_result = switch_primary_mode(&created_mode.id);
+        let switch_result = switch_primary_mode(&created_mode.id, None);
         let saved_after_switch = load_saved_original();
         let restore_result = if state_path.exists() {
             restore_saved_original().map(Some)

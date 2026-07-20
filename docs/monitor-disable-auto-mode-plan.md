@@ -103,7 +103,7 @@ monitor_auto_target_mode_id
 
 ```text
 monitor_auto_target_mode_id  # 稳定模式 ID，首次升级默认为空
-monitor_auto_guide_delay_ms  # 引导模式稳定后的停留时间，默认 1000ms
+monitor_auto_guide_delay_ms  # 引导模式稳定后的停留时间，默认 3000ms
 ```
 
 `monitor_auto_guide_delay_ms` 允许 `100..=30000ms`，自动页使用 `100ms` 步进器调整。自动模式开启后该控件与其他模式管理操作一起锁定，避免运行中的事务时序被改变。
@@ -128,7 +128,7 @@ monitor_auto_guide_delay_ms  # 引导模式稳定后的停留时间，默认 100
 
 路线 1 的全局模式快捷键必须在启动预检和线程创建前全部注销。注销失败会阻止开启；后续预检失败会恢复原快捷键集合。
 
-若第 5 项被过期的手动显示快照阻止，UI 必须同时展示快照中的还原点和当前桌面模式。用户可以继续使用“恢复原始分辨率”按快照恢复；若当前桌面模式才是真正的日常原始模式，则通过确认框执行“将当前设为原始分辨率”。该操作要求当前模式与快照属于同一 GDI 显示源，且手动 Monitor 与 Monitor 自动 journal 均为空；它只删除 `manual-display-state.json`，不调用显示切换 API。下一次 Monitor 自动周期随后从当前桌面模式建立自己的完整原始快照，禁止按分辨率大小或所谓原生模式静默猜测。
+若第 5 项被手动显示快照阻止，UI 只提供“恢复原始分辨率”，严格按快照恢复显示模式并在成功后清理记录。应用不提供将当前模式重设为原始模式或直接删除 `manual-display-state.json` 的入口，也禁止按分辨率大小或所谓原生模式静默猜测恢复基准。
 
 ## 6. 进程监控与失败状态
 
@@ -180,7 +180,7 @@ Monitor 设备状态列表
 精确目标 ResolvedDriverMode
 ```
 
-它绝不包含 VALORANT 配置路径、内容、备份或受管键。手动 Monitor journal、Monitor 自动 journal 和手动显示快照互斥，不能覆盖彼此的恢复现场。
+它绝不包含 VALORANT 配置路径、内容、备份或受管键。Monitor 自动 journal 与手动 Monitor journal、手动显示快照互斥，不能覆盖彼此的恢复现场。手动模式下，当前进程正常持有且处于 `Active` 阶段的手动 Monitor journal 可以与手动显示快照共存；应用显示模式时必须校验内存 handle 与磁盘 journal 的事务 ID 完全一致，崩溃遗留、阶段异常或 ID 错配仍必须拒绝。
 
 持久化阶段包括：
 
@@ -195,7 +195,7 @@ Active
 Restoring
 ```
 
-journal 在外部状态变化前更新。独立 watchdog 通过 `--valstretch-monitor-auto-watchdog <parent_pid> <transaction_id>` 启动并确认就绪后，主进程才能禁用第一个 Monitor。正常恢复删除 journal；进程崩溃后 watchdog 只恢复匹配事务 ID 的 journal。
+journal 在外部状态变化前更新。独立 watchdog 通过 `--valstretch-monitor-auto-watchdog <parent_pid> <transaction_id>` 启动并确认就绪后，主进程才能禁用第一个 Monitor；复用主程序的 watchdog 冷启动就绪期限为 15 秒，超时会中止事务，不会在缺少恢复进程时继续。正常恢复删除 journal；进程崩溃后 watchdog 只恢复匹配事务 ID 的 journal。
 
 journal 使用同目录临时文件、flush 和原子替换更新。Windows 安全软件或只读扫描句柄短暂占用目标文件时，仅对 `ACCESS_DENIED`、`SHARING_VIOLATION` 和 `LOCK_VIOLATION` 做最长 2 秒的条件重试，文件可替换后立即继续；其他错误立即失败并进入完整恢复。
 

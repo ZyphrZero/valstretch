@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use slint::{
@@ -67,6 +67,14 @@ impl AutoMonitorHandle {
             Self::MonitorDisabled(monitor) => monitor.is_finished(),
         }
     }
+}
+
+type ManualMonitorSlot = Arc<Mutex<Option<ActiveMonitorDisableRoute>>>;
+
+fn lock_manual_monitor_slot(
+    slot: &ManualMonitorSlot,
+) -> MutexGuard<'_, Option<ActiveMonitorDisableRoute>> {
+    slot.lock().expect("手动 Monitor 事务锁已中毒")
 }
 #[cfg(windows)]
 const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ValStretch.SingleInstance.Mutex";
@@ -492,8 +500,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let monitor_slot: Rc<RefCell<Option<AutoMonitorHandle>>> = Rc::new(RefCell::new(None));
 
     // 禁用 Monitor + custom display 路线的手动会话；与原有 cfg/ini 路线完全独立。
-    let monitor_disable_slot: Rc<RefCell<Option<ActiveMonitorDisableRoute>>> =
-        Rc::new(RefCell::new(None));
+    let monitor_disable_slot: ManualMonitorSlot = Arc::new(Mutex::new(None));
     ui.set_monitor_route_active(false);
 
     // 手动模式下，记录“应用前”的桌面分辨率，供「恢复原始配置」切回。
@@ -824,10 +831,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let monitor_disable_slot = monitor_disable_slot.clone();
         ui.on_disable_monitors(move || {
             let ui = ui_weak.unwrap();
-            if ui.get_auto_mode() {
+            if ui.get_auto_mode() || ui.get_driver_mode_busy() {
                 return;
             }
-            if monitor_disable_slot.borrow().is_some() {
+            if lock_manual_monitor_slot(&monitor_disable_slot).is_some() {
                 let message = tr(
                     &ui,
                     "runtime.monitors_disable_failed",
@@ -838,21 +845,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             ui.set_driver_mode_busy(true);
-            match monitor_disable_route::disable_all_monitors() {
-                Ok(active) => {
-                    *monitor_disable_slot.borrow_mut() = Some(active);
-                    ui.set_monitor_route_active(true);
-                    let message = t(&ui, "runtime.monitors_disabled");
-                    push_log(&ui, &message);
-                    set_status(&ui, &message, ToastKind::Success);
-                }
-                Err(error) => {
-                    let message = tr(&ui, "runtime.monitors_disable_failed", [error.to_string()]);
-                    push_log(&ui, &format_error_line(&ui, &message));
-                    set_status(&ui, &message, ToastKind::Error);
-                }
-            }
-            ui.set_driver_mode_busy(false);
+            let weak = ui.as_weak();
+            let monitor_disable_slot = monitor_disable_slot.clone();
+            std::thread::spawn(move || {
+                let result = monitor_disable_route::disable_all_monitors();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    match result {
+                        Ok(active) => {
+                            *lock_manual_monitor_slot(&monitor_disable_slot) = Some(active);
+                            ui.set_monitor_route_active(true);
+                            let message = t(&ui, "runtime.monitors_disabled");
+                            push_log(&ui, &message);
+                            set_status(&ui, &message, ToastKind::Success);
+                        }
+                        Err(error) => {
+                            let message = tr(
+                                &ui,
+                                "runtime.monitors_disable_failed",
+                                [format!("{error:#}")],
+                            );
+                            push_log(&ui, &format_error_line(&ui, &message));
+                            set_status(&ui, &message, ToastKind::Error);
+                        }
+                    }
+                    ui.set_driver_mode_busy(false);
+                });
+            });
         });
     }
     {
@@ -860,10 +878,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let monitor_disable_slot = monitor_disable_slot.clone();
         ui.on_enable_monitors(move || {
             let ui = ui_weak.unwrap();
-            if ui.get_auto_mode() {
+            if ui.get_auto_mode() || ui.get_driver_mode_busy() {
                 return;
             }
-            let Some(mut active) = monitor_disable_slot.borrow_mut().take() else {
+            let Some(mut active) = lock_manual_monitor_slot(&monitor_disable_slot).take() else {
                 let message = tr(
                     &ui,
                     "runtime.monitors_enable_failed",
@@ -874,21 +892,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             ui.set_driver_mode_busy(true);
-            match active.restore() {
-                Ok(()) => {
-                    ui.set_monitor_route_active(false);
-                    let message = t(&ui, "runtime.monitors_enabled");
-                    push_log(&ui, &message);
-                    set_status(&ui, &message, ToastKind::Success);
-                }
-                Err(error) => {
-                    let message = tr(&ui, "runtime.monitors_enable_failed", [error.to_string()]);
-                    push_log(&ui, &format_error_line(&ui, &message));
-                    set_status(&ui, &message, ToastKind::Error);
-                    *monitor_disable_slot.borrow_mut() = Some(active);
-                }
-            }
-            ui.set_driver_mode_busy(false);
+            let weak = ui.as_weak();
+            let monitor_disable_slot = monitor_disable_slot.clone();
+            std::thread::spawn(move || {
+                let result = active.restore();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    match result {
+                        Ok(()) => {
+                            ui.set_monitor_route_active(false);
+                            let message = t(&ui, "runtime.monitors_enabled");
+                            push_log(&ui, &message);
+                            set_status(&ui, &message, ToastKind::Success);
+                        }
+                        Err(error) => {
+                            let message = tr(
+                                &ui,
+                                "runtime.monitors_enable_failed",
+                                [format!("{error:#}")],
+                            );
+                            push_log(&ui, &format_error_line(&ui, &message));
+                            set_status(&ui, &message, ToastKind::Error);
+                            *lock_manual_monitor_slot(&monitor_disable_slot) = Some(active);
+                        }
+                    }
+                    ui.set_driver_mode_busy(false);
+                });
+            });
         });
     }
 
@@ -898,36 +927,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
-            if ui.get_auto_mode() || ui.get_auto_configuring() {
-                return;
-            }
-            ui.set_auto_configuring(true);
-            let weak = ui.as_weak();
-            std::thread::spawn(move || {
-                let cn = config::discover_cn_install_root().map(|path| path.display().to_string());
-                let intl =
-                    config::discover_intl_install_root().map(|path| path.display().to_string());
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if let Some(path) = cn {
-                        ui.set_config_root_cn(path.clone().into());
-                        if ui.get_config_region() == 0 {
-                            ui.set_config_root(path.into());
-                        }
-                    }
-                    if let Some(path) = intl {
-                        ui.set_config_root_intl(path.clone().into());
-                        if ui.get_config_region() == 1 {
-                            ui.set_config_root(path.into());
-                        }
-                    }
-                    ui.set_auto_configuring(false);
-                    refresh_all_region_config_status(&ui);
-                    let message = t(&ui, "runtime.monitor_auto_config_refreshed");
-                    push_log(&ui, &message);
-                    set_status(&ui, &message, ToastKind::Info);
-                    save_settings(&ui);
-                });
-            });
+            refresh_monitor_auto_page_async(&ui);
         });
     }
     {
@@ -1112,9 +1112,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let ui_weak = ui.as_weak();
+        let monitor_disable_slot = monitor_disable_slot.clone();
         ui.on_switch_driver_mode(move |mode_id| {
             if let Some(ui) = ui_weak.upgrade() {
-                switch_driver_mode_async(&ui, mode_id.to_string());
+                switch_driver_mode_async(&ui, mode_id.to_string(), &monitor_disable_slot);
             }
         });
     }
@@ -1366,9 +1367,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_original_mode_available(false);
                             ui.set_original_res(spaced_res(original.width, original.height));
                             ui.set_current_res(spaced_res(original.width, original.height));
-                            let label = display_mode_label(&original);
-                            ui.set_saved_original_mode_label(label.clone());
-                            ui.set_current_display_mode_label(label);
                             let message = tr(
                                 &ui,
                                 "runtime.original_display_restored",
@@ -1387,55 +1385,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         });
     }
-    {
-        let ui_weak = ui.as_weak();
-        ui.on_adopt_current_display_mode(move || {
-            let ui = ui_weak.unwrap();
-            if ui.get_driver_mode_busy() || ui.get_auto_mode() {
-                return;
-            }
-            ui.set_driver_mode_busy(true);
-            let weak = ui.as_weak();
-            std::thread::spawn(move || {
-                let result = (|| -> anyhow::Result<_> {
-                    let current = manual_display_state::adopt_current_mode_as_original()?;
-                    let catalog = driver_modes::enumerate_primary_modes()?;
-                    Ok((current, catalog))
-                })();
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_driver_mode_busy(false);
-                    match result {
-                        Ok((current, catalog)) => {
-                            apply_driver_catalog(&ui, &catalog);
-                            ui.set_original_mode_available(false);
-                            ui.set_original_res(spaced_res(current.width, current.height));
-                            ui.set_current_res(spaced_res(current.width, current.height));
-                            let label = display_mode_label(&current);
-                            ui.set_saved_original_mode_label(label.clone());
-                            ui.set_current_display_mode_label(label);
-                            let message = tr(
-                                &ui,
-                                "runtime.current_display_adopted",
-                                [
-                                    current.width.to_string(),
-                                    current.height.to_string(),
-                                    current.display_frequency.to_string(),
-                                ],
-                            );
-                            push_log(&ui, &message);
-                            set_status(&ui, &message, ToastKind::Success);
-                        }
-                        Err(error) => report_driver_mode_error(
-                            &ui,
-                            "runtime.current_display_adopt_failed",
-                            &error,
-                        ),
-                    }
-                });
-            });
-        });
-    }
-
     // ---- 分辨率路线切换 ----
     {
         let ui_weak = ui.as_weak();
@@ -2263,15 +2212,11 @@ fn spaced_res(w: u32, h: u32) -> SharedString {
     format!("{w} x {h}").into()
 }
 
-fn display_mode_label(mode: &display::DisplayModeSnapshot) -> SharedString {
-    format!(
-        "{} x {} @ {} Hz",
-        mode.width, mode.height, mode.display_frequency
-    )
-    .into()
-}
-
-fn switch_driver_mode_async(ui: &AppWindow, mode_id: String) {
+fn switch_driver_mode_async(
+    ui: &AppWindow,
+    mode_id: String,
+    monitor_disable_slot: &ManualMonitorSlot,
+) {
     if !manual_driver_hotkeys_enabled(ui)
         || ui.get_driver_mode_busy()
         || ui.get_driver_hotkey_dialog_visible()
@@ -2279,10 +2224,16 @@ fn switch_driver_mode_async(ui: &AppWindow, mode_id: String) {
         return;
     }
     ui.set_driver_mode_busy(true);
+    let active_manual_monitor_transaction_id = lock_manual_monitor_slot(monitor_disable_slot)
+        .as_ref()
+        .map(|active| active.journal().transaction_id.clone());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let result = (|| -> anyhow::Result<_> {
-            let actual = manual_display_state::switch_primary_mode(&mode_id)?;
+            let actual = manual_display_state::switch_primary_mode(
+                &mode_id,
+                active_manual_monitor_transaction_id.as_deref(),
+            )?;
             let catalog = driver_modes::enumerate_primary_modes()?;
             let original = manual_display_state::load_saved_original()?;
             Ok((actual, catalog, original))
@@ -2298,7 +2249,6 @@ fn switch_driver_mode_async(ui: &AppWindow, mode_id: String) {
                         (catalog.target.current_width, catalog.target.current_height),
                     );
                     ui.set_current_res(spaced_res(actual.width, actual.height));
-                    ui.set_current_display_mode_label(display_mode_label(&actual));
                     let message = tr(
                         &ui,
                         "runtime.driver_mode_switched",
@@ -2332,19 +2282,11 @@ fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
         catalog.target.current_width,
         catalog.target.current_height,
     ));
-    ui.set_current_display_mode_label(
-        format!(
-            "{} x {} @ {:.0} Hz",
-            catalog.target.current_width, catalog.target.current_height, refresh
-        )
-        .into(),
-    );
     if !ui.get_original_mode_available() {
         ui.set_original_res(spaced_res(
             catalog.target.current_width,
             catalog.target.current_height,
         ));
-        ui.set_saved_original_mode_label(ui.get_current_display_mode_label());
     }
     let target_mode_id = ui.get_monitor_auto_target_mode_id().to_string();
     let current_refresh = catalog
@@ -2630,12 +2572,10 @@ fn apply_saved_original(
         Some(original) => {
             ui.set_original_mode_available(true);
             ui.set_original_res(spaced_res(original.width, original.height));
-            ui.set_saved_original_mode_label(display_mode_label(&original));
         }
         None => {
             ui.set_original_mode_available(false);
             ui.set_original_res(spaced_res(fallback.0, fallback.1));
-            ui.set_saved_original_mode_label(ui.get_current_display_mode_label());
         }
     }
 }
@@ -2646,6 +2586,65 @@ fn report_driver_mode_error(ui: &AppWindow, key: &str, error: &anyhow::Error) {
     set_status(ui, &message, ToastKind::Error);
 }
 
+fn load_driver_mode_snapshot(
+) -> anyhow::Result<(DriverModeCatalog, Option<display::DisplayModeSnapshot>)> {
+    let catalog = driver_modes::enumerate_primary_modes()?;
+    let original = manual_display_state::load_saved_original()?;
+    Ok((catalog, original))
+}
+
+fn refresh_monitor_auto_page_async(ui: &AppWindow) {
+    if ui.get_resolution_route() != 1
+        || ui.get_auto_mode()
+        || ui.get_auto_configuring()
+        || ui.get_driver_mode_busy()
+    {
+        return;
+    }
+    ui.set_auto_configuring(true);
+    ui.set_driver_mode_busy(true);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let driver_snapshot = load_driver_mode_snapshot();
+        let cn = config::discover_cn_install_root().map(|path| path.display().to_string());
+        let intl = config::discover_intl_install_root().map(|path| path.display().to_string());
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if let Some(path) = cn {
+                ui.set_config_root_cn(path.clone().into());
+                if ui.get_config_region() == 0 {
+                    ui.set_config_root(path.into());
+                }
+            }
+            if let Some(path) = intl {
+                ui.set_config_root_intl(path.clone().into());
+                if ui.get_config_region() == 1 {
+                    ui.set_config_root(path.into());
+                }
+            }
+            refresh_all_region_config_status(&ui);
+            match driver_snapshot {
+                Ok((catalog, original)) => {
+                    apply_driver_catalog(&ui, &catalog);
+                    apply_saved_original(
+                        &ui,
+                        original,
+                        (catalog.target.current_width, catalog.target.current_height),
+                    );
+                    let message = t(&ui, "runtime.monitor_auto_config_refreshed");
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(error) => {
+                    report_driver_mode_error(&ui, "runtime.driver_modes_refresh_failed", &error)
+                }
+            }
+            save_settings(&ui);
+            ui.set_auto_configuring(false);
+            ui.set_driver_mode_busy(false);
+        });
+    });
+}
+
 fn refresh_driver_modes_async(ui: &AppWindow, notify: bool) {
     if ui.get_resolution_route() != 1 || ui.get_driver_mode_busy() || ui.get_auto_mode() {
         return;
@@ -2653,11 +2652,7 @@ fn refresh_driver_modes_async(ui: &AppWindow, notify: bool) {
     ui.set_driver_mode_busy(true);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let result = (|| -> anyhow::Result<_> {
-            let catalog = driver_modes::enumerate_primary_modes()?;
-            let original = manual_display_state::load_saved_original()?;
-            Ok((catalog, original))
-        })();
+        let result = load_driver_mode_snapshot();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_driver_mode_busy(false);
             match result {
@@ -2752,7 +2747,7 @@ fn refresh_all_region_config_status(ui: &AppWindow) -> bool {
 fn refresh_auto_mode_after_config_root_changed(
     ui: &AppWindow,
     monitor_slot: &Rc<RefCell<Option<AutoMonitorHandle>>>,
-    monitor_disable_slot: &Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
+    monitor_disable_slot: &ManualMonitorSlot,
     language_state: &Arc<AtomicI32>,
     driver_hotkey_state: &Rc<RefCell<DriverHotkeyRuntime>>,
     tray_state: &Rc<RefCell<Option<TrayState>>>,
@@ -2781,7 +2776,7 @@ fn refresh_auto_mode_after_config_root_changed(
 #[derive(Clone, Copy)]
 struct AutoModeRuntime<'a> {
     monitor_slot: &'a Rc<RefCell<Option<AutoMonitorHandle>>>,
-    monitor_disable_slot: &'a Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
+    monitor_disable_slot: &'a ManualMonitorSlot,
     language_state: &'a Arc<AtomicI32>,
     driver_hotkey_state: &'a Rc<RefCell<DriverHotkeyRuntime>>,
     tray_state: &'a Rc<RefCell<Option<TrayState>>>,
@@ -2863,7 +2858,7 @@ fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, no
                 guide_delay: Duration::from_millis(settings.monitor_auto_guide_delay_ms as u64),
                 poll_interval: Duration::from_millis(settings.poll_interval_ms as u64),
             };
-            let manual_route = monitor_disable_slot.borrow_mut().take();
+            let manual_route = lock_manual_monitor_slot(monitor_disable_slot).take();
             if let Some(mut active) = manual_route {
                 match active.restore() {
                     Ok(()) => {
@@ -2871,7 +2866,7 @@ fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, no
                         push_log(ui, &t(ui, "runtime.monitor_auto_manual_route_restored"));
                     }
                     Err(error) => {
-                        *monitor_disable_slot.borrow_mut() = Some(active);
+                        *lock_manual_monitor_slot(monitor_disable_slot) = Some(active);
                         ui.set_monitor_route_active(true);
                         ui.set_auto_mode(false);
                         ui.set_monitor_auto_phase_key("monitor_auto.phase_blocked".into());
@@ -2976,7 +2971,7 @@ fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, no
 fn request_close(
     ui: &AppWindow,
     monitor_slot: &Rc<RefCell<Option<AutoMonitorHandle>>>,
-    monitor_disable_slot: &Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
+    monitor_disable_slot: &ManualMonitorSlot,
     tray_state: &Rc<RefCell<Option<TrayState>>>,
 ) {
     if ui.get_close_to_tray() {
@@ -2989,13 +2984,13 @@ fn request_close(
 
 fn quit_application(
     monitor_slot: &Rc<RefCell<Option<AutoMonitorHandle>>>,
-    monitor_disable_slot: &Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
+    monitor_disable_slot: &ManualMonitorSlot,
     tray_state: &Rc<RefCell<Option<TrayState>>>,
 ) {
     if let Some(mut mon) = monitor_slot.borrow_mut().take() {
         mon.stop();
     }
-    if let Some(mut route) = monitor_disable_slot.borrow_mut().take() {
+    if let Some(mut route) = lock_manual_monitor_slot(monitor_disable_slot).take() {
         if let Err(error) = route.restore() {
             log::error!("退出时恢复手动禁用 Monitor 路线失败: {error:#}");
         }
@@ -3173,7 +3168,7 @@ fn initialize_tray(
     ui: &AppWindow,
     tray_state: Rc<RefCell<Option<TrayState>>>,
     monitor_slot: Rc<RefCell<Option<AutoMonitorHandle>>>,
-    monitor_disable_slot: Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
+    monitor_disable_slot: ManualMonitorSlot,
 ) -> anyhow::Result<()> {
     let tooltip = format!("ValStretch v{}", env!("CARGO_PKG_VERSION"));
     let (tray, rx) = WinTray::new(&tooltip, &t(ui, "tray.show"), &t(ui, "tray.exit"))?;
@@ -3213,7 +3208,11 @@ fn initialize_tray(
                     }
                     TrayEvent::Hotkey(mode_id) => {
                         if let Some(ui) = ui_weak.upgrade() {
-                            switch_driver_mode_async(&ui, mode_id);
+                            switch_driver_mode_async(
+                                &ui,
+                                mode_id,
+                                &monitor_disable_slot_for_events,
+                            );
                         }
                     }
                 }
@@ -3233,7 +3232,7 @@ fn initialize_tray(
     _ui: &AppWindow,
     _tray_state: Rc<RefCell<Option<TrayState>>>,
     _monitor_slot: Rc<RefCell<Option<AutoMonitorHandle>>>,
-    _monitor_disable_slot: Rc<RefCell<Option<ActiveMonitorDisableRoute>>>,
+    _monitor_disable_slot: ManualMonitorSlot,
 ) -> anyhow::Result<()> {
     anyhow::bail!("托盘功能仅支持 Windows");
 }
@@ -3366,6 +3365,107 @@ mod runtime_log_ui_tests {
         });
 
         assert_eq!(line, "[14:30:01] application started\n");
+    }
+}
+
+#[cfg(test)]
+mod icon_button_software_renderer_tests {
+    use slint::platform::software_renderer::{
+        MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, TargetPixel,
+    };
+    use slint::platform::{PlatformError, WindowAdapter};
+    use slint::{ComponentHandle, PhysicalSize};
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    const SIDE: usize = 28;
+
+    thread_local! {
+        static WINDOW: Rc<MinimalSoftwareWindow> =
+            MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    }
+
+    struct TestPlatform;
+
+    impl slint::platform::Platform for TestPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(WINDOW.with(Clone::clone))
+        }
+    }
+
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    struct RgbPixel {
+        red: u8,
+        green: u8,
+        blue: u8,
+    }
+
+    impl TargetPixel for RgbPixel {
+        fn blend(&mut self, color: PremultipliedRgbaColor) {
+            let inverse_alpha = 255u32 - u32::from(color.alpha);
+            self.red =
+                (u32::from(color.red) + u32::from(self.red) * inverse_alpha / 255).min(255) as u8;
+            self.green = (u32::from(color.green) + u32::from(self.green) * inverse_alpha / 255)
+                .min(255) as u8;
+            self.blue =
+                (u32::from(color.blue) + u32::from(self.blue) * inverse_alpha / 255).min(255) as u8;
+        }
+
+        fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
+            Self { red, green, blue }
+        }
+    }
+
+    slint::slint! {
+        import { IconButton } from "../ui/components.slint";
+
+        export component SpinningIconProbe inherits Window {
+            width: 28px;
+            height: 28px;
+            background: #11141a;
+
+            IconButton {
+                width: 28px;
+                height: 28px;
+                icon: "\u{E72C}";
+                enabled: false;
+                spinning: true;
+            }
+        }
+    }
+
+    fn render(window: &MinimalSoftwareWindow) -> Vec<RgbPixel> {
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        let mut pixels = vec![RgbPixel::default(); SIDE * SIDE];
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(pixels.as_mut_slice(), SIDE);
+        }));
+        pixels
+    }
+
+    #[test]
+    fn spinning_icon_changes_pixels_between_software_rendered_frames() {
+        slint::platform::set_platform(Box::new(TestPlatform))
+            .expect("software renderer test platform must be installed exactly once");
+        let window = WINDOW.with(Clone::clone);
+        window.set_size(PhysicalSize::new(SIDE as u32, SIDE as u32));
+
+        let probe = SpinningIconProbe::new().unwrap();
+        probe.show().unwrap();
+        let first = render(&window);
+        std::thread::sleep(Duration::from_millis(120));
+        let second = render(&window);
+
+        let changed_pixels = first
+            .iter()
+            .zip(&second)
+            .filter(|(before, after)| before != after)
+            .count();
+        assert!(
+            changed_pixels >= 8,
+            "spinner animation changed only {changed_pixels} software-rendered pixels"
+        );
     }
 }
 
@@ -4211,7 +4311,7 @@ mod toast_tests {
     use std::time::Duration;
 
     #[test]
-    fn long_read_only_error_expands_the_toast_window() {
+    fn long_errors_expand_the_toast_window_layout() {
         let toast = ToastWindow::new().unwrap();
         toast.set_text("修改配置失败: 国服: 配置文件为只读，无法修改；请取消“只读”属性后重试: D:\\Media\\Games\\ACLOS\\Tencent Games\\VALORANT\\live\\ShooterGame\\Saved\\Config\\WindowsClient\\GameUserSettings.ini".into());
 
@@ -4220,6 +4320,15 @@ mod toast_tests {
             "wrapped toast height was {}px",
             toast.get_required_height()
         );
+        toast.set_text("刷新驱动模式失败: 主显示器不是可用的 NVIDIA 目标（加载 nvapi64.dll 失败（可能非 NVIDIA 显卡）: 找不到指定的模块。 (0x8007007E) - AMD ADL 初始化失败）".into());
+        let required_height = toast.get_required_height();
+
+        assert!(
+            required_height >= 96.0,
+            "driver refresh toast height was {}px",
+            required_height
+        );
+        assert_eq!(toast.get_layout_height(), required_height);
     }
 
     #[test]

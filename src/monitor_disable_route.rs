@@ -17,7 +17,8 @@ const JOURNAL_SCHEMA_VERSION: u32 = 3;
 const DEVICE_STATE_TIMEOUT: Duration = Duration::from_secs(3);
 const JOURNAL_FILE_NAME: &str = "monitor-disable-transaction.json";
 #[cfg(windows)]
-const WATCHDOG_READY_TIMEOUT: Duration = Duration::from_secs(3);
+// 看门狗复用主程序，冷启动需覆盖 Windows 安全扫描；超时后仍严格中止事务。
+const WATCHDOG_READY_TIMEOUT: Duration = Duration::from_secs(15);
 pub const WATCHDOG_HELPER_ARG: &str = "--valstretch-internal-monitor-watchdog";
 
 /// 持久化事务阶段。恢复逻辑不会只依赖阶段判断，而是逐项检查真实外部状态。
