@@ -1,6 +1,6 @@
 [package]
 name = "valstretch"
-version = "0.4.2-rc.1"
+version = "0.4.2"
 edition = "2021"
 default-run = "valstretch"
 description = "为 VALORANT 设置真实拉伸分辨率，并在游戏启动/退出时自动切换分辨率与配置"
