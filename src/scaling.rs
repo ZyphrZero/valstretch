@@ -109,14 +109,10 @@ mod imp {
     use super::{NvidiaScalingSettings, ScalingDevice, ScalingMethod};
     use anyhow::{anyhow, bail, Result};
     use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
 
-    use windows::core::{s, PCWSTR};
+    use windows::core::s;
     use windows::Win32::Foundation::{FreeLibrary, HMODULE};
-    use windows::Win32::System::LibraryLoader::{
-        GetProcAddress, LoadLibraryA, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
-        LOAD_LIBRARY_SEARCH_SYSTEM32,
-    };
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 
     // —— NVAPI 函数 ID（用于 nvapi_QueryInterface）——
     const NVAPI_INITIALIZE: u32 = 0x0150_E828;
@@ -173,26 +169,7 @@ mod imp {
 
     impl NvCplSession {
         unsafe fn open() -> Result<Self> {
-            let program_files = std::env::var_os("ProgramFiles")
-                .ok_or_else(|| anyhow!("ProgramFiles 环境变量不存在"))?;
-            let dll_path = std::path::PathBuf::from(program_files)
-                .join("NVIDIA Corporation")
-                .join("NVIDIA App")
-                .join("NvCpl")
-                .join("nvcpl.dll");
-            let wide_path: Vec<u16> = dll_path
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            let module = NvCplModule(
-                LoadLibraryExW(
-                    PCWSTR(wide_path.as_ptr()),
-                    None,
-                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-                )
-                .map_err(|e| anyhow!("加载 {} 失败: {e}", dll_path.display()))?,
-            );
+            let module = NvCplModule(crate::nvidia_app::load_nvcpl_module()?);
 
             let init: NvCplApiInitFn = std::mem::transmute(
                 GetProcAddress(module.0, s!("NvCplApiInit"))

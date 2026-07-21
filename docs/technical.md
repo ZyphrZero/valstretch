@@ -286,7 +286,7 @@ FullscreenMode=1
   -> 恢复完整原始桌面模式
 ```
 
-该路线不备份或恢复任何旧 INI 内容；开启自动模式时会自动修正已检测到配置的三个门禁字段并立即复检，处理新 PID 前也会对该进程实际区服再次检查和自动修正。由于游戏退出保存会把两个 Letterbox 字段重新写成 `True`，状态机在进程退出句柄明确确认游戏已退出、Monitor 与桌面模式完整恢复后，再调用无备份修正 API 永久固化本周期由进程识别出的实际区服配置并立即复检。复检通过后才等待下一局；失败则关闭自动模式。用户关闭自动模式、退出 ValStretch 或退出状态不确定时不写运行中游戏的 INI。每次显示模式切换仍按设备名、宽、高、色深和刷新率精确验证，不使用同尺寸或刷新率 fallback。应用失败的 PID 进入 `FailedForPid` 并等待该 PID 退出，避免轮询重试导致反复闪屏。
+该路线不备份或恢复任何旧 INI 内容；开启自动模式时会自动修正已检测到配置的三个门禁字段并立即复检，处理新 PID 前也会对该进程实际区服再次检查和自动修正。由于游戏退出保存会把两个 Letterbox 字段重新写成 `True`，状态机在进程退出句柄明确确认游戏已退出、Monitor 与桌面模式完整恢复后，再调用无备份修正 API 永久固化本周期由进程识别出的实际区服配置并立即复检。复检通过后才等待下一局；失败则关闭自动模式。用户关闭自动模式、退出 ValStretch 或退出状态不确定时不写运行中游戏的 INI。每次显示模式切换仍按设备名、宽、高、色深和刷新率精确验证，不使用同尺寸或刷新率 fallback。恢复时会把完整快照提交给 `ChangeDisplaySettingsExW`；回读验证只豁免 `dmDisplayFixedOutput`，因为 NVIDIA 等驱动会按当前独立持久化的缩放策略把 `DMDFO_DEFAULT` 规范化为 `DMDFO_STRETCH`。设备名、分辨率、色深、刷新率、显示 flags、方向和坐标仍必须与快照一致。应用失败的 PID 进入 `FailedForPid` 并等待该 PID 退出，避免轮询重试导致反复闪屏。
 
 Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子更新。Windows 安全软件或只读扫描句柄短暂占用目标文件时，仅对 `ACCESS_DENIED`、`SHARING_VIOLATION` 和 `LOCK_VIOLATION` 做最长 2 秒的条件重试；文件可替换后立即继续，其他错误立即进入恢复。
 
@@ -319,7 +319,7 @@ Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `M
 
 注册集合只包含当前主显示器模式目录中仍存在的绑定。模式暂时不在目录时保留磁盘绑定且不注册；它再次出现后自动恢复注册。成功删除或注销模式时同时移除绑定并注销对应快捷键。
 
-NVIDIA 创建使用 NVIDIA App `nvcpl.dll` 的 CT 链路：`NvCplApiCTCalc` 按驱动 AUTO timing policy 计算逻辑/后端 timing；NVIDIA 官方 NVAPI 头文件明确说明其他 timing override 当前不支持持久化。AUTO policy 拒绝某个宽高/刷新率时立即报错，不能把显式公式计算成功误判为可保存。`NvCplApiCTTest(Set/Save)` 保存后，再依次调用 `NvCplApiAddUnsupportedResolutionToCache`、`NvCplApiFlushUnsupportedResolutionCacheToStorage` 和 `NvCplApiRefreshPersistedUnsupportedResolutionsCache` 发布 Windows/PC 模式。逻辑尺寸与后端扫描尺寸允许不同，例如 1980×1440 可对应 1984×1440 timing；cache 始终写逻辑尺寸。保存成功必须同时通过 NVAPI custom catalog 与 `EnumDisplaySettingsW`/`CDS_TEST` 验证；没有枚举到唯一新增项时不取得所有权，也不执行可能误删已有模式的清理。旧版本留下的、只在 custom catalog 中可见的模式会在应用前补发 cache。NVIDIA 删除同样使用 `NvCplApiCTDelete`，避免只删 NVAPI timing 后残留 unsupported-resolution cache。
+NVIDIA 创建使用 NVIDIA App `nvcpl.dll` 的 CT 链路：`NvCplApiCTCalc` 按驱动 AUTO timing policy 计算逻辑/后端 timing；NVIDIA 官方 NVAPI 头文件明确说明其他 timing override 当前不支持持久化。缩放设置与 CT 链路复用同一个固定路径加载器；若 `nvcpl.dll` 不存在或 Windows 报告模块/依赖 DLL 缺失，错误会保留完整路径和系统错误，并明确引导用户从 NVIDIA 官网安装最新版 NVIDIA App，已安装时修复或重装，完成后重启 ValStretch。其他加载错误不会误报为未安装。AUTO policy 拒绝某个宽高/刷新率时立即报错，不能把显式公式计算成功误判为可保存。`NvCplApiCTTest(Set/Save)` 保存后，再依次调用 `NvCplApiAddUnsupportedResolutionToCache`、`NvCplApiFlushUnsupportedResolutionCacheToStorage` 和 `NvCplApiRefreshPersistedUnsupportedResolutionsCache` 发布 Windows/PC 模式。逻辑尺寸与后端扫描尺寸允许不同，例如 1980×1440 可对应 1984×1440 timing；cache 始终写逻辑尺寸。保存成功必须同时通过 NVAPI custom catalog 与 `EnumDisplaySettingsW`/`CDS_TEST` 验证；没有枚举到唯一新增项时不取得所有权，也不执行可能误删已有模式的清理。旧版本留下的、只在 custom catalog 中可见的模式会在应用前补发 cache。NVIDIA 删除同样使用 `NvCplApiCTDelete`，避免只删 NVAPI timing 后残留 unsupported-resolution cache。
 
 AMD 使用 ADL2：先调用 `ADL2_Display_ModeTimingOverrideX3_Get` 让驱动生成完整 timing，再把返回的 `ADLDisplayModeInfoX2` 原样交给 `ADL2_Display_ModeTimingOverrideX2_Set`。现代 AMD 驱动上的 Set/Delete 会立即持久化，而 `ADL2_Flush_Driver_Data` 在该 timing override 路径固定返回错误，因此实现不调用 flush；持久化结果通过销毁 context 后重新创建 context 并重新枚举来验证，不提供成功 fallback。
 

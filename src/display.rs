@@ -43,6 +43,18 @@ impl DisplayModeSnapshot {
         }
         Ok(())
     }
+
+    #[cfg(any(windows, test))]
+    fn matches_restore_target(&self, actual: &Self) -> bool {
+        let mut expected = self.clone();
+        let mut actual = actual.clone();
+
+        // NVIDIA may report the effective scaling policy here (for example,
+        // DEFAULT as STRETCH) even after accepting the requested desktop mode.
+        expected.fixed_output = 0;
+        actual.fixed_output = 0;
+        expected == actual
+    }
 }
 
 #[cfg(windows)]
@@ -331,8 +343,22 @@ mod imp {
         }
 
         let actual = get_display_mode(&snapshot.gdi_device_name)?;
-        if actual != *snapshot {
-            bail!("显示模式恢复后验证不一致: expected={snapshot:?}, actual={actual:?}");
+        if !snapshot.matches_restore_target(&actual) {
+            bail!(
+                "显示模式恢复后验证不一致: expected={snapshot:?}, actual={actual:?}。请在 Windows“设置 > 系统 > 显示”中为 {} 手动恢复到 {}x{} {}bpp @{}Hz，并检查显示器排列和方向；确认目标模式可用后，重新启动 ValStretch 以重试事务恢复",
+                snapshot.gdi_device_name,
+                snapshot.width,
+                snapshot.height,
+                snapshot.bits_per_pixel,
+                snapshot.display_frequency,
+            );
+        }
+        if actual.fixed_output != snapshot.fixed_output {
+            log::warn!(
+                "显示模式恢复时 NVIDIA/显示驱动规范化了 dmDisplayFixedOutput: requested={}, actual={}；关键桌面模式字段均已恢复，继续完成事务恢复",
+                snapshot.fixed_output,
+                actual.fixed_output,
+            );
         }
         Ok(())
     }
@@ -467,19 +493,48 @@ pub use imp::{
 mod tests {
     use super::*;
 
-    #[test]
-    fn snapshot_rejects_zero_refresh_rate() {
-        let snapshot = DisplayModeSnapshot {
+    fn sample_snapshot() -> DisplayModeSnapshot {
+        DisplayModeSnapshot {
             gdi_device_name: r"\\.\DISPLAY1".to_string(),
             width: 1920,
             height: 1080,
             bits_per_pixel: 32,
-            display_frequency: 0,
+            display_frequency: 240,
             display_flags: 0,
             orientation: 0,
             fixed_output: 0,
             position_x: 0,
             position_y: 0,
+        }
+    }
+
+    #[test]
+    fn restore_verification_accepts_driver_normalized_fixed_output() {
+        let expected = sample_snapshot();
+        let actual = DisplayModeSnapshot {
+            fixed_output: 1,
+            ..expected.clone()
+        };
+
+        assert!(expected.matches_restore_target(&actual));
+    }
+
+    #[test]
+    fn restore_verification_rejects_desktop_mode_mismatch() {
+        let expected = sample_snapshot();
+        let actual = DisplayModeSnapshot {
+            display_frequency: 144,
+            ..expected.clone()
+        };
+
+        assert!(!expected.matches_restore_target(&actual));
+    }
+
+    #[test]
+    fn snapshot_rejects_zero_refresh_rate() {
+        let snapshot = DisplayModeSnapshot {
+            display_frequency: 0,
+            ..sample_snapshot()
         };
         assert!(snapshot
             .validate()

@@ -21,6 +21,7 @@ pub mod monitor;
 pub mod monitor_device;
 pub mod monitor_disable_auto;
 pub mod monitor_disable_route;
+mod nvidia_app;
 pub mod process;
 pub mod runtime_log;
 pub mod scaling;
@@ -1362,8 +1363,9 @@ mod ui_contract_tests {
         let preset_1280 = presets.find("text: \"1280×960\";").unwrap();
         assert!(preset_1440 < preset_1920 && preset_1920 < preset_1280);
 
-        assert!(ZH_CN
-            .contains("presets_tip = \"建议使用 1440×1080 或 1920×1440 作为拉伸目标分辨率。\""));
+        assert!(ZH_CN.contains(
+            "presets_tip = \"1080p建议目标分辨率：1440×1080\\n2K屏建议目标分辨率：1920×1440\""
+        ));
         assert!(EN.contains(
             "presets_tip = \"1440x1080 or 1980x1440 is recommended as the stretch target resolution.\""
         ));
