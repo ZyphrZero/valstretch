@@ -37,12 +37,14 @@ Get-FileHash .\valstretch.exe -Algorithm SHA256
 ### Recommended: Disable-monitor Route (Default)
 
 1. Keep the default "Disable-monitor route" under Advanced Settings. Click "Auto-detect", or configure the CN and Global install/config directories separately. Auto mode does not require you to select the server for each game session.
-2. Add the final mode under "Pre-create resolutions" in the Auto view. `1440x1080` or `1980x1440` is recommended. If an exact matching driver mode already exists, ValStretch registers and reuses it.
+2. Add the final mode under "Pre-create resolutions" in the Auto view. `1440x1080` or `1920x1440` is recommended. If an exact matching driver mode already exists, ValStretch registers and reuses it.
 3. Click "Set target" beside the desired entry under "Available resolutions". `1280x882` is the guide mode used by the automatic sequence and cannot be selected as the final target.
 4. Adjust the guide-resolution delay when needed. `3000-5000ms` is recommended so the game window has time to finish adopting the guide mode.
 5. Turn on "Auto stretch". ValStretch first repairs the detected configs, then identifies CN or Global from the launched process path, applies the guide and target modes, and restores the Monitor devices and original desktop mode when the game exits.
 
 If a config file is read-only, auto stretch stops and reports the exact path and cause. Close the game, clear the file's "Read-only" attribute in Windows Properties, and enable auto stretch again. There is no separate config-fix button to click.
+
+If ValStretch reports that the `[/Script/ShooterGame.ShooterGameUserSettings]` section is missing, do not add the section manually. Fully exit VALORANT and Riot Client, then rename the reported `GameUserSettings.ini` to `GameUserSettings.ini.broken` as a backup. Start VALORANT for the affected region once, enter the main menu, save any game setting, and exit normally. After the game regenerates the complete config, enable auto stretch again.
 
 ### Manual Use
 
@@ -84,7 +86,7 @@ The project is closed-source for now; whether it goes open-source later is to be
 
 ### Still seeing black bars?
 
-First make sure the target resolution is a mode your monitor and GPU support, e.g. `1440x1080`, `1280x960`, or `1980x1440`.
+First make sure the target resolution is a mode your monitor and GPU support, e.g. `1440x1080`, `1280x960`, or `1920x1440`.
 
 If black bars still appear, enable the NVIDIA scaling override option under "Advanced settings" in ValStretch. This option is synchronized with NVIDIA App and remains unchanged when the game or ValStretch exits.
 

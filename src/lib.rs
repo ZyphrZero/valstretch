@@ -1314,9 +1314,9 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn driver_mode_presets_replace_1280x1024_with_1980x1440() {
-        assert!(APP_WINDOW.contains("preset-1980-1440-selected"));
-        assert!(APP_WINDOW.contains("text: \"1980×1440\";"));
+    fn driver_mode_presets_replace_1280x1024_with_1920x1440() {
+        assert!(APP_WINDOW.contains("preset-1920-1440-selected"));
+        assert!(APP_WINDOW.contains("text: \"1920×1440\";"));
         assert!(!APP_WINDOW.contains("preset-1280-1024-selected"));
         assert!(!APP_WINDOW.contains("text: \"1280×1024\";"));
 
@@ -1327,9 +1327,9 @@ mod ui_contract_tests {
             .split_once("ui.on_switch_driver_mode")
             .unwrap()
             .0;
-        assert!(create.contains("preset_1980_1440"));
-        assert!(create.contains("CustomModeRequest::new(1980, 1440)"));
-        assert!(create.contains("ui.set_preset_1980_1440_selected(false);"));
+        assert!(create.contains("preset_1920_1440"));
+        assert!(create.contains("CustomModeRequest::new(1920, 1440)"));
+        assert!(create.contains("ui.set_preset_1920_1440_selected(false);"));
         assert!(!create.contains("preset_1280_1024"));
         assert!(!create.contains("CustomModeRequest::new(1280, 1024)"));
     }
@@ -1358,12 +1358,12 @@ mod ui_contract_tests {
         assert!(label < tips && tips < spacer);
 
         let preset_1440 = presets.find("text: \"1440×1080\";").unwrap();
-        let preset_1980 = presets.find("text: \"1980×1440\";").unwrap();
+        let preset_1920 = presets.find("text: \"1920×1440\";").unwrap();
         let preset_1280 = presets.find("text: \"1280×960\";").unwrap();
-        assert!(preset_1440 < preset_1980 && preset_1980 < preset_1280);
+        assert!(preset_1440 < preset_1920 && preset_1920 < preset_1280);
 
         assert!(ZH_CN
-            .contains("presets_tip = \"建议使用 1440×1080 或 1980×1440 作为拉伸目标分辨率。\""));
+            .contains("presets_tip = \"建议使用 1440×1080 或 1920×1440 作为拉伸目标分辨率。\""));
         assert!(EN.contains(
             "presets_tip = \"1440x1080 or 1980x1440 is recommended as the stretch target resolution.\""
         ));

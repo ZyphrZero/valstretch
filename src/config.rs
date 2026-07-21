@@ -513,9 +513,9 @@ pub fn monitor_auto_content_issues(content: &str) -> Vec<MonitorAutoContentIssue
 
 /// 纯函数：只修正 Monitor 自动路线门禁字段。
 ///
-/// 三个门禁字段缺失时插入 ShooterGame 配置节；`FullscreenMode` 固定为 `1`。
+/// 目标节存在但三个门禁字段缺失时插入字段；`FullscreenMode` 固定为 `1`。
 /// 同时清理旧版本误写到 Engine 配置节的三个精确键。分辨率、窗口位置、确认模式
-/// 和偏好模式均保持不变。
+/// 和偏好模式均保持不变。目标节整体缺失时返回带配置生成步骤的引导错误。
 pub fn repair_monitor_auto_content(content: &str) -> Result<String> {
     let newline = detect_newline(content);
     let mut lines = content
@@ -523,7 +523,7 @@ pub fn repair_monitor_auto_content(content: &str) -> Result<String> {
         .map(ToOwned::to_owned)
         .collect::<Vec<_>>();
     let Some((start, end)) = section_bounds_owned(&lines, MONITOR_AUTO_TARGET_SECTION) else {
-        bail!("缺少目标配置节 {MONITOR_AUTO_TARGET_SECTION}");
+        bail!("{}", missing_monitor_auto_target_section_guidance());
     };
 
     let mut has_should_letterbox = false;
@@ -604,7 +604,7 @@ where
 
     for (path, original, repaired) in &changes {
         if original != repaired {
-            ensure_config_file_writable(path)?;
+            ensure_config_path_writable(path)?;
         }
     }
 
@@ -637,15 +637,34 @@ where
     Ok(())
 }
 
-fn ensure_config_file_writable(path: &Path) -> Result<()> {
-    let permissions = fs::metadata(path)
+fn ensure_config_path_writable(path: &Path) -> Result<()> {
+    let file_readonly = fs::metadata(path)
         .with_context(|| format!("读取配置文件属性失败: {}", path.display()))?
-        .permissions();
-    if permissions.readonly() {
-        bail!(
+        .permissions()
+        .readonly();
+    let directory = path
+        .parent()
+        .with_context(|| format!("配置文件没有所在目录: {}", path.display()))?;
+    let directory_readonly = fs::metadata(directory)
+        .with_context(|| format!("读取配置目录属性失败: {}", directory.display()))?
+        .permissions()
+        .readonly();
+
+    match (file_readonly, directory_readonly) {
+        (true, true) => bail!(
+            "配置文件和所在目录均为只读，无法修改配置；请取消两者的“只读”属性后重试: 文件 {}；目录 {}",
+            path.display(),
+            directory.display()
+        ),
+        (true, false) => bail!(
             "配置文件为只读，无法修改；请取消“只读”属性后重试: {}",
             path.display()
-        );
+        ),
+        (false, true) => bail!(
+            "配置文件所在目录为只读，无法创建临时文件或替换配置；请取消该目录的“只读”属性后重试: {}",
+            directory.display()
+        ),
+        (false, false) => {}
     }
     Ok(())
 }
@@ -686,7 +705,7 @@ fn key_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 fn format_monitor_auto_issue(issue: &MonitorAutoContentIssue) -> String {
     match issue {
         MonitorAutoContentIssue::MissingTargetSection => {
-            format!("缺少目标配置节 {MONITOR_AUTO_TARGET_SECTION}")
+            missing_monitor_auto_target_section_guidance()
         }
         MonitorAutoContentIssue::MissingKey { key } => format!("缺少 {key}"),
         MonitorAutoContentIssue::UnexpectedValue {
@@ -695,6 +714,12 @@ fn format_monitor_auto_issue(issue: &MonitorAutoContentIssue) -> String {
             expected,
         } => format!("{key}={actual}，要求 {expected}"),
     }
+}
+
+fn missing_monitor_auto_target_section_guidance() -> String {
+    format!(
+        "缺少目标配置节 {MONITOR_AUTO_TARGET_SECTION}。不要手工添加该配置节；请完全退出 VALORANT 和 Riot Client，将当前 GameUserSettings.ini 重命名为 GameUserSettings.ini.broken 备份。然后启动一次对应区服 VALORANT，进入主界面并保存任意一项游戏设置，再正常退出游戏，等待配置生成完成后重新开启自动模式。"
+    )
 }
 
 fn write_text_atomic(path: &Path, content: &str) -> Result<()> {
@@ -1376,7 +1401,16 @@ mod tests {
         let once = repair_monitor_auto_content(MONITOR_AUTO_SAMPLE_LF).unwrap();
         let twice = repair_monitor_auto_content(&once).unwrap();
         assert_eq!(once, twice);
-        assert!(repair_monitor_auto_content("[Other]\nx=1\n").is_err());
+        let error = repair_monitor_auto_content("[Other]\nx=1\n").unwrap_err();
+        let detail = format!("{error:#}");
+        assert!(detail.contains("缺少目标配置节 [/Script/ShooterGame.ShooterGameUserSettings]"));
+        assert!(detail.contains("不要手工添加该配置节"));
+        assert!(detail.contains("完全退出 VALORANT 和 Riot Client"));
+        assert!(detail.contains("重命名为 GameUserSettings.ini.broken"));
+        assert!(detail.contains("启动一次对应区服 VALORANT"));
+        assert!(detail.contains("进入主界面并保存任意一项游戏设置"));
+        assert!(detail.contains("正常退出游戏"));
+        assert!(detail.contains("重新开启自动模式"));
         assert_eq!(
             monitor_auto_content_issues("[Other]\nx=1\n"),
             vec![MonitorAutoContentIssue::MissingTargetSection]
@@ -1494,6 +1528,59 @@ mod tests {
         assert!(fs::metadata(&ini).unwrap().permissions().readonly());
 
         make_test_file_writable(&ini);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn monitor_auto_read_only_config_directory_reports_actionable_reason_without_changes() {
+        let base = temp_dir("monitor_auto_read_only_directory");
+        let cfg = config_dir(&base);
+        let ini = write_top_level_ini(&cfg);
+        fs::write(&ini, MONITOR_AUTO_SAMPLE_LF).unwrap();
+        let directory = ini.parent().unwrap();
+        let mut permissions = fs::metadata(directory).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(directory, permissions).unwrap();
+
+        let error = repair_monitor_auto_config_files(&base, GameRegion::Intl).unwrap_err();
+        let detail = format!("{error:#}");
+
+        assert!(detail.contains("配置文件所在目录为只读"));
+        assert!(detail.contains("无法创建临时文件或替换配置"));
+        assert!(detail.contains("取消该目录的“只读”属性后重试"));
+        assert!(detail.contains(&directory.display().to_string()));
+        assert_eq!(fs::read_to_string(&ini).unwrap(), MONITOR_AUTO_SAMPLE_LF);
+        assert!(!fs::metadata(&ini).unwrap().permissions().readonly());
+
+        make_test_file_writable(directory);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn monitor_auto_read_only_config_and_directory_report_both_paths_without_changes() {
+        let base = temp_dir("monitor_auto_read_only_file_and_directory");
+        let cfg = config_dir(&base);
+        let ini = write_top_level_ini(&cfg);
+        fs::write(&ini, MONITOR_AUTO_SAMPLE_LF).unwrap();
+        let directory = ini.parent().unwrap();
+
+        for path in [&ini, directory] {
+            let mut permissions = fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(path, permissions).unwrap();
+        }
+
+        let error = repair_monitor_auto_config_files(&base, GameRegion::Intl).unwrap_err();
+        let detail = format!("{error:#}");
+
+        assert!(detail.contains("配置文件和所在目录均为只读"));
+        assert!(detail.contains("取消两者的“只读”属性后重试"));
+        assert!(detail.contains(&ini.display().to_string()));
+        assert!(detail.contains(&directory.display().to_string()));
+        assert_eq!(fs::read_to_string(&ini).unwrap(), MONITOR_AUTO_SAMPLE_LF);
+
+        make_test_file_writable(&ini);
+        make_test_file_writable(directory);
         let _ = fs::remove_dir_all(&base);
     }
 

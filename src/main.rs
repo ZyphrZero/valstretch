@@ -1008,7 +1008,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_create_driver_modes(
             move |preset_1440,
                   preset_1280_960,
-                  preset_1980_1440,
+                  preset_1920_1440,
                   custom_selected,
                   custom_width,
                   custom_height,
@@ -1024,8 +1024,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if preset_1280_960 {
                     requests.push(CustomModeRequest::new(1280, 960));
                 }
-                if preset_1980_1440 {
-                    requests.push(CustomModeRequest::new(1980, 1440));
+                if preset_1920_1440 {
+                    requests.push(CustomModeRequest::new(1920, 1440));
                 }
                 if custom_selected {
                     requests.push(CustomModeRequest::with_refresh_rate(
@@ -1044,7 +1044,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Ok(result) => {
                                 ui.set_preset_1440_selected(false);
                                 ui.set_preset_1280_960_selected(false);
-                                ui.set_preset_1980_1440_selected(false);
+                                ui.set_preset_1920_1440_selected(false);
                                 ui.set_custom_mode_selected(false);
                                 apply_driver_catalog(&ui, &result.catalog);
                                 let (message, toast_kind) = if result.created_count == 0
@@ -4313,13 +4313,23 @@ mod toast_tests {
     #[test]
     fn long_errors_expand_the_toast_window_layout() {
         let toast = ToastWindow::new().unwrap();
-        toast.set_text("修改配置失败: 国服: 配置文件为只读，无法修改；请取消“只读”属性后重试: D:\\Media\\Games\\ACLOS\\Tencent Games\\VALORANT\\live\\ShooterGame\\Saved\\Config\\WindowsClient\\GameUserSettings.ini".into());
+        toast.set_text("修改配置失败: 国服: 配置文件和所在目录均为只读，无法修改配置；请取消两者的“只读”属性后重试: 文件 D:\\Media\\Games\\ACLOS\\Tencent Games\\VALORANT\\live\\ShooterGame\\Saved\\Config\\WindowsClient\\GameUserSettings.ini；目录 D:\\Media\\Games\\ACLOS\\Tencent Games\\VALORANT\\live\\ShooterGame\\Saved\\Config\\WindowsClient".into());
 
         assert!(
             toast.get_required_height() >= 96.0 && toast.get_required_height() > TOAST_HEIGHT,
             "wrapped toast height was {}px",
             toast.get_required_height()
         );
+        let read_only_height = toast.get_required_height();
+
+        toast.set_text("Monitor 自动模式无法开启: 自动修改 VALORANT 配置失败: 国际服: 自动修改国际服配置失败: 生成 C:\\Users\\Player\\AppData\\Local\\VALORANT\\Saved\\Config\\WindowsClient\\GameUserSettings.ini 的合规配置失败: 缺少目标配置节 [/Script/ShooterGame.ShooterGameUserSettings]。不要手工添加该配置节；请完全退出 VALORANT 和 Riot Client，将当前 GameUserSettings.ini 重命名为 GameUserSettings.ini.broken 备份。然后启动一次对应区服 VALORANT，进入主界面并保存任意一项游戏设置，再正常退出游戏，等待配置生成完成后重新开启自动模式。".into());
+        let generation_guidance_height = toast.get_required_height();
+        assert!(
+            generation_guidance_height > read_only_height,
+            "config generation guidance height was {generation_guidance_height}px, read-only guidance was {read_only_height}px"
+        );
+        assert_eq!(toast.get_layout_height(), generation_guidance_height);
+
         toast.set_text("刷新驱动模式失败: 主显示器不是可用的 NVIDIA 目标（加载 nvapi64.dll 失败（可能非 NVIDIA 显卡）: 找不到指定的模块。 (0x8007007E) - AMD ADL 初始化失败）".into());
         let required_height = toast.get_required_height();
 
