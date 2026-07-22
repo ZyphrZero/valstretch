@@ -15,7 +15,6 @@ const OFFICIAL_GAME_DIR: &str = "VALORANT";
 const CN_PUBLISHER_DIR: &str = "Tencent Games";
 const INTL_PUBLISHER_DIR: &str = "Riot Games";
 const WEGAME_APPS_DIR: &str = "WeGameApps";
-const WEGAME_RAIL_APPS_DIR: &str = "rail_apps";
 const WEGAME_CN_GAME_DIR: &str = "无畏契约(2001715)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,7 +296,9 @@ fn game_region_from_live_root(path: &Path) -> Option<GameRegion> {
     let game_dir = game_root.file_name()?.to_string_lossy();
     if game_dir.eq_ignore_ascii_case(OFFICIAL_GAME_DIR) {
         let publisher = game_root.parent()?.file_name()?.to_string_lossy();
-        return if publisher.eq_ignore_ascii_case(CN_PUBLISHER_DIR) {
+        return if publisher.eq_ignore_ascii_case(CN_PUBLISHER_DIR)
+            || publisher.eq_ignore_ascii_case(WEGAME_APPS_DIR)
+        {
             Some(GameRegion::Cn)
         } else if publisher.eq_ignore_ascii_case(INTL_PUBLISHER_DIR) {
             Some(GameRegion::Intl)
@@ -306,18 +307,10 @@ fn game_region_from_live_root(path: &Path) -> Option<GameRegion> {
         };
     }
 
-    let rail_apps = game_root.parent()?;
-    let wegame_apps = rail_apps.parent()?;
-    (game_dir.eq_ignore_ascii_case(WEGAME_CN_GAME_DIR)
-        && rail_apps
-            .file_name()?
-            .to_string_lossy()
-            .eq_ignore_ascii_case(WEGAME_RAIL_APPS_DIR)
-        && wegame_apps
-            .file_name()?
-            .to_string_lossy()
-            .eq_ignore_ascii_case(WEGAME_APPS_DIR))
-    .then_some(GameRegion::Cn)
+    // WeGame 的父目录会随安装位置和客户端版本变化，固定应用 ID 2001715 才是稳定标识。
+    game_dir
+        .eq_ignore_ascii_case(WEGAME_CN_GAME_DIR)
+        .then_some(GameRegion::Cn)
 }
 
 #[cfg(windows)]
@@ -457,6 +450,14 @@ mod tests {
             .join("live")
     }
 
+    fn executable_under_live_root(live_root: &Path) -> PathBuf {
+        live_root
+            .join("ShooterGame")
+            .join("Binaries")
+            .join("Win64")
+            .join(VALORANT_PROCESS)
+    }
+
     #[test]
     fn detects_cn_region_from_process_path() {
         let path = process_path("Tencent Games");
@@ -481,6 +482,48 @@ mod tests {
 
         assert_eq!(live, wegame_cn_live_path());
         assert_eq!(game_region_from_live_root(&live), Some(GameRegion::Cn));
+    }
+
+    #[test]
+    fn detects_wegame_app_id_layouts_without_fixed_parent_chain() {
+        let live_roots = [
+            PathBuf::from(r"S:\")
+                .join("网络游戏")
+                .join("无畏契约")
+                .join("无畏契约(2001715)")
+                .join("live"),
+            PathBuf::from(r"S:\").join("无畏契约(2001715)").join("live"),
+        ];
+
+        for expected in live_roots {
+            let actual = live_root_from_process_path(&executable_under_live_root(&expected));
+            assert_eq!(actual, Some(expected));
+        }
+    }
+
+    #[test]
+    fn detects_wegame_apps_valorant_layout_as_cn() {
+        let expected = PathBuf::from(r"D:\")
+            .join("WeGameApps")
+            .join("VALORANT")
+            .join("live");
+        let actual = live_root_from_process_path(&executable_under_live_root(&expected));
+
+        assert_eq!(actual, Some(expected.clone()));
+        assert_eq!(game_region_from_live_root(&expected), Some(GameRegion::Cn));
+    }
+
+    #[test]
+    fn rejects_valorant_live_root_from_unknown_publisher() {
+        let live = PathBuf::from(r"D:\")
+            .join("Unknown Publisher")
+            .join("VALORANT")
+            .join("live");
+
+        assert_eq!(
+            live_root_from_process_path(&executable_under_live_root(&live)),
+            None
+        );
     }
 
     #[test]
