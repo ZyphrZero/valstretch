@@ -5,6 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::rc::Rc;
+#[cfg(windows)]
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -47,6 +49,45 @@ const TOAST_TIMEOUT_TICK: Duration = Duration::from_millis(50);
 const THEME_CROSSFADE_DURATION: Duration = Duration::from_millis(280);
 const THEME_CROSSFADE_FRAME: Duration = Duration::from_millis(8);
 const PICK_FOLDER_HELPER_ARG: &str = "--valstretch-internal-pick-folder";
+const FLUENT_ICON_FONT: &str = "Segoe Fluent Icons";
+const MDL2_ICON_FONT: &str = "Segoe MDL2 Assets";
+const WINDOW_CORNER_RADIUS: u32 = 8;
+
+fn select_icon_font(has_fluent: bool, has_mdl2: bool) -> Option<&'static str> {
+    if has_fluent {
+        Some(FLUENT_ICON_FONT)
+    } else if has_mdl2 {
+        Some(MDL2_ICON_FONT)
+    } else {
+        None
+    }
+}
+
+fn window_corner_diameter(dpi: u32) -> i32 {
+    let dpi = if dpi == 0 { 96 } else { dpi };
+    ((WINDOW_CORNER_RADIUS * 2 * dpi + 48) / 96) as i32
+}
+
+#[cfg(test)]
+mod ui_compatibility_tests {
+    use super::{select_icon_font, window_corner_diameter};
+
+    #[test]
+    fn icon_font_prefers_fluent_and_falls_back_to_mdl2() {
+        assert_eq!(select_icon_font(true, true), Some("Segoe Fluent Icons"));
+        assert_eq!(select_icon_font(false, true), Some("Segoe MDL2 Assets"));
+        assert_eq!(select_icon_font(false, false), None);
+    }
+
+    #[test]
+    fn win10_window_region_scales_the_corner_with_dpi() {
+        assert_eq!(window_corner_diameter(0), 16);
+        assert_eq!(window_corner_diameter(96), 16);
+        assert_eq!(window_corner_diameter(120), 20);
+        assert_eq!(window_corner_diameter(144), 24);
+        assert_eq!(window_corner_diameter(192), 32);
+    }
+}
 
 enum AutoMonitorHandle {
     Config(Monitor),
@@ -335,7 +376,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）并配置 CJK 回落链。
     // Slint 1.16 移除了旧版 register_font_from_memory，fontique 是运行时注册字体的唯一公开途径。
     // shared_collection() 返回 Slint 进程级共享字体集合，必须在 AppWindow::new() 之前调用。
-    {
+    let icon_font = {
         use slint::fontique_08::fontique;
 
         let mut collection = slint::fontique_08::shared_collection();
@@ -354,6 +395,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Windows 上前两个 family_id 返回 None 自动跳过，仅微软雅黑命中；
         // macOS 上 PingFang SC 优先命中。用 append（而非 set）保留 fontique 默认回落，绝不丢 CJK。
         collection.load_system_fonts();
+        let icon_font = select_icon_font(
+            collection.family_id(FLUENT_ICON_FONT).is_some(),
+            collection.family_id(MDL2_ICON_FONT).is_some(),
+        );
         let hani = fontique::FallbackKey::new(fontique::Script::from_str_unchecked("Hani"), None);
         // 先 collect 成 Vec 释放对 collection 的可变借用，否则 append_fallbacks 无法再次借用。
         let chain: Vec<_> = [
@@ -366,9 +411,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter_map(|name| collection.family_id(name))
         .collect();
         collection.append_fallbacks(hani, chain.into_iter());
-    }
+        icon_font
+    };
 
     let ui = AppWindow::new()?;
+    if let Some(font) = icon_font {
+        ui.set_icon_font(font.into());
+        log::info!("图标字体已选择: {font}");
+    } else {
+        log::warn!(
+            "系统缺少 Segoe Fluent Icons 和 Segoe MDL2 Assets，标题栏与提示图标无法正常显示。请先通过 Windows Update 安装系统更新；若问题仍存在，请以管理员身份运行 sfc /scannow 修复系统字体，重启 Windows 后再启动 ValStretch。"
+        );
+    }
     ui.on_translate(|language, key, args| {
         let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
         i18n::tr(Language::from_index(language), key.as_str(), &args).into()
@@ -377,6 +431,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 独立的屏幕通知窗口（懒显示；创建时已设为不激活、不进入任务栏）。
     let toast = ToastWindow::new()?;
+    if let Some(font) = icon_font {
+        toast.set_icon_font(font.into());
+    }
 
     // 关于页面：注入编译期版本号。
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
@@ -1955,6 +2012,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let tray_state = tray_state.clone();
         let modifiers = Cell::new(HotkeyModifiers::NONE);
         ui.window().on_winit_window_event(move |_, event| {
+            if matches!(
+                event,
+                winit::event::WindowEvent::Resized(_)
+                    | winit::event::WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                if let Some(ui) = ui_weak.upgrade() {
+                    update_window_corners_after_resize(ui.window());
+                }
+            }
             if let winit::event::WindowEvent::ModifiersChanged(value) = event {
                 modifiers.set(hotkey_modifiers_from_winit(value.state()));
             }
@@ -4370,41 +4436,135 @@ mod toast_tests {
     }
 }
 
-/// 为无边框主窗口应用 Windows 11 原生圆角（DWM Window Corner Preference）。
-///
-/// 本项目固定使用软件渲染（winit-software），逐像素透明在软件后端下不可靠（角落易出现黑边）。
-/// 改由 DWM 在系统层把窗口裁成圆角（连不透明的标题栏一起裁），绕开渲染器差异。
-/// 直接从 Slint 的窗口句柄取 HWND —— 比按标题 FindWindowW 可靠：无边框窗口的标题
-/// 未必落到 HWND 上，按标题查找会落空、圆角静默不生效。Win10 无此 API 时静默失败、不影响运行。
+#[cfg(windows)]
+const WINDOW_CORNER_BACKEND_UNKNOWN: u8 = 0;
+#[cfg(windows)]
+const WINDOW_CORNER_BACKEND_DWM: u8 = 1;
+#[cfg(windows)]
+const WINDOW_CORNER_BACKEND_REGION: u8 = 2;
+#[cfg(windows)]
+static WINDOW_CORNER_BACKEND: AtomicU8 = AtomicU8::new(WINDOW_CORNER_BACKEND_UNKNOWN);
+#[cfg(windows)]
+static WINDOW_REGION_FAILURE_REPORTED: AtomicBool = AtomicBool::new(false);
+
+/// 为无边框主窗口应用系统级圆角。Windows 11 优先使用带抗锯齿和阴影的 DWM
+/// Window Corner Preference；Windows 10 不支持该属性时，改用随 DPI 和窗口尺寸更新的
+/// GDI window region。两条路径都作用于 HWND，避免依赖软件渲染器的逐像素透明裁切。
 #[cfg(windows)]
 fn apply_window_corners(window: &slint::Window) {
+    let Some(hwnd) = slint_window_hwnd(window) else {
+        return;
+    };
+
+    if WINDOW_CORNER_BACKEND.load(Ordering::Acquire) == WINDOW_CORNER_BACKEND_REGION {
+        apply_window_region(hwnd);
+        return;
+    }
+
+    match try_apply_dwm_window_corners(hwnd) {
+        Ok(()) => {
+            WINDOW_CORNER_BACKEND.store(WINDOW_CORNER_BACKEND_DWM, Ordering::Release);
+        }
+        Err(error) => {
+            if WINDOW_CORNER_BACKEND.swap(WINDOW_CORNER_BACKEND_REGION, Ordering::AcqRel)
+                != WINDOW_CORNER_BACKEND_REGION
+            {
+                log::info!("DWM 原生圆角不可用（{error}），切换到 Windows 10 兼容窗口区域圆角");
+            }
+            apply_window_region(hwnd);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn update_window_corners_after_resize(window: &slint::Window) {
+    match WINDOW_CORNER_BACKEND.load(Ordering::Acquire) {
+        WINDOW_CORNER_BACKEND_REGION => {
+            if let Some(hwnd) = slint_window_hwnd(window) {
+                apply_window_region(hwnd);
+            }
+        }
+        WINDOW_CORNER_BACKEND_UNKNOWN => apply_window_corners(window),
+        _ => {}
+    }
+}
+
+#[cfg(windows)]
+fn slint_window_hwnd(window: &slint::Window) -> Option<windows::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::HWND;
+
+    let raw = window.window_handle().window_handle().ok()?.as_raw();
+    match raw {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut core::ffi::c_void)),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn try_apply_dwm_window_corners(
+    hwnd: windows::Win32::Foundation::HWND,
+) -> windows::core::Result<()> {
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
 
-    // Slint 的 Window 经 window_handle() 返回 WindowHandle（需启用 slint 的
-    // raw-window-handle-06 特性），它实现了 HasWindowHandle，可直接拿到原生 HWND，
-    // 不依赖按标题查找窗口。
-    let raw = match window.window_handle().window_handle() {
-        Ok(handle) => handle.as_raw(),
-        Err(_) => return,
-    };
-    let hwnd = match raw {
-        RawWindowHandle::Win32(w) => HWND(w.hwnd.get() as *mut core::ffi::c_void),
-        _ => return,
-    };
     unsafe {
-        // DWMWCP_ROUND 在 windows 0.58 是 newtype（内含 i32），传其引用即可。
-        if let Err(e) = DwmSetWindowAttribute(
+        DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             &DWMWCP_ROUND as *const _ as *const std::ffi::c_void,
             std::mem::size_of_val(&DWMWCP_ROUND) as u32,
-        ) {
-            log::warn!("应用 DWM 圆角失败: {e}");
+        )
+    }
+}
+
+#[cfg(windows)]
+fn apply_window_region(hwnd: windows::Win32::Foundation::HWND) {
+    match try_apply_window_region(hwnd) {
+        Ok(()) => {
+            WINDOW_REGION_FAILURE_REPORTED.store(false, Ordering::Release);
         }
+        Err(error) => {
+            if !WINDOW_REGION_FAILURE_REPORTED.swap(true, Ordering::AcqRel) {
+                log::warn!(
+                    "无法应用 Windows 10 兼容窗口圆角（{error}），窗口将暂时显示为直角，但其他功能不受影响。请重启 ValStretch 后重试；若仍失败，请安装 Windows 更新并修复系统文件后再次启动。"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn try_apply_window_region(hwnd: windows::Win32::Foundation::HWND) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    unsafe {
+        let mut rect = RECT::default();
+        GetClientRect(hwnd, &mut rect)?;
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            return Ok(());
+        }
+
+        let diameter = window_corner_diameter(GetDpiForWindow(hwnd));
+        // Region 的右/下边界不包含在区域内，多加 1px，避免窗口最右侧和最底部缺线。
+        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+        if region.is_invalid() {
+            return Err(windows::core::Error::from_thread());
+        }
+
+        if SetWindowRgn(hwnd, Some(region), true) == 0 {
+            let error = windows::core::Error::from_thread();
+            // SetWindowRgn 仅在成功时接管 HRGN 所有权；失败时由调用方释放。
+            let _ = DeleteObject(HGDIOBJ(region.0));
+            return Err(error);
+        }
+        Ok(())
     }
 }
 

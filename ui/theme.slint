@@ -79,8 +79,9 @@ export global Theme {
     // 中文走 fontique 回落链：PingFang SC → Hiragino Sans GB → 微软雅黑。
     out property <string> font-family: "Plus Jakarta Sans";
     out property <string> mono-family: "JetBrains Mono";
-    // 图标字体：Windows 10/11 自带（Win11 为 Segoe Fluent Icons）。
-    out property <string> icon-font: "Segoe Fluent Icons";
+    // 图标字体由 Rust 根据系统字体目录选择：优先 Fluent，Win10 回退到 MDL2。
+    // 主窗口与独立 Toast 各有 Theme 实例，初始化时会同步设置。
+    in property <string> icon-font: "Segoe MDL2 Assets";
     out property <length> fs-title: 20px;
     out property <length> fs-h2: 14px;
     out property <length> fs-body: 13px;

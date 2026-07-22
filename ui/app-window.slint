@@ -414,6 +414,8 @@ export component AppWindow inherits Window {
     in-out property <int> mode: 0;
     // ---- 主题设置（同步到 Theme 全局，供 Rust 持久化） ----
     in-out property <bool> dark-mode: true;
+    // 由 Rust 根据系统字体目录选择，主窗口和独立 Toast 必须分别同步到各自的 Theme。
+    in-out property <string> icon-font: "Segoe MDL2 Assets";
     in-out property <bool> theme-transition-active: false;
     in-out property <image> theme-transition-image;
     in-out property <float> theme-transition-progress: 0.0;
@@ -550,6 +552,7 @@ export component AppWindow inherits Window {
         Theme.dark-mode = root.dark-mode;
         root.persist-settings();
     }
+    changed icon-font => { Theme.icon-font = root.icon-font; }
     changed notify-enabled => { root.persist-settings(); }
     changed notify-position => { root.persist-settings(); }
     changed notify-duration-secs => { root.persist-settings(); }
@@ -3263,9 +3266,11 @@ export component ToastWindow inherits Window {
 
     // 由 Rust 同步主面板的明暗状态（通知窗口有独立的 Theme 实例）。
     in-out property <bool> dark-mode: true;
+    in-out property <string> icon-font: "Segoe MDL2 Assets";
     changed dark-mode => {
         Theme.dark-mode = root.dark-mode;
     }
+    changed icon-font => { Theme.icon-font = root.icon-font; }
 
     toast := Toast {
         x: 14px;
