@@ -3,7 +3,7 @@
 //! 本模块只读取 Windows CCD、Monitor PnP 与 NVIDIA display ID，不修改设备状态、
 //! 显示拓扑或分辨率。新路线后续的所有写操作都必须建立在这里返回的精确映射上。
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
 /// Windows CCD 使用的精确刷新率。
@@ -29,6 +29,16 @@ pub struct MonitorDeviceIdentity {
     pub started: bool,
 }
 
+/// 与 CCD source GDI 名称精确对应的 Windows 显示适配器。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayAdapterIdentity {
+    pub gdi_device_name: String,
+    pub device_description: String,
+    pub instance_id: String,
+    pub registry_key: String,
+    pub state_flags: u32,
+}
+
 /// 探针映射结果。失败是显式诊断结果，不会触发替代选择或 fallback。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", content = "value", rename_all = "snake_case")]
@@ -50,6 +60,7 @@ impl<T> ProbeMapping<T> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayTargetProbe {
     pub gdi_device_name: String,
+    pub adapter_device_path: String,
     pub monitor_friendly_name: String,
     pub monitor_device_path: String,
     pub adapter_luid_high: i32,
@@ -66,8 +77,103 @@ pub struct DisplayTargetProbe {
     pub output_technology: i32,
     pub rotation: i32,
     pub scaling: i32,
+    pub adapter: ProbeMapping<DisplayAdapterIdentity>,
     pub monitor: ProbeMapping<MonitorDeviceIdentity>,
     pub nvidia_display_id: ProbeMapping<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisplayAdapterKind {
+    Amd,
+    Nvidia,
+    Virtual,
+    Other,
+}
+
+/// 确认 CCD 主显示路径和 GDI adapter 都精确指向 AMD PCI 设备。
+///
+/// AMD ADL 使用另一套显示拓扑。只有 Windows 显示源身份明确为 AMD 时，后续才允许
+/// 用 GDI 名称进入 ADL 映射，避免虚拟显示器占用主路径时写入另一台旧显示器。
+pub fn require_amd_display_source(probe: &DisplayTargetProbe) -> Result<()> {
+    validate_amd_display_source_identity(
+        &probe.monitor_friendly_name,
+        &probe.gdi_device_name,
+        &probe.adapter_device_path,
+        &probe.adapter,
+    )
+}
+
+fn validate_amd_display_source_identity(
+    monitor_name: &str,
+    gdi_device_name: &str,
+    adapter_device_path: &str,
+    adapter: &ProbeMapping<DisplayAdapterIdentity>,
+) -> Result<()> {
+    let identity = match adapter {
+        ProbeMapping::Matched(identity) => identity,
+        ProbeMapping::Failed(error) => {
+            bail!(
+                "无法验证主显示器 {monitor_name}（{gdi_device_name}）的 Windows 显示适配器：CCD adapter path 为 {adapter_device_path}，GDI adapter 精确映射失败: {error}；为避免写入错误显示器，未调用 AMD 驱动。请在“设备管理器 > 显示适配器”中确认 AMD 显卡工作正常，将该显示器设为主显示器，然后重新打开 ValStretch 后重试"
+            )
+        }
+    };
+    if !identity
+        .gdi_device_name
+        .eq_ignore_ascii_case(gdi_device_name)
+    {
+        bail!(
+            "主显示器 GDI 身份冲突：CCD 为 {gdi_device_name}，adapter 映射为 {}；为避免写入错误显示器，未调用 AMD 驱动。请在 Windows 显示设置中重新确认主显示器，然后重新打开 ValStretch 后重试",
+            identity.gdi_device_name
+        );
+    }
+    if identity.device_description.trim().is_empty() || identity.instance_id.trim().is_empty() {
+        bail!(
+            "主显示器 {monitor_name}（{gdi_device_name}）的显示适配器身份不完整：description={:?}, instance_id={:?}, CCD adapter path={adapter_device_path}；为避免写入错误显示器，未调用 AMD 驱动。请在“设备管理器 > 显示适配器”中重新启用 AMD 显卡并重启 Windows，然后重新打开 ValStretch 后重试",
+            identity.device_description,
+            identity.instance_id
+        );
+    }
+
+    let ccd_kind = classify_display_adapter_identifier(adapter_device_path);
+    let gdi_kind = classify_display_adapter_identifier(&identity.instance_id);
+    if ccd_kind != gdi_kind {
+        bail!(
+            "主显示器 {monitor_name}（{gdi_device_name}）的显示适配器身份冲突：CCD adapter path={adapter_device_path}，GDI adapter={}（{}）；为避免写入错误显示器，未调用 AMD 驱动。请在“设备管理器 > 显示适配器”中禁用虚拟显示设备，确认显示器由 AMD 显卡直接驱动，然后重新打开 ValStretch 后重试",
+            identity.device_description,
+            identity.instance_id
+        );
+    }
+
+    match ccd_kind {
+        DisplayAdapterKind::Amd => Ok(()),
+        DisplayAdapterKind::Virtual => bail!(
+            "主显示器 {monitor_name}（{gdi_device_name}）当前由虚拟显示适配器 {}（{}，CCD adapter path={adapter_device_path}）提供显示源，不是 AMD 显卡直连目标；AMD 驱动无法读取或修改该显示器的缩放和自定义分辨率。请关闭该虚拟适配器对应的远程控制、串流或虚拟显示功能，在“设备管理器 > 显示适配器”中禁用 {}，确认显示器线缆连接到 AMD 显卡并在 Windows 中设为主显示器，然后重新打开 ValStretch 后重试",
+            identity.device_description,
+            identity.instance_id,
+            identity.device_description
+        ),
+        DisplayAdapterKind::Nvidia | DisplayAdapterKind::Other => bail!(
+            "主显示器 {monitor_name}（{gdi_device_name}）当前由 {}（{}，CCD adapter path={adapter_device_path}）提供显示源，不是 AMD 显示适配器；AMD 驱动无法读取或修改该目标。请确认显示器线缆连接到 AMD 显卡并在 Windows 中设为主显示器，然后重新打开 ValStretch 后重试",
+            identity.device_description,
+            identity.instance_id
+        ),
+    }
+}
+
+fn classify_display_adapter_identifier(identifier: &str) -> DisplayAdapterKind {
+    let normalized = identifier.trim().to_ascii_uppercase();
+    let normalized = normalized
+        .strip_prefix(r"\\?\")
+        .unwrap_or(normalized.as_str());
+    if normalized.starts_with("PCI#VEN_1002&") || normalized.starts_with("PCI\\VEN_1002&") {
+        DisplayAdapterKind::Amd
+    } else if normalized.starts_with("PCI#VEN_10DE&") || normalized.starts_with("PCI\\VEN_10DE&") {
+        DisplayAdapterKind::Nvidia
+    } else if normalized.starts_with("ROOT#") || normalized.starts_with("ROOT\\") {
+        DisplayAdapterKind::Virtual
+    } else {
+        DisplayAdapterKind::Other
+    }
 }
 
 /// 枚举当前所有活动显示路径，并建立 CCD、Monitor PnP 与 NVIDIA 身份映射。
@@ -77,7 +183,10 @@ pub fn probe_active_display_targets() -> Result<Vec<DisplayTargetProbe>> {
 
 #[cfg(windows)]
 mod imp {
-    use super::{DisplayTargetProbe, MonitorDeviceIdentity, ProbeMapping, RationalRefreshRate};
+    use super::{
+        DisplayAdapterIdentity, DisplayTargetProbe, MonitorDeviceIdentity, ProbeMapping,
+        RationalRefreshRate,
+    };
     use crate::nvapi::NvApi;
     use anyhow::{bail, Context, Result};
     use std::ffi::CString;
@@ -93,6 +202,7 @@ mod imp {
     };
     use windows::Win32::Devices::Display::{
         DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
+        DISPLAYCONFIG_ADAPTER_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
         DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
         DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
         DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
@@ -129,6 +239,7 @@ mod imp {
             for path in paths {
                 let source = source_device_name(&path)?;
                 let target = target_device_name(&path)?;
+                let ccd_adapter = adapter_device_name(path.sourceInfo.adapterId)?;
                 let gdi_device_name = wide_to_string(&source.viewGdiDeviceName);
                 if gdi_device_name.is_empty() {
                     bail!(
@@ -141,6 +252,7 @@ mod imp {
 
                 let (width, height, bits_per_pixel) = current_gdi_mode(&gdi_device_name)?;
                 let monitor_device_path = wide_to_string(&target.monitorDevicePath);
+                let adapter = match_exact_gdi_adapter(&gdi_device_name);
                 let monitor = match_exact_monitor(&monitor_device_path, &monitor_devices);
                 let nvidia_display_id = match &nvapi {
                     Ok(api) => match CString::new(gdi_device_name.as_bytes()) {
@@ -157,6 +269,7 @@ mod imp {
 
                 probes.push(DisplayTargetProbe {
                     gdi_device_name: gdi_device_name.clone(),
+                    adapter_device_path: wide_to_string(&ccd_adapter.adapterDevicePath),
                     monitor_friendly_name: wide_to_string(&target.monitorFriendlyDeviceName),
                     monitor_device_path,
                     adapter_luid_high: path.sourceInfo.adapterId.HighPart,
@@ -176,6 +289,7 @@ mod imp {
                     output_technology: path.targetInfo.outputTechnology.0,
                     rotation: path.targetInfo.rotation.0,
                     scaling: path.targetInfo.scaling.0,
+                    adapter,
                     monitor,
                     nvidia_display_id,
                 });
@@ -273,6 +387,29 @@ mod imp {
         Ok(packet)
     }
 
+    unsafe fn adapter_device_name(
+        adapter_id: windows::Win32::Foundation::LUID,
+    ) -> Result<DISPLAYCONFIG_ADAPTER_NAME> {
+        let mut packet = DISPLAYCONFIG_ADAPTER_NAME {
+            header: device_info_header(
+                DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
+                size_of::<DISPLAYCONFIG_ADAPTER_NAME>(),
+                adapter_id,
+                0,
+            ),
+            ..Default::default()
+        };
+        let status = DisplayConfigGetDeviceInfo(&mut packet.header);
+        if status != ERROR_SUCCESS.0 as i32 {
+            bail!(
+                "DisplayConfigGetDeviceInfo(adapter {:#010x}:{:#010x}) 失败，Win32 错误码 {status}",
+                adapter_id.HighPart,
+                adapter_id.LowPart
+            );
+        }
+        Ok(packet)
+    }
+
     fn device_info_header(
         info_type: windows::Win32::Devices::Display::DISPLAYCONFIG_DEVICE_INFO_TYPE,
         size: usize,
@@ -325,6 +462,44 @@ mod imp {
             index += 1;
         }
         bail!("EnumDisplayDevicesW 没有找到主显示设备")
+    }
+
+    unsafe fn match_exact_gdi_adapter(
+        gdi_device_name: &str,
+    ) -> ProbeMapping<DisplayAdapterIdentity> {
+        let mut matches = Vec::new();
+        let mut index = 0u32;
+        loop {
+            let mut device = DISPLAY_DEVICEW {
+                cb: size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            if !EnumDisplayDevicesW(PCWSTR::null(), index, &mut device, 0).as_bool() {
+                break;
+            }
+            let name = wide_to_string(&device.DeviceName);
+            if name.eq_ignore_ascii_case(gdi_device_name) {
+                matches.push(DisplayAdapterIdentity {
+                    gdi_device_name: name,
+                    device_description: wide_to_string(&device.DeviceString),
+                    instance_id: wide_to_string(&device.DeviceID),
+                    registry_key: wide_to_string(&device.DeviceKey),
+                    state_flags: device.StateFlags.0,
+                });
+            }
+            index += 1;
+        }
+
+        match matches.as_slice() {
+            [adapter] => ProbeMapping::Matched(adapter.clone()),
+            [] => ProbeMapping::Failed(format!(
+                "EnumDisplayDevicesW 没有 adapter 精确匹配 {gdi_device_name}"
+            )),
+            _ => ProbeMapping::Failed(format!(
+                "EnumDisplayDevicesW 有 {} 个 adapter 同时匹配 {gdi_device_name}",
+                matches.len()
+            )),
+        }
     }
 
     unsafe fn enumerate_monitor_devices() -> Result<Vec<MonitorDeviceIdentity>> {
@@ -550,5 +725,95 @@ mod tests {
     fn failed_mapping_does_not_expose_a_value() {
         let mapping = ProbeMapping::<u32>::Failed("unmapped".to_string());
         assert_eq!(mapping.matched(), None);
+    }
+
+    fn adapter_identity(
+        gdi_device_name: &str,
+        device_description: &str,
+        instance_id: &str,
+    ) -> ProbeMapping<DisplayAdapterIdentity> {
+        ProbeMapping::Matched(DisplayAdapterIdentity {
+            gdi_device_name: gdi_device_name.to_string(),
+            device_description: device_description.to_string(),
+            instance_id: instance_id.to_string(),
+            registry_key: String::new(),
+            state_flags: 0,
+        })
+    }
+
+    #[test]
+    fn amd_pci_display_source_is_accepted() {
+        let adapter = adapter_identity(
+            r"\\.\DISPLAY1",
+            "AMD Radeon 780M Graphics",
+            r"PCI\VEN_1002&DEV_1900&SUBSYS_B0161F4C",
+        );
+
+        validate_amd_display_source_identity(
+            "S2719DGF",
+            r"\\.\DISPLAY1",
+            r"\\?\PCI#VEN_1002&DEV_1900&SUBSYS_B0161F4C#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}",
+            &adapter,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn virtual_display_source_is_rejected_with_recovery_steps() {
+        let adapter = adapter_identity(
+            r"\\.\DISPLAY6",
+            "GameViewer Virtual Display Adapter",
+            r"Root\GameViewerIddDriver",
+        );
+
+        let error = validate_amd_display_source_identity(
+            "S2719DGF",
+            r"\\.\DISPLAY6",
+            r"\\?\ROOT#DISPLAY#0000#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}",
+            &adapter,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("GameViewer Virtual Display Adapter"));
+        assert!(error.contains("虚拟显示适配器"));
+        assert!(error.contains("设备管理器 > 显示适配器"));
+        assert!(error.contains("重新打开 ValStretch"));
+    }
+
+    #[test]
+    fn conflicting_ccd_and_gdi_adapter_identities_are_rejected() {
+        let adapter = adapter_identity(
+            r"\\.\DISPLAY1",
+            "NVIDIA GeForce RTX",
+            r"PCI\VEN_10DE&DEV_1234",
+        );
+
+        let error = validate_amd_display_source_identity(
+            "Monitor",
+            r"\\.\DISPLAY1",
+            r"\\?\PCI#VEN_1002&DEV_1900#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}",
+            &adapter,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("身份冲突"));
+        assert!(error.contains("未调用 AMD 驱动"));
+    }
+
+    #[test]
+    fn missing_gdi_adapter_mapping_is_rejected() {
+        let error = validate_amd_display_source_identity(
+            "Monitor",
+            r"\\.\DISPLAY3",
+            r"\\?\PCI#VEN_1002&DEV_1900#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}",
+            &ProbeMapping::Failed("没有精确匹配".to_string()),
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("GDI adapter 精确映射失败"));
+        assert!(error.contains("未调用 AMD 驱动"));
     }
 }

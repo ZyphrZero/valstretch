@@ -367,6 +367,7 @@ mod imp {
 
     fn open_amd_primary() -> Result<(AmdAdl, AmdDisplayTarget)> {
         let probe = primary_display_probe()?;
+        display_target::require_amd_display_source(&probe)?;
         let adl = AmdAdl::load().with_context(|| {
             format!(
                 "加载 AMD ADL2 失败，主显示器为 {}（{}）；请更新或修复 AMD Software: Adrenalin Edition 驱动，重启 Windows 后重试",
@@ -387,6 +388,11 @@ mod imp {
         match &probe.nvidia_display_id {
             ProbeMapping::Matched(_) => Ok(ScalingVendor::Nvidia),
             ProbeMapping::Failed(nvidia_error) => {
+                display_target::require_amd_display_source(&probe).with_context(|| {
+                    format!(
+                        "主显示器不是可用的 NVIDIA 目标（{nvidia_error}），AMD 显示源验证也失败"
+                    )
+                })?;
                 let adl = AmdAdl::load().with_context(|| {
                     format!(
                         "主显示器 {}（{}）不是可用的 NVIDIA 目标（{nvidia_error}），AMD ADL2 也无法加载；请安装对应显卡的官方驱动并重启 Windows 后重试",

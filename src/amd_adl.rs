@@ -771,6 +771,80 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "reads all AMD adapter/display identities without changing driver state"]
+    fn adapter_display_mapping_read_only_probe() {
+        let adl = AmdAdl::load().expect("load AMD ADL2");
+        unsafe {
+            let mut count = 0;
+            check(
+                (adl.adapter_number)(adl.context, &mut count),
+                "ADL2_Adapter_NumberOfAdapters_Get",
+            )
+            .expect("enumerate AMD adapters");
+            let mut adapters = vec![AdapterInfo::default(); count as usize];
+            for adapter in &mut adapters {
+                adapter.size = size_of::<AdapterInfo>() as i32;
+            }
+            check(
+                (adl.adapter_info)(
+                    adl.context,
+                    adapters.as_mut_ptr(),
+                    i32::try_from(adapters.len() * size_of::<AdapterInfo>()).unwrap(),
+                ),
+                "ADL2_Adapter_AdapterInfo_Get",
+            )
+            .expect("read AMD adapter identities");
+
+            for adapter in adapters {
+                eprintln!(
+                    "adapter index={} present={} exist={} display_name={:?} adapter_name={:?} BDF={}:{}:{} os_display_index={} pnp={:?} udid={:?}",
+                    adapter.adapter_index,
+                    adapter.present,
+                    adapter.exist,
+                    c_string(&adapter.display_name),
+                    c_string(&adapter.adapter_name),
+                    adapter.bus_number,
+                    adapter.device_number,
+                    adapter.function_number,
+                    adapter.os_display_index,
+                    c_string(&adapter.pnp_string),
+                    c_string(&adapter.udid),
+                );
+
+                let mut display_count = 0;
+                let mut display_ptr = std::ptr::null_mut();
+                let status = (adl.display_info)(
+                    adl.context,
+                    adapter.adapter_index,
+                    &mut display_count,
+                    &mut display_ptr,
+                    1,
+                );
+                eprintln!(
+                    "  display_info status={status} count={display_count} pointer_null={}",
+                    display_ptr.is_null()
+                );
+                if status == ADL_OK && display_count > 0 && !display_ptr.is_null() {
+                    for display in slice::from_raw_parts(display_ptr, display_count as usize) {
+                        eprintln!(
+                            "  display id={:?} controller={} name={:?} manufacturer={:?} info_mask={:#x} info_value={:#x}",
+                            display.id,
+                            display.controller_index,
+                            c_string(&display.display_name),
+                            c_string(&display.manufacturer_name),
+                            display.info_mask,
+                            display.info_value,
+                        );
+                    }
+                }
+                if !display_ptr.is_null() {
+                    adl_free(display_ptr.cast());
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "queries AMD timing information without changing driver state"]
     fn primary_display_timing_query_probe() {
         let adl = AmdAdl::load().expect("load AMD ADL2");

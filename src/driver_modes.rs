@@ -836,6 +836,9 @@ fn open_primary_session() -> Result<PrimarySession> {
             ProbeMapping::Failed(error) => error.clone(),
             ProbeMapping::Matched(_) => unreachable!(),
         };
+        display_target::require_amd_display_source(&probe).with_context(|| {
+            format!("主显示器不是可用的 NVIDIA 目标（{nvidia_error}），AMD 显示源验证也失败")
+        })?;
         let adl = AmdAdl::load().with_context(|| {
             format!("主显示器不是可用的 NVIDIA 目标（{nvidia_error}），加载 AMD ADL2 也失败")
         })?;
