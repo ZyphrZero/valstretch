@@ -462,6 +462,15 @@ export component AppWindow inherits Window {
     // NVIDIA App 缩放设备：0=GPU 1=屏幕
     in-out property <int> scaling-device: 0;
     in-out property <bool> scaling-override: false;
+    // 显卡缩放后端：0=不可用 1=NVIDIA 2=AMD
+    in-out property <int> scaling-vendor: 0;
+    in-out property <bool> scaling-settings-available: false;
+    in-out property <string> scaling-settings-error: "";
+    // AMD Software 显示设置
+    in-out property <int> amd-scaling-method: 0;
+    in-out property <bool> amd-gpu-scaling: true;
+    in-out property <bool> amd-integer-scaling: false;
+    in-out property <bool> amd-hdcp: true;
     // 通知位置下拉选项
     property <[string]> language-options: [
         root.t("settings.languages.zh_cn"),
@@ -490,6 +499,11 @@ export component AppWindow inherits Window {
         root.t("advanced.scaling_device_gpu"),
         root.t("advanced.scaling_device_display"),
     ];
+    property <[string]> amd-scaling-method-options: [
+        root.t("advanced.amd_scaling_method_aspect_ratio"),
+        root.t("advanced.amd_scaling_method_full_panel"),
+        root.t("advanced.amd_scaling_method_centered"),
+    ];
     property <[string]> notify-pos-options: [
         root.t("notify.position.bottom_right"),
         root.t("notify.position.top_right"),
@@ -513,6 +527,11 @@ export component AppWindow inherits Window {
     callback scaling-override-changed(bool);
     callback sync-scaling-settings();
     callback sync-scaling-override();
+    callback amd-scaling-method-changed(int);
+    callback amd-gpu-scaling-changed(bool);
+    callback amd-integer-scaling-changed(bool);
+    callback amd-hdcp-changed(bool);
+    callback sync-amd-scaling-settings();
 
     changed config-root => {
         if (root.config-region == 0) {
@@ -569,10 +588,30 @@ export component AppWindow inherits Window {
         root.scaling-override-changed(root.scaling-override);
         root.persist-settings();
     }
+    changed amd-scaling-method => {
+        root.amd-scaling-method-changed(root.amd-scaling-method);
+        root.persist-settings();
+    }
+    changed amd-gpu-scaling => {
+        root.amd-gpu-scaling-changed(root.amd-gpu-scaling);
+        root.persist-settings();
+    }
+    changed amd-integer-scaling => {
+        root.amd-integer-scaling-changed(root.amd-integer-scaling);
+        root.persist-settings();
+    }
+    changed amd-hdcp => {
+        root.amd-hdcp-changed(root.amd-hdcp);
+        root.persist-settings();
+    }
     changed advanced-page => {
         if (root.advanced-page) {
-            root.sync-scaling-settings();
-            root.sync-scaling-override();
+            if (root.scaling-vendor == 1) {
+                root.sync-scaling-settings();
+                root.sync-scaling-override();
+            } else if (root.scaling-vendor == 2) {
+                root.sync-amd-scaling-settings();
+            }
         }
     }
     changed disclaimer-seen => { root.persist-settings(); }
@@ -1985,8 +2024,8 @@ export component AppWindow inherits Window {
                             // 分隔线
                             Rectangle { height: 1px; background: Theme.border; }
 
-                            // NVIDIA App 缩放设置
-                            VerticalLayout {
+                            // 按主显示器实际显卡展示对应驱动选项，不混用 NVIDIA / AMD 语义。
+                            if root.scaling-vendor == 1: VerticalLayout {
                                 spacing: 8px;
                                 AdvancedSectionLabel { text: root.t("advanced.nvidia_scaling"); }
                                 scaling-method-row := HorizontalLayout {
@@ -2010,6 +2049,7 @@ export component AppWindow inherits Window {
                                         width: 148px;
                                         options: root.scaling-method-options;
                                         current <=> root.scaling-method;
+                                        enabled: root.scaling-settings-available;
                                     }
                                 }
                                 scaling-device-row := HorizontalLayout {
@@ -2033,6 +2073,7 @@ export component AppWindow inherits Window {
                                         width: 148px;
                                         options: root.scaling-device-options;
                                         current <=> root.scaling-device;
+                                        enabled: root.scaling-settings-available;
                                     }
                                 }
                                 scaling-override-title-row := HorizontalLayout {
@@ -2052,10 +2093,135 @@ export component AppWindow inherits Window {
                                     }
                                     ToggleSwitch {
                                         checked <=> root.scaling-override;
+                                        enabled: root.scaling-settings-available;
                                     }
+                                }
+                                if !root.scaling-settings-available: Text {
+                                    text: root.scaling-settings-error == "" ? root.t("advanced.scaling_settings_unavailable") : root.scaling-settings-error;
+                                    color: Theme.danger;
+                                    font-size: Theme.fs-tiny;
+                                    font-family: Theme.font-family;
+                                    wrap: word-wrap;
                                 }
                                 AdvancedHintText {
                                     text: root.t("advanced.scaling_settings_hint");
+                                }
+                            }
+
+                            if root.scaling-vendor == 2: VerticalLayout {
+                                spacing: 8px;
+                                AdvancedSectionLabel { text: root.t("advanced.amd_scaling"); }
+                                amd-scaling-method-row := HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.t("advanced.scaling_method");
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                    }
+                                    amd-scaling-method-tips := Tips {
+                                        title: root.t("advanced.scaling_method");
+                                        text: root.t("advanced.amd_scaling_method_tip");
+                                        anchor-height: 30px;
+                                        popup-x: -amd-scaling-method-tips.x;
+                                        popup-width: amd-scaling-method-row.width;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    ThemedSelect {
+                                        width: 148px;
+                                        options: root.amd-scaling-method-options;
+                                        current <=> root.amd-scaling-method;
+                                        enabled: root.scaling-settings-available;
+                                    }
+                                }
+                                amd-gpu-scaling-row := HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.t("advanced.amd_gpu_scaling");
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    amd-gpu-scaling-tips := Tips {
+                                        title: root.t("advanced.amd_gpu_scaling");
+                                        text: root.t("advanced.amd_gpu_scaling_tip");
+                                        anchor-height: 30px;
+                                        popup-x: -amd-gpu-scaling-tips.x;
+                                        popup-width: amd-gpu-scaling-row.width;
+                                    }
+                                    ToggleSwitch {
+                                        checked <=> root.amd-gpu-scaling;
+                                        enabled: root.scaling-settings-available;
+                                    }
+                                }
+                                amd-integer-scaling-row := HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.t("advanced.amd_integer_scaling");
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    amd-integer-scaling-tips := Tips {
+                                        title: root.t("advanced.amd_integer_scaling");
+                                        text: root.t("advanced.amd_integer_scaling_tip");
+                                        anchor-height: 30px;
+                                        popup-x: -amd-integer-scaling-tips.x;
+                                        popup-width: amd-integer-scaling-row.width;
+                                    }
+                                    ToggleSwitch {
+                                        checked <=> root.amd-integer-scaling;
+                                        enabled: root.scaling-settings-available && root.amd-gpu-scaling;
+                                    }
+                                }
+                                amd-hdcp-row := HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.t("advanced.amd_hdcp");
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    amd-hdcp-tips := Tips {
+                                        title: root.t("advanced.amd_hdcp");
+                                        text: root.t("advanced.amd_hdcp_tip");
+                                        anchor-height: 30px;
+                                        popup-x: -amd-hdcp-tips.x;
+                                        popup-width: amd-hdcp-row.width;
+                                    }
+                                    ToggleSwitch {
+                                        checked <=> root.amd-hdcp;
+                                        enabled: root.scaling-settings-available;
+                                    }
+                                }
+                                if !root.scaling-settings-available: Text {
+                                    text: root.scaling-settings-error == "" ? root.t("advanced.scaling_settings_unavailable") : root.scaling-settings-error;
+                                    color: Theme.danger;
+                                    font-size: Theme.fs-tiny;
+                                    font-family: Theme.font-family;
+                                    wrap: word-wrap;
+                                }
+                                AdvancedHintText {
+                                    text: root.t("advanced.amd_scaling_settings_hint");
+                                }
+                            }
+
+                            if root.scaling-vendor == 0: VerticalLayout {
+                                spacing: 8px;
+                                AdvancedSectionLabel { text: root.t("advanced.scaling_settings_unavailable"); }
+                                Text {
+                                    text: root.scaling-settings-error;
+                                    color: Theme.danger;
+                                    font-size: Theme.fs-tiny;
+                                    font-family: Theme.font-family;
+                                    wrap: word-wrap;
                                 }
                             }
 

@@ -34,7 +34,10 @@ use vs::monitor_disable_auto::{
 };
 use vs::monitor_disable_route::{self, ActiveMonitorDisableRoute};
 use vs::runtime_log::{self, RuntimeLogBuffer, RuntimeLogEntry, UI_MIRROR_TARGET};
-use vs::scaling::{self, NvidiaScalingSettings, ScalingDevice, ScalingMethod, ScalingReport};
+use vs::scaling::{
+    self, AmdScalingMethod, AmdScalingSettings, NvidiaScalingSettings, ScalingDevice,
+    ScalingMethod, ScalingReport, ScalingVendor,
+};
 use vs::settings::{Settings, SettingsValidationError};
 
 slint::include_modules!();
@@ -479,47 +482,114 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_notify_position(saved.notify_position);
     ui.set_notify_duration_secs(saved.notify_duration_secs as i32);
     ui.set_poll_interval_ms(saved.poll_interval_ms as i32);
-    let mut nvidia_settings_changed = false;
-    let nvidia_scaling_settings = match scaling::get_primary_scaling_settings() {
-        Ok(settings) => {
-            let method = settings.method.ui_index();
-            let device = settings.device.ui_index();
-            if saved.scaling_method != method || saved.scaling_device != device {
-                saved.scaling_method = method;
-                saved.scaling_device = device;
-                nvidia_settings_changed = true;
-            }
-            settings
+    let mut driver_settings_changed = false;
+    let mut nvidia_scaling_settings = NvidiaScalingSettings {
+        method: ScalingMethod::from_ui_index(saved.scaling_method)
+            .expect("Settings::load 已校验 scaling_method"),
+        device: ScalingDevice::from_ui_index(saved.scaling_device)
+            .expect("Settings::load 已校验 scaling_device"),
+    };
+    let mut scaling_override = saved.scaling_override;
+    let mut amd_scaling_settings = AmdScalingSettings {
+        method: AmdScalingMethod::from_ui_index(saved.amd_scaling_method)
+            .expect("Settings::load 已校验 amd_scaling_method"),
+        gpu_scaling: saved.amd_gpu_scaling,
+        integer_scaling: saved.amd_integer_scaling,
+        hdcp: saved.amd_hdcp,
+    };
+    let detected_scaling_vendor = match scaling::detect_primary_scaling_vendor() {
+        Ok(vendor) => {
+            ui.set_scaling_vendor(vendor.ui_index());
+            Some(vendor)
         }
-        Err(e) => {
-            log::warn!("读取 NVIDIA 缩放模式和设备失败: {e:#}");
-            NvidiaScalingSettings {
-                method: ScalingMethod::from_ui_index(saved.scaling_method)
-                    .expect("Settings::load 已校验 scaling_method"),
-                device: ScalingDevice::from_ui_index(saved.scaling_device)
-                    .expect("Settings::load 已校验 scaling_device"),
-            }
+        Err(error) => {
+            let message = format!("{error:#}");
+            log::warn!("检测主显示器显卡缩放后端失败: {message}");
+            ui.set_scaling_vendor(0);
+            ui.set_scaling_settings_available(false);
+            ui.set_scaling_settings_error(message.into());
+            None
         }
     };
+
+    match detected_scaling_vendor {
+        Some(ScalingVendor::Nvidia) => {
+            let settings_result = scaling::get_primary_scaling_settings();
+            let override_result = scaling::get_primary_scaling_override();
+            match (settings_result, override_result) {
+                (Ok(settings), Ok(enabled)) => {
+                    nvidia_scaling_settings = settings;
+                    scaling_override = enabled;
+                    let method = settings.method.ui_index();
+                    let device = settings.device.ui_index();
+                    if saved.scaling_method != method
+                        || saved.scaling_device != device
+                        || saved.scaling_override != enabled
+                    {
+                        saved.scaling_method = method;
+                        saved.scaling_device = device;
+                        saved.scaling_override = enabled;
+                        driver_settings_changed = true;
+                    }
+                    ui.set_scaling_settings_available(true);
+                    ui.set_scaling_settings_error("".into());
+                }
+                (settings, override_state) => {
+                    let message = format!(
+                        "读取 NVIDIA App 缩放设置失败（模式/设备: {}；覆盖: {}）。请确认 NVIDIA App 已安装且驱动正常，更新或修复 NVIDIA 驱动并重启 Windows 后重新打开高级设置。",
+                        settings
+                            .err()
+                            .map(|error| format!("{error:#}"))
+                            .unwrap_or_else(|| "成功".to_string()),
+                        override_state
+                            .err()
+                            .map(|error| format!("{error:#}"))
+                            .unwrap_or_else(|| "成功".to_string())
+                    );
+                    log::warn!("{message}");
+                    ui.set_scaling_settings_available(false);
+                    ui.set_scaling_settings_error(message.into());
+                }
+            }
+        }
+        Some(ScalingVendor::Amd) => match scaling::get_primary_amd_scaling_settings() {
+            Ok(settings) => {
+                amd_scaling_settings = settings;
+                let method = settings.method.ui_index();
+                if saved.amd_scaling_method != method
+                    || saved.amd_gpu_scaling != settings.gpu_scaling
+                    || saved.amd_integer_scaling != settings.integer_scaling
+                    || saved.amd_hdcp != settings.hdcp
+                {
+                    saved.amd_scaling_method = method;
+                    saved.amd_gpu_scaling = settings.gpu_scaling;
+                    saved.amd_integer_scaling = settings.integer_scaling;
+                    saved.amd_hdcp = settings.hdcp;
+                    driver_settings_changed = true;
+                }
+                ui.set_scaling_settings_available(true);
+                ui.set_scaling_settings_error("".into());
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                log::warn!("读取 AMD 显示缩放设置失败: {message}");
+                ui.set_scaling_settings_available(false);
+                ui.set_scaling_settings_error(message.into());
+            }
+        },
+        None => {}
+    }
+
     ui.set_scaling_method(nvidia_scaling_settings.method.ui_index());
     ui.set_scaling_device(nvidia_scaling_settings.device.ui_index());
-    let scaling_override = match scaling::get_primary_scaling_override() {
-        Ok(enabled) => {
-            if saved.scaling_override != enabled {
-                saved.scaling_override = enabled;
-                nvidia_settings_changed = true;
-            }
-            enabled
-        }
-        Err(e) => {
-            log::warn!("读取 NVIDIA 缩放模式覆盖状态失败: {e:#}");
-            saved.scaling_override
-        }
-    };
     ui.set_scaling_override(scaling_override);
-    if nvidia_settings_changed {
+    ui.set_amd_scaling_method(amd_scaling_settings.method.ui_index());
+    ui.set_amd_gpu_scaling(amd_scaling_settings.gpu_scaling);
+    ui.set_amd_integer_scaling(amd_scaling_settings.integer_scaling);
+    ui.set_amd_hdcp(amd_scaling_settings.hdcp);
+    if driver_settings_changed {
         if let Err(e) = saved.save() {
-            log::warn!("保存 NVIDIA 缩放设置状态失败: {e:#}");
+            log::warn!("保存显卡缩放设置状态失败: {e:#}");
         }
     }
     ui.set_donation_url(
@@ -1854,6 +1924,213 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Ok(_) => {}
                 Err(e) => log::warn!("同步 NVIDIA 缩放模式覆盖状态失败: {e:#}"),
+            }
+        });
+    }
+
+    // ---- AMD 显示缩放：三种模式、GPU 缩放、整倍缩放与 HDCP 独立读写 ----
+    let current_amd_scaling_settings = Rc::new(Cell::new(amd_scaling_settings));
+    let pending_amd_scaling_method = Rc::new(PendingIntUpdate::default());
+    let pending_amd_gpu_scaling = Rc::new(PendingBoolUpdate::default());
+    let pending_amd_integer_scaling = Rc::new(PendingBoolUpdate::default());
+    let pending_amd_hdcp = Rc::new(PendingBoolUpdate::default());
+    {
+        let ui_weak = ui.as_weak();
+        let current = current_amd_scaling_settings.clone();
+        let pending = pending_amd_scaling_method.clone();
+        ui.on_amd_scaling_method_changed(move |index| {
+            if pending.consume(index) || detected_scaling_vendor != Some(ScalingVendor::Amd) {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let Some(method) = AmdScalingMethod::from_ui_index(index) else {
+                log::error!("UI 返回无效 AMD 缩放模式序号: {index}");
+                return;
+            };
+            let previous = current.get();
+            match scaling::set_primary_amd_scaling_method(method) {
+                Ok(()) => {
+                    current.set(AmdScalingSettings { method, ..previous });
+                    let message = format_amd_scaling_method_updated(&ui, method);
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(error) => {
+                    pending.mark(previous.method.ui_index());
+                    ui.set_amd_scaling_method(previous.method.ui_index());
+                    report_amd_scaling_update_error(&ui, &error);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let current = current_amd_scaling_settings.clone();
+        let pending = pending_amd_gpu_scaling.clone();
+        let pending_method = pending_amd_scaling_method.clone();
+        let pending_integer = pending_amd_integer_scaling.clone();
+        let pending_hdcp = pending_amd_hdcp.clone();
+        ui.on_amd_gpu_scaling_changed(move |enabled| {
+            if pending.consume(enabled) || detected_scaling_vendor != Some(ScalingVendor::Amd) {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            match scaling::set_primary_amd_gpu_scaling(enabled) {
+                Ok(settings) => {
+                    current.set(settings);
+                    sync_amd_scaling_settings_to_ui(
+                        &ui,
+                        settings,
+                        &pending_method,
+                        &pending,
+                        &pending_integer,
+                        &pending_hdcp,
+                    );
+                    let key = if enabled {
+                        "monitor.amd_gpu_scaling_enabled"
+                    } else {
+                        "monitor.amd_gpu_scaling_disabled"
+                    };
+                    let message = t(&ui, key);
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(error) => {
+                    match scaling::get_primary_amd_scaling_settings() {
+                        Ok(actual) => {
+                            current.set(actual);
+                            sync_amd_scaling_settings_to_ui(
+                                &ui,
+                                actual,
+                                &pending_method,
+                                &pending,
+                                &pending_integer,
+                                &pending_hdcp,
+                            );
+                            ui.set_scaling_settings_available(true);
+                            ui.set_scaling_settings_error("".into());
+                        }
+                        Err(refresh_error) => {
+                            let message = format!("{refresh_error:#}");
+                            log::warn!("AMD GPU 缩放写入失败后重新读取实际状态也失败: {message}");
+                            ui.set_scaling_settings_available(false);
+                            ui.set_scaling_settings_error(message.into());
+                        }
+                    }
+                    report_amd_scaling_update_error(&ui, &error);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let current = current_amd_scaling_settings.clone();
+        let pending = pending_amd_integer_scaling.clone();
+        ui.on_amd_integer_scaling_changed(move |enabled| {
+            if pending.consume(enabled) || detected_scaling_vendor != Some(ScalingVendor::Amd) {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let previous = current.get();
+            match scaling::set_primary_amd_integer_scaling(enabled) {
+                Ok(()) => {
+                    current.set(AmdScalingSettings {
+                        integer_scaling: enabled,
+                        ..previous
+                    });
+                    let key = if enabled {
+                        "monitor.amd_integer_scaling_enabled"
+                    } else {
+                        "monitor.amd_integer_scaling_disabled"
+                    };
+                    let message = t(&ui, key);
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(error) => {
+                    pending.mark(previous.integer_scaling);
+                    ui.set_amd_integer_scaling(previous.integer_scaling);
+                    report_amd_scaling_update_error(&ui, &error);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let current = current_amd_scaling_settings.clone();
+        let pending = pending_amd_hdcp.clone();
+        ui.on_amd_hdcp_changed(move |enabled| {
+            if pending.consume(enabled) || detected_scaling_vendor != Some(ScalingVendor::Amd) {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let previous = current.get();
+            match scaling::set_primary_amd_hdcp(enabled) {
+                Ok(restart_required) => {
+                    current.set(AmdScalingSettings {
+                        hdcp: enabled,
+                        ..previous
+                    });
+                    let key = match (enabled, restart_required) {
+                        (true, true) => "monitor.amd_hdcp_enabled_restart",
+                        (false, true) => "monitor.amd_hdcp_disabled_restart",
+                        (true, false) => "monitor.amd_hdcp_enabled",
+                        (false, false) => "monitor.amd_hdcp_disabled",
+                    };
+                    let message = t(&ui, key);
+                    push_log(&ui, &message);
+                    set_status(&ui, &message, ToastKind::Success);
+                }
+                Err(error) => {
+                    pending.mark(previous.hdcp);
+                    ui.set_amd_hdcp(previous.hdcp);
+                    report_amd_scaling_update_error(&ui, &error);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let current = current_amd_scaling_settings.clone();
+        let pending_method = pending_amd_scaling_method.clone();
+        let pending_gpu = pending_amd_gpu_scaling.clone();
+        let pending_integer = pending_amd_integer_scaling.clone();
+        let pending_hdcp = pending_amd_hdcp.clone();
+        ui.on_sync_amd_scaling_settings(move || {
+            if detected_scaling_vendor != Some(ScalingVendor::Amd) {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            match scaling::get_primary_amd_scaling_settings() {
+                Ok(settings) => {
+                    current.set(settings);
+                    sync_amd_scaling_settings_to_ui(
+                        &ui,
+                        settings,
+                        &pending_method,
+                        &pending_gpu,
+                        &pending_integer,
+                        &pending_hdcp,
+                    );
+                    ui.set_scaling_settings_available(true);
+                    ui.set_scaling_settings_error("".into());
+                }
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    log::warn!("同步 AMD 显示缩放设置失败: {message}");
+                    ui.set_scaling_settings_available(false);
+                    ui.set_scaling_settings_error(message.into());
+                }
             }
         });
     }
@@ -3756,6 +4033,52 @@ fn format_nvidia_scaling_updated(ui: &AppWindow, settings: NvidiaScalingSettings
     )
 }
 
+fn format_amd_scaling_method_updated(ui: &AppWindow, method: AmdScalingMethod) -> String {
+    let key = match method {
+        AmdScalingMethod::PreserveAspectRatio => "advanced.amd_scaling_method_aspect_ratio",
+        AmdScalingMethod::FullPanel => "advanced.amd_scaling_method_full_panel",
+        AmdScalingMethod::Centered => "advanced.amd_scaling_method_centered",
+    };
+    tr(ui, "monitor.amd_scaling_method_updated", [t(ui, key)])
+}
+
+fn report_amd_scaling_update_error(ui: &AppWindow, error: &anyhow::Error) {
+    let message = tr(
+        ui,
+        "monitor.amd_scaling_update_failed",
+        [format!("{error:#}")],
+    );
+    push_log(ui, &format_error_line(ui, &message));
+    set_status(ui, &message, ToastKind::Error);
+}
+
+fn sync_amd_scaling_settings_to_ui(
+    ui: &AppWindow,
+    settings: AmdScalingSettings,
+    pending_method: &PendingIntUpdate,
+    pending_gpu: &PendingBoolUpdate,
+    pending_integer: &PendingBoolUpdate,
+    pending_hdcp: &PendingBoolUpdate,
+) {
+    let method = settings.method.ui_index();
+    if method != ui.get_amd_scaling_method() {
+        pending_method.mark(method);
+        ui.set_amd_scaling_method(method);
+    }
+    if settings.gpu_scaling != ui.get_amd_gpu_scaling() {
+        pending_gpu.mark(settings.gpu_scaling);
+        ui.set_amd_gpu_scaling(settings.gpu_scaling);
+    }
+    if settings.integer_scaling != ui.get_amd_integer_scaling() {
+        pending_integer.mark(settings.integer_scaling);
+        ui.set_amd_integer_scaling(settings.integer_scaling);
+    }
+    if settings.hdcp != ui.get_amd_hdcp() {
+        pending_hdcp.mark(settings.hdcp);
+        ui.set_amd_hdcp(settings.hdcp);
+    }
+}
+
 fn format_restore_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String {
     tr(ui, "runtime.restore_failed", [err.to_string()])
 }
@@ -4045,6 +4368,10 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         scaling_method: ui.get_scaling_method(),
         scaling_device: ui.get_scaling_device(),
         scaling_override: ui.get_scaling_override(),
+        amd_scaling_method: ui.get_amd_scaling_method(),
+        amd_gpu_scaling: ui.get_amd_gpu_scaling(),
+        amd_integer_scaling: ui.get_amd_integer_scaling(),
+        amd_hdcp: ui.get_amd_hdcp(),
         disclaimer_seen: ui.get_disclaimer_seen(),
     };
     settings.validate()?;

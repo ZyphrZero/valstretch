@@ -51,6 +51,9 @@ type ModeTimingDeleteFn =
 pub(crate) struct AmdDisplayTarget {
     pub adapter_index: i32,
     pub display_index: i32,
+    pub bus_number: i32,
+    pub device_number: i32,
+    pub function_number: i32,
     pub gdi_device_name: String,
     display_id: AdlDisplayId,
 }
@@ -150,6 +153,17 @@ impl AmdAdl {
         }
     }
 
+    pub(crate) fn context(&self) -> *mut c_void {
+        self.context
+    }
+
+    pub(crate) unsafe extern "system" fn free_memory_for_adlx(buffer: *mut *mut c_void) {
+        if !buffer.is_null() && !(*buffer).is_null() {
+            adl_free(*buffer);
+            *buffer = std::ptr::null_mut();
+        }
+    }
+
     pub(crate) fn primary_target(&self, gdi_device_name: &str) -> Result<AmdDisplayTarget> {
         unsafe {
             let mut count = 0i32;
@@ -223,10 +237,12 @@ impl AmdAdl {
                     let target = AmdDisplayTarget {
                         adapter_index: adapter.adapter_index,
                         display_index: display.id.logical_index,
+                        bus_number: adapter.bus_number,
+                        device_number: adapter.device_number,
+                        function_number: adapter.function_number,
                         gdi_device_name: gdi_device_name.to_string(),
                         display_id: display.id,
                     };
-                    self.require_timing_override_support(&target)?;
                     Ok(target)
                 }
                 _ => Err(anyhow!(

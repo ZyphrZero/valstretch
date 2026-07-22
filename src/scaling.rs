@@ -1,7 +1,7 @@
-//! 通过 NVIDIA 驱动接口设置 GPU 全屏缩放与游戏缩放模式覆盖。
+//! 通过 NVIDIA / AMD 驱动接口读写主显示器缩放设置。
 //!
-//! 仅 NVIDIA 显卡有效。整个过程出错（找不到 nvapi64.dll / 非 NVIDIA / 接口为空 / 结构体
-//! 版本不符）都会返回 `Err`，由调用方记录日志即可，不会影响主流程。
+//! NVIDIA 使用 NVAPI 与 NVIDIA App NvCpl 接口；AMD 使用 ADL2 映射显示器，再通过官方
+//! ADLX 接口读写设置。两套驱动的选项语义不同，因此仅在 UI 层按供应商展示，不互相伪映射。
 //!
 //! 结构体布局严格按 nvapi.h 转录；版本字段 = `sizeof | (ver << 16)`：若大小与驱动不符，
 //! NVAPI 会返回 INCOMPATIBLE_STRUCT_VERSION 而非崩溃。
@@ -104,10 +104,68 @@ pub struct NvidiaScalingSettings {
     pub device: ScalingDevice,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalingVendor {
+    Nvidia,
+    Amd,
+}
+
+impl ScalingVendor {
+    pub const fn ui_index(self) -> i32 {
+        match self {
+            Self::Nvidia => 1,
+            Self::Amd => 2,
+        }
+    }
+}
+
+/// AMD Software: Adrenalin Edition 中的三种缩放模式。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum AmdScalingMethod {
+    #[default]
+    PreserveAspectRatio,
+    FullPanel,
+    Centered,
+}
+
+impl AmdScalingMethod {
+    /// AMD 高级设置下拉框顺序：保持纵横比、整个面板、居中。
+    pub const fn from_ui_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::PreserveAspectRatio),
+            1 => Some(Self::FullPanel),
+            2 => Some(Self::Centered),
+            _ => None,
+        }
+    }
+
+    pub const fn ui_index(self) -> i32 {
+        match self {
+            Self::PreserveAspectRatio => 0,
+            Self::FullPanel => 1,
+            Self::Centered => 2,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AmdScalingSettings {
+    pub method: AmdScalingMethod,
+    pub gpu_scaling: bool,
+    pub integer_scaling: bool,
+    pub hdcp: bool,
+}
+
 #[cfg(windows)]
 mod imp {
-    use super::{NvidiaScalingSettings, ScalingDevice, ScalingMethod};
-    use anyhow::{anyhow, bail, Result};
+    use super::{
+        AmdScalingMethod, AmdScalingSettings, NvidiaScalingSettings, ScalingDevice, ScalingMethod,
+        ScalingVendor,
+    };
+    use crate::amd_adl::{AmdAdl, AmdDisplayTarget};
+    use crate::amd_adlx::AmdAdlx;
+    use crate::display_target::{self, DisplayTargetProbe, ProbeMapping};
+    use anyhow::{anyhow, bail, Context, Result};
     use std::ffi::c_void;
 
     use windows::core::s;
@@ -291,6 +349,126 @@ mod imp {
                 let _ = (self.close)();
             }
         }
+    }
+
+    fn primary_display_probe() -> Result<DisplayTargetProbe> {
+        let primary = display_target::probe_active_display_targets()?
+            .into_iter()
+            .filter(|target| target.is_primary && target.target_available)
+            .collect::<Vec<_>>();
+        let [probe] = primary.as_slice() else {
+            bail!(
+                "Windows 当前应精确存在 1 条可用主显示路径，实际为 {}；请在 Windows 显示设置中确认主显示器后重新打开 ValStretch",
+                primary.len()
+            );
+        };
+        Ok(probe.clone())
+    }
+
+    fn open_amd_primary() -> Result<(AmdAdl, AmdDisplayTarget)> {
+        let probe = primary_display_probe()?;
+        let adl = AmdAdl::load().with_context(|| {
+            format!(
+                "加载 AMD ADL2 失败，主显示器为 {}（{}）；请更新或修复 AMD Software: Adrenalin Edition 驱动，重启 Windows 后重试",
+                probe.monitor_friendly_name, probe.gdi_device_name
+            )
+        })?;
+        let target = adl.primary_target(&probe.gdi_device_name).with_context(|| {
+            format!(
+                "AMD ADL2 无法精确映射主显示器 {}（{}）；请在 Windows 显示设置中确认主显示器，并在 AMD Software 中确认该显示器已启用后重试",
+                probe.monitor_friendly_name, probe.gdi_device_name
+            )
+        })?;
+        Ok((adl, target))
+    }
+
+    pub fn detect_primary_scaling_vendor() -> Result<ScalingVendor> {
+        let probe = primary_display_probe()?;
+        match &probe.nvidia_display_id {
+            ProbeMapping::Matched(_) => Ok(ScalingVendor::Nvidia),
+            ProbeMapping::Failed(nvidia_error) => {
+                let adl = AmdAdl::load().with_context(|| {
+                    format!(
+                        "主显示器 {}（{}）不是可用的 NVIDIA 目标（{nvidia_error}），AMD ADL2 也无法加载；请安装对应显卡的官方驱动并重启 Windows 后重试",
+                        probe.monitor_friendly_name, probe.gdi_device_name
+                    )
+                })?;
+                adl.primary_target(&probe.gdi_device_name).with_context(|| {
+                    format!(
+                        "主显示器 {}（{}）不是可用的 NVIDIA 目标（{nvidia_error}），AMD ADL2 也无法映射该显示器；请确认显示器连接到 NVIDIA 或 AMD 显卡后重试",
+                        probe.monitor_friendly_name, probe.gdi_device_name
+                    )
+                })?;
+                Ok(ScalingVendor::Amd)
+            }
+        }
+    }
+
+    pub fn get_primary_amd_scaling_settings() -> Result<AmdScalingSettings> {
+        let (adl, target) = open_amd_primary()?;
+        let adlx = AmdAdlx::load(&adl, &target)?;
+        adlx.scaling_settings().with_context(|| {
+            format!(
+                "读取 AMD 主显示器 {} 的缩放、整倍缩放或 HDCP 状态失败；请在 AMD Software 的“设置 > 显示器”中确认这些选项可用，更新驱动后重新打开高级设置",
+                target.gdi_device_name
+            )
+        })
+    }
+
+    pub fn set_primary_amd_scaling_method(method: AmdScalingMethod) -> Result<()> {
+        let (adl, target) = open_amd_primary()?;
+        let adlx = AmdAdlx::load(&adl, &target)?;
+        adlx.set_scaling_method(method).with_context(|| {
+            format!(
+                "修改 AMD 主显示器 {} 的缩放模式失败；请在 AMD Software 的“设置 > 显示器”中确认 GPU 缩放可用，关闭占用显示设置的程序后重试",
+                target.gdi_device_name
+            )
+        })
+    }
+
+    pub fn set_primary_amd_gpu_scaling(enabled: bool) -> Result<AmdScalingSettings> {
+        let (adl, target) = open_amd_primary()?;
+        let adlx = AmdAdlx::load(&adl, &target)?;
+        adlx.set_gpu_scaling(enabled).with_context(|| {
+            format!(
+                "修改 AMD 主显示器 {} 的 GPU 缩放失败；请根据后续驱动诊断在 AMD Software 的“设置 > 显示器”中核对实际状态，处理后重新打开高级设置重试",
+                target.gdi_device_name
+            )
+        })
+    }
+
+    pub fn set_primary_amd_full_panel_gpu_scaling() -> Result<usize> {
+        let (adl, target) = open_amd_primary()?;
+        let adlx = AmdAdlx::load(&adl, &target)?;
+        adlx.set_full_panel_gpu_scaling().with_context(|| {
+            format!(
+                "无法把 AMD 主显示器 {} 设置为“GPU 缩放 + 整个面板”；请在 AMD Software 的“设置 > 显示器”中确认 GPU 缩放可用，关闭占用显示设置的程序后重试应用拉伸",
+                target.gdi_device_name
+            )
+        })?;
+        Ok(1)
+    }
+
+    pub fn set_primary_amd_integer_scaling(enabled: bool) -> Result<()> {
+        let (adl, target) = open_amd_primary()?;
+        let adlx = AmdAdlx::load(&adl, &target)?;
+        adlx.set_integer_scaling(enabled).with_context(|| {
+            format!(
+                "修改 AMD 主显示器 {} 的整倍缩放失败；请先启用 GPU 缩放，并确认当前分辨率和显示器支持整倍缩放，然后重试",
+                target.gdi_device_name
+            )
+        })
+    }
+
+    pub fn set_primary_amd_hdcp(enabled: bool) -> Result<bool> {
+        let (adl, target) = open_amd_primary()?;
+        let adlx = AmdAdlx::load(&adl, &target)?;
+        adlx.set_hdcp(enabled).with_context(|| {
+            format!(
+                "修改 AMD 主显示器 {} 的 HDCP 支持失败；请确认显示器和连接线支持 HDCP，关闭受保护内容播放程序后重试",
+                target.gdi_device_name
+            )
+        })
     }
 
     #[repr(C)]
@@ -574,8 +752,8 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::NvidiaScalingSettings;
-    use anyhow::Result;
+    use super::{AmdScalingMethod, AmdScalingSettings, NvidiaScalingSettings, ScalingVendor};
+    use anyhow::{bail, Result};
 
     pub fn set_fullscreen_scaling() -> Result<usize> {
         Ok(0)
@@ -597,11 +775,41 @@ mod imp {
     pub fn get_primary_scaling_settings() -> Result<NvidiaScalingSettings> {
         Ok(NvidiaScalingSettings::default())
     }
+
+    pub fn detect_primary_scaling_vendor() -> Result<ScalingVendor> {
+        bail!("显卡缩放供应商检测仅支持 Windows")
+    }
+
+    pub fn get_primary_amd_scaling_settings() -> Result<AmdScalingSettings> {
+        bail!("AMD ADL2 缩放设置仅支持 Windows")
+    }
+
+    pub fn set_primary_amd_scaling_method(_method: AmdScalingMethod) -> Result<()> {
+        bail!("AMD ADL2 缩放设置仅支持 Windows")
+    }
+
+    pub fn set_primary_amd_gpu_scaling(_enabled: bool) -> Result<AmdScalingSettings> {
+        bail!("AMD ADLX 缩放设置仅支持 Windows")
+    }
+
+    pub fn set_primary_amd_full_panel_gpu_scaling() -> Result<usize> {
+        bail!("AMD ADL2 缩放设置仅支持 Windows")
+    }
+
+    pub fn set_primary_amd_integer_scaling(_enabled: bool) -> Result<()> {
+        bail!("AMD ADL2 缩放设置仅支持 Windows")
+    }
+
+    pub fn set_primary_amd_hdcp(_enabled: bool) -> Result<bool> {
+        bail!("AMD ADL2 缩放设置仅支持 Windows")
+    }
 }
 
 pub use imp::{
-    get_primary_scaling_override, get_primary_scaling_settings, set_fullscreen_scaling,
-    set_primary_scaling_override, set_primary_scaling_settings,
+    detect_primary_scaling_vendor, get_primary_amd_scaling_settings, get_primary_scaling_override,
+    get_primary_scaling_settings, set_fullscreen_scaling, set_primary_amd_full_panel_gpu_scaling,
+    set_primary_amd_gpu_scaling, set_primary_amd_hdcp, set_primary_amd_integer_scaling,
+    set_primary_amd_scaling_method, set_primary_scaling_override, set_primary_scaling_settings,
 };
 
 /// GPU 全屏缩放设置的结果，供调用方各自决定如何上报（日志 / 事件）。
@@ -626,7 +834,12 @@ impl ScalingReport {
 
 /// 设置 GPU 全屏缩放并归类结果。
 pub fn apply_fullscreen_scaling() -> ScalingReport {
-    match set_fullscreen_scaling() {
+    let result = match detect_primary_scaling_vendor() {
+        Ok(ScalingVendor::Nvidia) => set_fullscreen_scaling(),
+        Ok(ScalingVendor::Amd) => set_primary_amd_full_panel_gpu_scaling(),
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(n) if n > 0 => ScalingReport::Applied(n),
         Ok(_) => ScalingReport::NoTargets,
         Err(e) => ScalingReport::Failed(e),
@@ -636,6 +849,21 @@ pub fn apply_fullscreen_scaling() -> ScalingReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amd_scaling_method_ui_values_match_adrenalin_order() {
+        let cases = [
+            (0, AmdScalingMethod::PreserveAspectRatio),
+            (1, AmdScalingMethod::FullPanel),
+            (2, AmdScalingMethod::Centered),
+        ];
+
+        for (ui_index, method) in cases {
+            assert_eq!(AmdScalingMethod::from_ui_index(ui_index), Some(method));
+            assert_eq!(method.ui_index(), ui_index);
+        }
+        assert_eq!(AmdScalingMethod::from_ui_index(3), None);
+    }
 
     #[test]
     fn scaling_method_ui_and_driver_values_are_explicitly_mapped() {

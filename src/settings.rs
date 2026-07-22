@@ -71,6 +71,14 @@ pub struct Settings {
     pub scaling_device: i32,
     /// NVIDIA App 的游戏/程序缩放模式覆盖状态。
     pub scaling_override: bool,
+    /// AMD 缩放模式下拉框序号：0=保持纵横比 1=整个面板 2=居中。
+    pub amd_scaling_method: i32,
+    /// AMD Software 的 GPU 缩放状态。
+    pub amd_gpu_scaling: bool,
+    /// AMD Software 的整倍缩放状态。
+    pub amd_integer_scaling: bool,
+    /// AMD Software 的 HDCP 支持状态。
+    pub amd_hdcp: bool,
     /// 是否已阅读并确认使用须知（首次启动展示一次）。
     pub disclaimer_seen: bool,
 }
@@ -90,6 +98,7 @@ pub enum SettingsValidationError {
     PollInterval { value: u32 },
     ScalingMethod { value: i32 },
     ScalingDevice { value: i32 },
+    AmdScalingMethod { value: i32 },
     AbsolutePath { name: &'static str, value: String },
     AutoModeRequiresRegionPath,
     MonitorAutoModeRequiresRegionPath,
@@ -113,6 +122,7 @@ impl SettingsValidationError {
             Self::PollInterval { .. } => "validation.poll_interval",
             Self::ScalingMethod { .. } => "validation.scaling_method",
             Self::ScalingDevice { .. } => "validation.scaling_device",
+            Self::AmdScalingMethod { .. } => "validation.amd_scaling_method",
             Self::AbsolutePath { .. } => "validation.absolute_path",
             Self::AutoModeRequiresRegionPath => "validation.auto_mode_requires_region_path",
             Self::MonitorAutoModeRequiresRegionPath => {
@@ -136,7 +146,8 @@ impl SettingsValidationError {
             | Self::MonitorAutoRegion { value }
             | Self::NotifyPosition { value }
             | Self::ScalingMethod { value }
-            | Self::ScalingDevice { value } => vec![value.to_string()],
+            | Self::ScalingDevice { value }
+            | Self::AmdScalingMethod { value } => vec![value.to_string()],
             Self::NotifyDuration { value } => vec![value.to_string()],
             Self::PollInterval { value } => vec![value.to_string()],
             Self::MonitorAutoGuideDelay { value } => vec![value.to_string()],
@@ -193,6 +204,10 @@ impl Default for Settings {
             scaling_method: 2,
             scaling_device: 0,
             scaling_override: false,
+            amd_scaling_method: 0,
+            amd_gpu_scaling: true,
+            amd_integer_scaling: false,
+            amd_hdcp: true,
             disclaimer_seen: false,
         }
     }
@@ -284,6 +299,10 @@ impl Settings {
             scaling_method: load_field(obj, "scaling_method", 2, &mut repaired)?,
             scaling_device: load_field(obj, "scaling_device", 0, &mut repaired)?,
             scaling_override: load_field(obj, "scaling_override", false, &mut repaired)?,
+            amd_scaling_method: load_field(obj, "amd_scaling_method", 0, &mut repaired)?,
+            amd_gpu_scaling: load_field(obj, "amd_gpu_scaling", true, &mut repaired)?,
+            amd_integer_scaling: load_field(obj, "amd_integer_scaling", false, &mut repaired)?,
+            amd_hdcp: load_field(obj, "amd_hdcp", true, &mut repaired)?,
             disclaimer_seen: load_field(obj, "disclaimer_seen", false, &mut repaired)?,
         };
         if settings.resolution_route == 1
@@ -394,6 +413,13 @@ impl Settings {
             .into());
         }
 
+        if !(0..=2).contains(&self.amd_scaling_method) {
+            return Err(SettingsValidationError::AmdScalingMethod {
+                value: self.amd_scaling_method,
+            }
+            .into());
+        }
+
         validate_optional_absolute_path("config_root", &self.config_root)?;
         validate_optional_absolute_path("config_root_cn", &self.config_root_cn)?;
         validate_optional_absolute_path("config_root_intl", &self.config_root_intl)?;
@@ -481,6 +507,10 @@ fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Re
         "scaling_method",
         "scaling_device",
         "scaling_override",
+        "amd_scaling_method",
+        "amd_gpu_scaling",
+        "amd_integer_scaling",
+        "amd_hdcp",
         "disclaimer_seen",
     ];
 
@@ -641,6 +671,10 @@ mod tests {
         assert_eq!(settings.scaling_method, 2);
         assert_eq!(settings.scaling_device, 0);
         assert!(!settings.scaling_override);
+        assert_eq!(settings.amd_scaling_method, 0);
+        assert!(settings.amd_gpu_scaling);
+        assert!(!settings.amd_integer_scaling);
+        assert!(settings.amd_hdcp);
         assert_eq!(settings.resolution_route, 1);
         assert_eq!(settings.notify_position, 4);
 
@@ -848,6 +882,12 @@ mod tests {
         .is_err());
         assert!(Settings {
             scaling_device: 2,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            amd_scaling_method: 3,
             ..Settings::default()
         }
         .validate()

@@ -31,6 +31,9 @@ pub mod settings;
 pub(crate) mod amd_adl;
 
 #[cfg(windows)]
+pub(crate) mod amd_adlx;
+
+#[cfg(windows)]
 pub(crate) mod nvapi;
 
 #[cfg(test)]
@@ -1400,7 +1403,7 @@ mod ui_contract_tests {
             .split_once("// ② VALORANT 安装或配置目录")
             .unwrap()
             .1
-            .split_once("// NVIDIA App 缩放设置")
+            .split_once("// 按主显示器实际显卡展示对应驱动选项")
             .unwrap()
             .0;
 
@@ -1439,17 +1442,41 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn nvidia_scaling_is_grouped_below_the_install_directory() {
+    fn amd_scaling_controls_have_driver_specific_tips() {
+        for (id, key) in [
+            ("amd-scaling-method-tips", "advanced.amd_scaling_method_tip"),
+            ("amd-gpu-scaling-tips", "advanced.amd_gpu_scaling_tip"),
+            (
+                "amd-integer-scaling-tips",
+                "advanced.amd_integer_scaling_tip",
+            ),
+            ("amd-hdcp-tips", "advanced.amd_hdcp_tip"),
+        ] {
+            assert!(APP_WINDOW.contains(&format!("{id} := Tips {{")));
+            assert!(APP_WINDOW.contains(&format!("text: root.t(\"{key}\");")));
+        }
+        assert!(APP_WINDOW.contains("popup-width: amd-scaling-method-row.width;"));
+        assert!(APP_WINDOW.contains("popup-width: amd-hdcp-row.width;"));
+        assert!(APP_WINDOW
+            .contains("enabled: root.scaling-settings-available && root.amd-gpu-scaling;"));
+    }
+
+    #[test]
+    fn vendor_scaling_is_grouped_below_the_install_directory() {
         let advanced_layout = APP_WINDOW
             .split_once("// ② VALORANT 安装或配置目录")
             .unwrap()
             .1;
         let install_directory = advanced_layout.find("config-path-title-row").unwrap();
-        let nvidia_scaling = advanced_layout.find("// NVIDIA App 缩放设置").unwrap();
+        let vendor_scaling = advanced_layout
+            .find("// 按主显示器实际显卡展示对应驱动选项")
+            .unwrap();
         let custom_resolution = advanced_layout.find("// ③ 自定义目标分辨率").unwrap();
 
-        assert!(install_directory < nvidia_scaling);
-        assert!(nvidia_scaling < custom_resolution);
+        assert!(install_directory < vendor_scaling);
+        assert!(vendor_scaling < custom_resolution);
+        assert!(advanced_layout.contains("if root.scaling-vendor == 1: VerticalLayout"));
+        assert!(advanced_layout.contains("if root.scaling-vendor == 2: VerticalLayout"));
     }
 
     #[test]
