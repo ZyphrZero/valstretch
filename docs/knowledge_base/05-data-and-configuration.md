@@ -1,0 +1,361 @@
+# 数据与配置
+
+## 1. 用户数据根目录
+
+Rust 的 `dirs::config_dir()` 在 Windows 通常解析为：
+
+```text
+%APPDATA%\valstretch
+```
+
+项目的应用状态集中在该目录。不要把 `%LOCALAPPDATA%\VALORANT` 与 `%APPDATA%\valstretch` 混淆：前者是国际服游戏配置根，后者是 ValStretch 自己的状态目录。
+
+## 2. 持久化文件总表
+
+| 文件 | Schema | 写入者 | 生命周期 | 删除条件 |
+|---|---:|---|---|---|
+| `settings.json` | 严格字段集合 | `settings.rs` / `main.rs` | 长期 | 用户手动删除 |
+| `custom-mode-registry.json` | `1` | `driver_modes.rs` | 长期 | registry 为空时可清理 |
+| `driver-mode-order.json` | `1` | `driver_modes.rs` | 长期 | 无自动恢复语义 |
+| `driver-mode-hotkeys.json` | `1` | `driver_mode_hotkeys.rs` | 长期 | 无绑定时由实现决定清理 |
+| `manual-display-state.json` | `1` | `manual_display_state.rs` | 跨重启 | 用户显式恢复原模式成功 |
+| `monitor-disable-transaction.json` | `3` | `monitor_disable_route.rs` | 手动 Monitor 事务 | Monitor 全部恢复成功 |
+| `monitor-disable-auto-transaction.json` | `1` | `monitor_disable_auto.rs` | 单局自动事务 | Monitor 和桌面全部恢复成功 |
+
+这些文件有不同所有者，不能合并成一个“状态文件”并在退出时统一删除。Journal 尤其是崩溃恢复证据，恢复不完整时必须保留。
+
+## 3. `settings.json` 语义
+
+### 加载规则
+
+`Settings::load()`：
+
+1. 文件不存在时返回内置默认值，不强制立即创建文件。
+2. 文件存在时要求根值是 JSON object。
+3. 拒绝未知字段，避免拼写错误或过期字段被悄悄忽略。
+4. 已知的新字段缺失时使用该字段默认值补齐。
+5. 补齐后的对象通过完整校验后回写。
+6. Monitor 自动设置缺少完整前置条件时，只会关闭持久化的 `auto_mode` 并等待用户重新开启，不猜测目标模式。
+
+“缺字段补齐”和“未知字段拒绝”同时存在：这是受控 schema 演进，不是宽松兼容解析。
+
+### 路径与区域字段
+
+| 字段 | 默认 | 允许值/含义 |
+|---|---|---|
+| `config_root` | `""` | 当前选中的兼容路径槽；空或绝对路径 |
+| `config_root_cn` | `""` | 国服 `live` 根；空或绝对路径 |
+| `config_root_intl` | `""` | 国际服 `%LOCALAPPDATA%\VALORANT` 根；空或绝对路径 |
+| `config_region` | `0` | 高级设置路径槽：`0` 国服，`1` 国际服 |
+| `manual_config_region` | `0` | 传统手动操作区服：`0` 国服，`1` 国际服 |
+| `monitor_auto_region` | `0` | 旧字段，为严格 schema 保留；运行时不再用于自动选区 |
+
+Monitor 自动模式从实际进程路径选区服，不能重新使用 `monitor_auto_region` 作为运行时选择。
+
+### 分辨率和路线字段
+
+| 字段 | 默认 | 允许值/含义 |
+|---|---|---|
+| `width` | `1440` | 传统路线宽，`1..=16000` |
+| `height` | `1080` | 传统路线高，`1..=16000` |
+| `resolution_route` | `1` | `0` 传统 cfg，`1` 禁用 Monitor |
+| `mode` | `0` | `0` 自动视图，`1` 手动视图 |
+| `auto_mode` | `false` | 是否在启动时恢复自动监控 |
+| `monitor_auto_target_mode_id` | `""` | 路线 1 自动目标稳定 ID，最长 128，无控制字符 |
+| `monitor_auto_guide_delay_ms` | `3000` | 引导稳定后的停留，`100..=30000` |
+| `poll_interval_ms` | `250` | 进程轮询间隔，`50..=10000` |
+
+交叉约束：
+
+- 路线 0 开启自动模式时，至少一个配置路径不能为空。
+- 路线 1 开启自动模式时，必须处于自动视图、至少一个区服目录不为空，并有目标稳定 ID。
+- 路线 1 不使用 `width/height` 代替目标稳定 ID。
+
+### UI、通知和启动字段
+
+| 字段 | 默认 | 允许值/含义 |
+|---|---|---|
+| `show_log` | `false` | 是否展开运行日志 |
+| `dark_mode` | `true` | 暗色主题 |
+| `language` | 按系统语言 | `0..=6`，映射见 i18n 章节 |
+| `launch_at_startup` | `false` | 是否写入 HKCU Run |
+| `startup_minimized_to_tray` | `false` | 自启动后最小化；要求 `launch_at_startup=true` |
+| `close_to_tray` | `false` | 主窗口关闭按钮改为隐藏到托盘 |
+| `notify_enabled` | `true` | 是否显示屏幕 Toast |
+| `notify_position` | `4` | `0` 右下、`1` 右上、`2` 左下、`3` 左上、`4` 顶中、`5` 底中 |
+| `notify_duration_secs` | `3` | `1..=20` 秒 |
+| `disclaimer_seen` | `false` | 是否完成首次使用须知确认 |
+
+### NVIDIA 缩放字段
+
+| 字段 | 默认 | 允许值/含义 |
+|---|---|---|
+| `scaling_method` | `2` | `0` 纵横比、`1` 无缩放、`2` 全屏幕、`3` 整数缩放 |
+| `scaling_device` | `0` | `0` GPU、`1` 屏幕 |
+| `scaling_override` | `false` | NVIDIA App 独立 override 的最后已知值 |
+
+启动和进入高级设置时优先读取驱动。读取成功时，驱动值覆盖 UI 并回写设置；读取失败时才展示保存值。`scaling_override` 不是驱动真相的替代品，而是读取失败时的最后已知状态。
+
+### AMD 缩放字段
+
+| 字段 | 默认 | 允许值/含义 |
+|---|---|---|
+| `amd_scaling_method` | `0` | `0` 保持纵横比、`1` 整个面板、`2` 居中 |
+| `amd_gpu_scaling` | `true` | GPU scaling |
+| `amd_integer_scaling` | `false` | integer scaling |
+| `amd_hdcp` | `true` | HDCP 支持；修改后可能需重启 Windows |
+
+### 保存规则
+
+保存前调用 `Settings::validate()`。验证失败时不写文件。保存应创建父目录并使用模块既有安全写入方式；不要先截断正式文件再序列化。
+
+## 4. 新增设置字段的完整清单
+
+新增字段时必须同步：
+
+1. `Settings` struct。
+2. `Default`。
+3. `load_from_path()` 的字段补齐。
+4. `reject_unknown_fields()` 的允许集合。
+5. `validate()` 和必要的 `SettingsValidationError`。
+6. `SettingsValidationError::i18n_key()` / `i18n_args()`。
+7. `ui/app-window.slint` 对应属性。
+8. `main.rs` 的设置到 UI 初始化。
+9. `main.rs::current_settings()` 的 UI 到设置回收。
+10. 保存触发点和外部系统同步。
+11. `settings.rs` 的缺字段、未知字段、默认值和非法值测试。
+12. 若新增错误 key，同步七个 i18n 文件。
+
+漏掉任何一项都可能导致设置无法持久化、启动 panic、未知字段拒绝或 UI 看似成功但重启丢失。
+
+## 5. VALORANT 配置根
+
+### 用户可选择的国服根
+
+典型值：
+
+```text
+F:\Tencent Games\VALORANT\live
+F:\WeGameApps\rail_apps\无畏契约(2001715)\live
+```
+
+从 `live` 根继续拼接：
+
+```text
+ShooterGame\Saved\Config
+```
+
+### 用户可选择的国际服根
+
+典型值：
+
+```text
+C:\Users\<user>\AppData\Local\VALORANT
+```
+
+从该根继续拼接：
+
+```text
+Saved\Config
+```
+
+`config::config_dirs()` 负责兼容用户可能选择的合法根层级。调用方应传明确的区服，不要自行字符串拼接并全目录搜索。
+
+## 6. 生效 `GameUserSettings.ini` 定位
+
+### 国服
+
+国服实际加载账户快照：
+
+```text
+<Config>\<AccountDirectory>\WindowsClient\GameUserSettings.ini
+```
+
+账户身份来自：
+
+```text
+<Config>\WindowsClient\RiotLocalMachine.ini
+
+[UserInfo]
+LastKnownUser=<UUID>
+```
+
+`<AccountDirectory>` 必须以 `LastKnownUser` UUID 开头，以覆盖纯 UUID、`-ap`、`-alpha1` 等后缀。读不到 `LastKnownUser`、找不到匹配目录或目标文件不存在时明确失败。
+
+传统 `find_ini_files(root, Cn)` 不把顶层同步文件当作生效文件。Monitor 自动专用集合只有在账户快照存在时，才额外包含已存在的：
+
+```text
+<Config>\WindowsClient\GameUserSettings.ini
+```
+
+这样可防止顶层同步文件在下一局把宽屏 letterbox 状态重新传播到账户快照，但它绝不能在账户快照缺失时作为 fallback。
+
+### 国际服
+
+国际服使用 UE 标准顶层位置：
+
+```text
+<Config>\WindowsClient\GameUserSettings.ini
+```
+
+不扫描账户目录中的同名文件作为替代。
+
+## 7. `.valbak` 备份
+
+传统路线的备份路径：
+
+```text
+GameUserSettings.ini
+GameUserSettings.ini.valbak
+```
+
+语义：
+
+- 首次应用创建备份。
+- 已有备份不覆盖，保留最早原文。
+- 恢复从备份写回正式 INI。
+- 没有备份是“没有可恢复状态”，不是创建空文件或猜测默认值。
+- Monitor 自动路线完全不使用 `.valbak`。
+
+## 8. 两套 INI 写入合同
+
+### 传统路线
+
+目标函数：`apply_stretched()`。
+
+| 范围 | 行为 |
+|---|---|
+| 分辨率 | 写目标宽高和 last confirmed 宽高 |
+| 窗口位置 | 写 `0,0` |
+| letterbox | 两个字段写 `False` |
+| 动态分辨率 | 写 `False` |
+| 窗口模式 | current/confirmed/preferred 全部写 `2` |
+| 备份 | 首次写入前创建 `.valbak` |
+| 退出恢复 | 是 |
+
+### Monitor 自动路线
+
+目标函数：`repair_monitor_auto_content()` / `repair_monitor_auto_config_files()`。
+
+| 范围 | 行为 |
+|---|---|
+| letterbox | ShooterGame 节两个字段写 `False` |
+| 当前窗口模式 | ShooterGame 节 `FullscreenMode=1` |
+| confirmed/preferred | 不检查、不修改 |
+| 分辨率/窗口位置 | 不检查、不修改 |
+| Engine 节遗留错误键 | 删除三个精确门禁键，保留其他字段 |
+| 备份 | 不创建 `.valbak` |
+| 退出恢复 | 不恢复；确认游戏退出后再次永久固化 |
+
+两者都保留原换行风格并要求幂等，但业务边界完全不同。
+
+## 9. Monitor 自动配置报告
+
+`MonitorAutoConfigStatus` 区分：
+
+- `RootNotConfigured`
+- `EffectiveConfigNotFound`
+- `ReadFailed`
+- `NonCompliant`
+- `Compliant`
+
+内容级 issue 区分缺失、错误值、错误节等具体原因。UI 可以简化为状态条，但日志和错误必须保留精确文件与原因。
+
+目标 ShooterGame 节整体缺失时，修复函数不会创建一个看似完整的新节。正确引导是：
+
+1. 退出 VALORANT 和 Riot Client。
+2. 将异常配置文件改名备份。
+3. 启动对应区服并保存一次游戏设置。
+4. 正常退出游戏，让客户端生成完整配置。
+5. 回到 ValStretch 重新检测/开启。
+
+## 10. 多文件配置修复事务
+
+国服 Monitor 自动可能同时修复账户快照和顶层同步文件。流程：
+
+1. 定位完整目标集合。
+2. 读取所有原文到内存。
+3. 检查每个文件及其父目录的只读状态。
+4. 计算全部新内容。
+5. 逐个原子写入。
+6. 任一写入失败时，回写此前已经修改的文件。
+7. 聚合原始写入错误与所有回滚错误。
+8. 重新读取全部文件并确认 `Compliant`。
+
+此处的内存回滚只覆盖函数存活期间的写入失败。进程在修复中崩溃不承诺恢复，因此不能把它描述成持久事务。
+
+## 11. Journal 数据
+
+### 手动 Monitor journal
+
+概念字段：
+
+- `schema_version`
+- `transaction_id`
+- `phase`
+- 本次操作前的 `MonitorDeviceState` 列表
+
+它不含桌面模式。恢复时只启用本事务记录的设备。
+
+### Monitor 自动 journal
+
+概念字段：
+
+- `schema_version`
+- `transaction_id`
+- `phase`
+- `game_pid`
+- Monitor 原始状态列表
+- `original_display_mode`
+- `guide_mode`
+- `target_mode`
+
+它不含 INI 内容，因为门禁配置是永久状态，不参与外部显示事务恢复。
+
+### 原子替换
+
+自动 journal 的同目录替换使用写临时文件、flush 和 `MoveFileExW` write-through。临时文件必须位于同一目录，以避免跨卷替换失去原子性。
+
+## 12. 驱动模式 registry 与排序
+
+### `custom-mode-registry.json`
+
+记录 ValStretch 创建或显式登记的模式身份。归属范围是：
+
+```text
+GPU vendor + GDI display source name
+```
+
+`monitorDevicePath` 仅作诊断。禁用 Monitor 后 CCD target 的该字段可能变空，如果把它当归属主键，会造成模式消失、重复登记或所有权丢失。
+
+Registry 区分：
+
+- ValStretch 真正创建的 custom mode，可由用户显式删除。
+- 用户选择时复用并登记的 Windows/驱动既有模式，从列表移除只注销 registry，不删除实际驱动模式。
+
+### `driver-mode-order.json`
+
+保存稳定模式 ID 的顺序。刷新目录时只对仍存在的 ID 应用顺序；新增模式插到顶部。排序文件不能创造不存在的模式，也不能让失效目标自动映射到同尺寸模式。
+
+### `driver-mode-hotkeys.json`
+
+保存 `mode_id -> normalized hotkey`。持久化绑定和运行时 `RegisterHotKey` 集合分开：暂时不可见的模式保留磁盘绑定，但不进行系统注册。
+
+## 13. Windows 注册表状态
+
+开机启动写入当前用户：
+
+```text
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+```
+
+它由 `main.rs::set_launch_at_startup()` 管理。设置保存和注册表同步是同一个用户操作的一部分；失败时必须告知具体注册表操作和重试方法，不能只保存 JSON 后显示完全成功。
+
+## 14. 数据恢复原则
+
+- 不要手工删除未恢复 journal 来“解除阻塞”；这会丢失恢复依据。
+- 不要编辑稳定模式 ID 来指向看似同尺寸的模式；应在 UI 重新选择目标。
+- 不要用顶层国服 INI 替代账户快照。
+- 不要把 `settings.json` 中的缩放值视为驱动真相。
+- 不要覆盖 `.valbak`，除非用户明确决定放弃最早原始配置。
+- 处理损坏 JSON 时先保留原文件和错误内容，再让应用用默认值重新生成；不要在解析失败路径静默清空。
