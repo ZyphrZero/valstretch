@@ -94,9 +94,9 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 
 原有 cfg/ini 路线会定位目标区服下的 `GameUserSettings.ini`，首次应用前在原文件旁创建 `GameUserSettings.ini.valbak` 作为原始备份。禁用 Monitor 自动路线不使用这套备份/恢复语义，只做永久配置合规检查与修复。
 
-国服安装目录自动发现支持官方启动器布局 `Tencent Games\VALORANT\live` 和 WeGame 布局 `WeGameApps\rail_apps\无畏契约(2001715)\live`。两种布局都直接把 `live` 作为后续配置定位的根目录。
+国服安装目录自动发现支持官方启动器布局 `Tencent Games\VALORANT\live`，以及 WeGame 布局 `WeGameApps\rail_apps\无畏契约(2001715)\live` 或 `WeGameApps\rail_apps\VALORANT(2001715)\live`。两种布局都直接把 `live` 作为后续配置定位的根目录。
 
-运行中的进程区服识别不依赖自动发现时的固定搜索层级。国服进程路径支持 `Tencent Games\VALORANT\live`、`WeGameApps\VALORANT\live`，以及任意父目录下以固定 WeGame 应用 ID 命名的 `无畏契约(2001715)\live`；后者覆盖 WeGame 客户端版本或用户安装位置导致的中间目录变化。国际服仍要求 `Riot Games\VALORANT\live`。`VALORANT\live` 的父目录不属于上述发行方时保持未知区服并明确报错，不默认按国服处理。
+运行中的进程区服识别不依赖自动发现时的固定搜索层级。国服进程路径支持 `Tencent Games\VALORANT\live`、`WeGameApps\VALORANT\live`，以及任意父目录下以固定 WeGame 应用 ID 命名的 `无畏契约(2001715)\live` 或 `VALORANT(2001715)\live`；后者覆盖 WeGame 客户端版本或用户安装位置导致的中间目录变化。国际服仍要求 `Riot Games\VALORANT\live`。`VALORANT\live` 的父目录不属于上述发行方时保持未知区服并明确报错，不默认按国服处理。
 
 原有路线应用拉伸时会将相关分辨率、窗口位置、黑边、动态分辨率和全屏模式字段改为目标状态。处理过程保持幂等，并保留原文件换行风格。
 

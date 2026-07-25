@@ -15,7 +15,7 @@ const OFFICIAL_GAME_DIR: &str = "VALORANT";
 const CN_PUBLISHER_DIR: &str = "Tencent Games";
 const INTL_PUBLISHER_DIR: &str = "Riot Games";
 const WEGAME_APPS_DIR: &str = "WeGameApps";
-const WEGAME_CN_GAME_DIR: &str = "无畏契约(2001715)";
+const WEGAME_CN_GAME_DIRS: [&str; 2] = ["无畏契约(2001715)", "VALORANT(2001715)"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameRegion {
@@ -308,8 +308,9 @@ fn game_region_from_live_root(path: &Path) -> Option<GameRegion> {
     }
 
     // WeGame 的父目录会随安装位置和客户端版本变化，固定应用 ID 2001715 才是稳定标识。
-    game_dir
-        .eq_ignore_ascii_case(WEGAME_CN_GAME_DIR)
+    WEGAME_CN_GAME_DIRS
+        .iter()
+        .any(|candidate| game_dir.eq_ignore_ascii_case(candidate))
         .then_some(GameRegion::Cn)
 }
 
@@ -482,6 +483,19 @@ mod tests {
 
         assert_eq!(live, wegame_cn_live_path());
         assert_eq!(game_region_from_live_root(&live), Some(GameRegion::Cn));
+    }
+
+    #[test]
+    fn detects_english_named_wegame_app_id_layout_as_cn() {
+        let expected = PathBuf::from(r"C:\")
+            .join("WeGameApps")
+            .join("rail_apps")
+            .join("VALORANT(2001715)")
+            .join("live");
+        let actual = live_root_from_process_path(&executable_under_live_root(&expected));
+
+        assert_eq!(actual, Some(expected.clone()));
+        assert_eq!(game_region_from_live_root(&expected), Some(GameRegion::Cn));
     }
 
     #[test]

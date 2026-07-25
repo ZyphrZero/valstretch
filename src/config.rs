@@ -138,7 +138,8 @@ pub fn discover_install_roots() -> DiscoveredInstallRoots {
 const CN_PUBLISHER_DIR: &str = "Tencent Games";
 const CN_LIVE_SUBPATH: &[&str] = &["VALORANT", "live"];
 const CN_WEGAME_APPS_DIR: &str = "WeGameApps";
-const CN_WEGAME_LIVE_SUBPATH: &[&str] = &["rail_apps", "无畏契约(2001715)", "live"];
+const CN_WEGAME_RAIL_APPS_DIR: &str = "rail_apps";
+const CN_WEGAME_GAME_DIRS: [&str; 2] = ["无畏契约(2001715)", "VALORANT(2001715)"];
 const CN_SEARCH_MAX_DEPTH: usize = 5;
 
 fn is_traversable_dir(entry: &fs::DirEntry) -> bool {
@@ -187,16 +188,17 @@ fn scan_cn_install_root(root: &Path, stopped: &std::sync::atomic::AtomicBool) ->
             let path = entry.path();
             let entry_name = entry.file_name();
             let entry_name = entry_name.to_string_lossy();
-            let live = if entry_name.eq_ignore_ascii_case(CN_PUBLISHER_DIR) {
-                Some(join_path(&path, CN_LIVE_SUBPATH))
-            } else if entry_name.eq_ignore_ascii_case(CN_WEGAME_APPS_DIR) {
-                Some(join_path(&path, CN_WEGAME_LIVE_SUBPATH))
-            } else {
-                None
-            };
-            if let Some(live) = live {
+            if entry_name.eq_ignore_ascii_case(CN_PUBLISHER_DIR) {
+                let live = join_path(&path, CN_LIVE_SUBPATH);
                 if live.is_dir() {
                     return Some(live);
+                }
+            } else if entry_name.eq_ignore_ascii_case(CN_WEGAME_APPS_DIR) {
+                for game_dir in CN_WEGAME_GAME_DIRS {
+                    let live = join_path(&path, &[CN_WEGAME_RAIL_APPS_DIR, game_dir, "live"]);
+                    if live.is_dir() {
+                        return Some(live);
+                    }
                 }
             }
             let child_depth = depth + 1;
@@ -1143,6 +1145,20 @@ mod tests {
     fn discovers_wegame_cn_live_root() {
         let tree = FakeInstallTree::new("cn_wegame_install");
         let expected = tree.wegame_cn_live_root(&["Tencent Games", "1"]);
+
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+
+        assert_eq!(found, Some(expected));
+    }
+
+    #[test]
+    fn discovers_english_named_wegame_app_id_live_root() {
+        let tree = FakeInstallTree::new("cn_wegame_english_app_id_install");
+        let expected = join_path(
+            &tree.root.join(CN_WEGAME_APPS_DIR),
+            &["rail_apps", "VALORANT(2001715)", "live"],
+        );
+        fs::create_dir_all(&expected).unwrap();
 
         let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
 
