@@ -122,7 +122,7 @@ mod ui_contract_tests {
         assert!(APP_WINDOW.contains("property <length> reorder-offset-y:"));
         assert!(APP_WINDOW.contains("animate y { duration: 180ms; easing: ease-in-out; }"));
         assert!(APP_WINDOW.contains("root.driver-mode-drag-offset-y = min("));
-        assert!(APP_WINDOW.contains("self.mouse-y - self.pressed-y,"));
+        assert!(APP_WINDOW.contains("root.driver-mode-drag-pointer-y\n                                                - mode-list-scroll.viewport-y"));
         assert!(APP_WINDOW.contains("opacity: self.is-drag-source ? 0.24 : 1.0;"));
 
         let drag_preview = APP_WINDOW
@@ -155,14 +155,34 @@ mod ui_contract_tests {
             .unwrap()
             .0;
 
+        assert!(mode_list.contains("viewport-width: self.visible-width;"));
         assert!(mode_list.contains(
-            "height: max(mode-list-scroll.visible-height, root.driver-mode-rows.length * root.driver-mode-row-step + 24px);"
+            "viewport-height: max(\n                            self.visible-height,\n                            root.driver-mode-rows.length * root.driver-mode-row-step + 24px,\n                        );"
         ));
+        assert!(mode_list.contains("height: mode-list-scroll.viewport-height;"));
         assert!(mode_list.contains(
             "y: 20px + row.order-index * root.driver-mode-row-step\n                                    + self.reorder-offset-y;"
         ));
         assert!(mode_list.contains(
             "y: 18px + root.driver-mode-drag-source * root.driver-mode-row-step\n                                    + root.driver-mode-drag-offset-y;"
+        ));
+    }
+
+    #[test]
+    fn driver_mode_drag_can_cross_scroll_view_regions() {
+        let mode_list = APP_WINDOW
+            .split_once("mode-list-scroll := ScrollView {")
+            .unwrap()
+            .1
+            .split_once("// 主页底部弹性留白")
+            .unwrap()
+            .0;
+
+        assert!(mode_list.contains("mouse-drag-pan-enabled: false;"));
+        assert!(mode_list.contains("driver-mode-drag-scroll-timer := Timer {"));
+        assert!(mode_list.contains("mode-list-scroll.viewport-y = min("));
+        assert!(mode_list.contains(
+            "root.driver-mode-drag-pointer-y\n                                                - mode-list-scroll.viewport-y"
         ));
     }
 

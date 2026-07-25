@@ -230,6 +230,11 @@ export component AppWindow inherits Window {
     property <int> driver-mode-drag-source: -1;
     property <int> driver-mode-drag-target: -1;
     property <length> driver-mode-drag-offset-y: 0px;
+    // 拖拽位置使用滚动视口坐标保存；这样列表滚动时仍能持续定位到同一个指针位置。
+    property <length> driver-mode-drag-pointer-y: 0px;
+    property <length> driver-mode-drag-grab-y: 0px;
+    property <int> driver-mode-drag-scroll-direction: 0;
+    property <length> driver-mode-drag-scroll-edge: 28px;
     property <bool> driver-mode-reorder-settling: false;
     property <string> driver-mode-drag-label;
     property <bool> driver-mode-drag-active: false;
@@ -668,6 +673,9 @@ export component AppWindow inherits Window {
             }
             root.driver-mode-reorder-settling = false;
             root.driver-mode-drag-offset-y = 0px;
+            root.driver-mode-drag-pointer-y = 0px;
+            root.driver-mode-drag-grab-y = 0px;
+            root.driver-mode-drag-scroll-direction = 0;
             root.driver-mode-drag-source = -1;
             root.driver-mode-drag-target = -1;
         }
@@ -1436,11 +1444,52 @@ export component AppWindow inherits Window {
                         y: 216px + root.driver-manager-mode-offset;
                         width: 100%;
                         height: parent.height - 216px - root.driver-manager-mode-offset;
+                        // ScrollView 不会从绝对定位的子项推导可滚动范围；必须显式给出
+                        // 视口内容高度，否则 viewport-y 始终被钳制为 0，滚轮和拖拽越界
+                        // 自动滚动都不会生效。
+                        viewport-width: self.visible-width;
+                        viewport-height: max(
+                            self.visible-height,
+                            root.driver-mode-rows.length * root.driver-mode-row-step + 24px,
+                        );
+                        // 排序手势必须持续由行手柄接收，不能被 ScrollView 的平移手势中断。
+                        mouse-drag-pan-enabled: false;
 
                         Rectangle {
                             width: mode-list-scroll.visible-width;
-                            height: max(mode-list-scroll.visible-height, root.driver-mode-rows.length * root.driver-mode-row-step + 24px);
+                            height: mode-list-scroll.viewport-height;
 
+                            // TouchArea 的 mouse-y 是相对拖拽源行的坐标。转换到滚动内容坐标后，
+                            // 即使自动滚动改变了 viewport-y，也能稳定得到跨可视区的目标行。
+                            driver-mode-drag-target-tracker := Rectangle {
+                                width: 0px;
+                                height: 0px;
+
+                                function update-target() {
+                                    if (root.driver-mode-drag-source < 0
+                                        || root.driver-mode-rows.length == 0) {
+                                        return;
+                                    }
+                                    root.driver-mode-drag-offset-y = min(
+                                        (root.driver-mode-rows.length - 1
+                                            - root.driver-mode-drag-source)
+                                            * root.driver-mode-row-step,
+                                        max(
+                                            -root.driver-mode-drag-source
+                                                * root.driver-mode-row-step,
+                                            root.driver-mode-drag-pointer-y
+                                                - mode-list-scroll.viewport-y
+                                                - (20px
+                                                + root.driver-mode-drag-source
+                                                    * root.driver-mode-row-step
+                                                + root.driver-mode-drag-grab-y),
+                                        ),
+                                    );
+                                    root.driver-mode-drag-target = root.driver-mode-drag-source
+                                        + round(root.driver-mode-drag-offset-y
+                                            / root.driver-mode-row-step);
+                                }
+                            }
                             FieldLabel {
                                 x: 0px;
                                 y: 0px;
@@ -1543,11 +1592,18 @@ export component AppWindow inherits Window {
                                                     root.driver-mode-drag-source = row.order-index;
                                                     root.driver-mode-drag-target = row.order-index;
                                                     root.driver-mode-drag-offset-y = 0px;
+                                                    root.driver-mode-drag-grab-y = self.pressed-y;
+                                                    root.driver-mode-drag-pointer-y = 20px
+                                                        + row.order-index * root.driver-mode-row-step
+                                                        + self.pressed-y
+                                                        + mode-list-scroll.viewport-y;
+                                                    root.driver-mode-drag-scroll-direction = 0;
                                                     root.driver-mode-drag-label = row.label;
                                                     root.driver-mode-drag-active = row.active;
                                                     root.driver-mode-drag-hotkey-label = row.hotkey-bound
                                                         ? row.hotkey-label : "";
                                                 } else if (event.kind == PointerEventKind.up) {
+                                                    root.driver-mode-drag-scroll-direction = 0;
                                                     if (root.driver-mode-drag-source >= 0
                                                         && root.driver-mode-drag-source != root.driver-mode-drag-target) {
                                                         root.driver-mode-reorder-settling = true;
@@ -1563,24 +1619,25 @@ export component AppWindow inherits Window {
                                                 } else if (event.kind == PointerEventKind.cancel) {
                                                     root.driver-mode-reorder-settling = false;
                                                     root.driver-mode-drag-offset-y = 0px;
+                                                    root.driver-mode-drag-scroll-direction = 0;
                                                     root.driver-mode-drag-source = -1;
                                                     root.driver-mode-drag-target = -1;
                                                 }
                                             }
                                             moved => {
                                                 if (self.pressed && root.driver-mode-drag-source >= 0) {
-                                                    root.driver-mode-drag-offset-y = min(
-                                                        (root.driver-mode-rows.length - 1
-                                                            - root.driver-mode-drag-source)
-                                                            * root.driver-mode-row-step,
-                                                        max(
-                                                            -root.driver-mode-drag-source
-                                                                * root.driver-mode-row-step,
-                                                            self.mouse-y - self.pressed-y,
-                                                        ),
-                                                    );
-                                                    root.driver-mode-drag-target = root.driver-mode-drag-source
-                                                        + round(root.driver-mode-drag-offset-y / root.driver-mode-row-step);
+                                                    root.driver-mode-drag-pointer-y = 20px
+                                                        + row.order-index * root.driver-mode-row-step
+                                                        + self.mouse-y
+                                                        + mode-list-scroll.viewport-y;
+                                                    root.driver-mode-drag-scroll-direction =
+                                                        root.driver-mode-drag-pointer-y
+                                                            < root.driver-mode-drag-scroll-edge ? -1
+                                                        : root.driver-mode-drag-pointer-y
+                                                            > mode-list-scroll.visible-height
+                                                                - root.driver-mode-drag-scroll-edge ? 1
+                                                        : 0;
+                                                    driver-mode-drag-target-tracker.update-target();
                                                 }
                                             }
                                         }
@@ -1788,6 +1845,29 @@ export component AppWindow inherits Window {
                                         height: 100%;
                                         background: transparent;
                                     }
+                                }
+                            }
+                        }
+                        driver-mode-drag-scroll-timer := Timer {
+                            interval: 16ms;
+                            running: root.driver-mode-drag-source >= 0
+                                && root.driver-mode-drag-scroll-direction != 0
+                                && !root.driver-mode-reorder-settling;
+
+                            triggered => {
+                                mode-list-scroll.viewport-y = min(0px, max(
+                                    mode-list-scroll.visible-height - mode-list-scroll.viewport-height,
+                                    mode-list-scroll.viewport-y
+                                        - root.driver-mode-drag-scroll-direction * 10px,
+                                ));
+                                driver-mode-drag-target-tracker.update-target();
+                                if ((root.driver-mode-drag-scroll-direction < 0
+                                    && mode-list-scroll.viewport-y >= 0px)
+                                    || (root.driver-mode-drag-scroll-direction > 0
+                                        && mode-list-scroll.viewport-y
+                                            <= mode-list-scroll.visible-height
+                                                - mode-list-scroll.viewport-height)) {
+                                    root.driver-mode-drag-scroll-direction = 0;
                                 }
                             }
                         }
