@@ -38,6 +38,7 @@ use vs::scaling::{
     self, AmdScalingMethod, AmdScalingSettings, NvidiaScalingSettings, ScalingDevice,
     ScalingMethod, ScalingReport, ScalingVendor,
 };
+use vs::sensitivity::{self, SensitivityConversion};
 use vs::settings::{Settings, SettingsValidationError};
 
 slint::include_modules!();
@@ -2231,19 +2232,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    // ---- 鼠标灵敏度换算（16:9 → 4:3，×0.815）----
+    // ---- 鼠标灵敏度换算 ----
     {
         let ui_weak = ui.as_weak();
-        ui.on_convert_sens(move |t| {
+        ui.on_convert_sens(move |t, conversion_index| {
             let ui = ui_weak.unwrap();
-            let sanitized = sanitize_sensitivity_input(t.as_str());
+            let sanitized = sensitivity::sanitize_input(t.as_str());
             if sanitized != t.as_str() {
                 ui.set_sens_input(sanitized.clone().into());
             }
-            let out = match sanitized.trim().parse::<f64>() {
-                Ok(v) => format!("{:.3}", v * 0.815),
-                Err(_) => "—".to_string(),
-            };
+            let out = sanitized
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .zip(SensitivityConversion::from_index(conversion_index))
+                .and_then(|(value, conversion)| {
+                    sensitivity::format_result(sensitivity::convert(value, conversion))
+                })
+                .unwrap_or_else(|| "—".to_string());
             ui.set_sens_output(out.into());
         });
     }
@@ -2355,7 +2361,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         monitor_disable_slot.clone(),
     )?;
     if saved.launch_at_startup {
-        set_launch_at_startup(true, saved.startup_minimized_to_tray)?;
+        // 自启动同步失败不再中止启动：失败只影响下次登录自启，主功能应继续可用。
+        if let Err(e) = set_launch_at_startup(true, saved.startup_minimized_to_tray) {
+            let message = tr(&ui, "runtime.autostart_sync_failed", [format!("{e:#}")]);
+            push_log(&ui, &format_error_line(&ui, &message));
+            set_status_silent(&ui, &message, ToastKind::Error);
+        } else if autostart_blocked_by_admin_compat_flag() {
+            push_log(&ui, &t(&ui, "runtime.autostart_admin_flag_warning"));
+        }
     }
     let start_hidden_to_tray = silent_start && saved.startup_minimized_to_tray;
     if start_hidden_to_tray {
@@ -2532,22 +2545,6 @@ fn driver_hotkey_commit_error_message_key(error: &anyhow::Error) -> &'static str
     } else {
         "home.hotkey_persistence_failed"
     }
-}
-
-fn sanitize_sensitivity_input(text: &str) -> String {
-    let mut sanitized = String::with_capacity(text.len());
-    let mut has_decimal = false;
-
-    for ch in text.chars() {
-        if ch.is_ascii_digit() {
-            sanitized.push(ch);
-        } else if ch == '.' && !has_decimal {
-            sanitized.push(ch);
-            has_decimal = true;
-        }
-    }
-
-    sanitized
 }
 
 /// UI 上「宽 x 高」形式的分辨率文本（带空格，用于分辨率展示）。
@@ -4333,8 +4330,21 @@ fn persist_settings(ui: &AppWindow) {
         return;
     }
 
-    if let Err(e) = set_launch_at_startup(launch_at_startup, startup_minimized_to_tray) {
-        log::error!("同步开机自启动失败: {e:#}");
+    match set_launch_at_startup(launch_at_startup, startup_minimized_to_tray) {
+        Ok(()) if launch_at_startup => {
+            // 写入成功后再检测管理员兼容性标记；带该标记时 HKCU Run 项不会被 Windows 触发。
+            if autostart_blocked_by_admin_compat_flag() {
+                let message = t(ui, "runtime.autostart_admin_flag_warning");
+                push_log(ui, &message);
+                set_status_silent(ui, &message, ToastKind::Warning);
+            }
+        }
+        Err(e) => {
+            let message = tr(ui, "runtime.autostart_sync_failed", [format!("{e:#}")]);
+            push_log(ui, &format_error_line(ui, &message));
+            set_status_silent(ui, &message, ToastKind::Error);
+        }
+        Ok(()) => {}
     }
 }
 
@@ -4426,6 +4436,11 @@ fn set_launch_at_startup(enable: bool, start_minimized: bool) -> anyhow::Result<
             let close_result = RegCloseKey(key).ok();
             set_result.context("写入开机自启动注册表值失败")?;
             close_result.context("关闭开机自启动注册表项失败")?;
+
+            // 任务管理器“启动”标签禁用条目时，会在 StartupApproved\Run 写入首字节为奇数的
+            // 二进制值；此时仅有 Run 项 Windows 登录也不会启动。清除该禁用标记，让用户在应用内
+            // 重新开启即可覆盖此前的禁用；键不存在（从未禁用过）时不需要处理。
+            clear_startup_approved_disable_flag()?;
         } else {
             let mut key = HKEY::default();
             let open_result = RegOpenKeyExW(
@@ -4455,6 +4470,145 @@ fn set_launch_at_startup(enable: bool, start_minimized: bool) -> anyhow::Result<
 #[cfg(not(windows))]
 fn set_launch_at_startup(_enable: bool, _start_minimized: bool) -> anyhow::Result<()> {
     anyhow::bail!("开机自启动功能仅支持 Windows");
+}
+
+/// 清除任务管理器“启动”标签对本条目的禁用标记（若存在）。
+///
+/// 禁用条目时 Windows 在 `Explorer\StartupApproved\Run` 下写入以本条目命名的 `REG_BINARY`，
+/// 其首字节最低位为 1（如 `03`）表示禁用、为 0（如 `02`）表示启用。只有 Run 项而 StartupApproved
+/// 仍标记为禁用时，登录不会启动本程序。用户在应用内重新开启自启动即视为要求启动，故直接删除该值。
+#[cfg(windows)]
+fn clear_startup_approved_disable_flag() -> anyhow::Result<()> {
+    use anyhow::Context;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+    };
+
+    const APPROVED_SUBKEY: &str =
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+
+    let subkey = wide_null(APPROVED_SUBKEY);
+    let value_name = wide_null(AUTOSTART_VALUE_NAME);
+
+    unsafe {
+        let mut key = HKEY::default();
+        let open_result = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_SET_VALUE,
+            &mut key,
+        );
+        // 键不存在说明从未在任务管理器禁用过，无需处理。
+        if open_result == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        open_result
+            .ok()
+            .context("打开 HKCU StartupApproved\\Run 注册表项失败")?;
+
+        let delete_result = RegDeleteValueW(key, PCWSTR(value_name.as_ptr()));
+        let close_result = RegCloseKey(key).ok();
+        if delete_result != ERROR_FILE_NOT_FOUND && delete_result != ERROR_SUCCESS {
+            delete_result
+                .ok()
+                .context("清除任务管理器启动禁用标记失败")?;
+        }
+        close_result.context("关闭 HKCU StartupApproved\\Run 注册表项失败")?;
+    }
+
+    Ok(())
+}
+
+/// 检测本 exe 是否带“以管理员身份运行此程序”的兼容性标记。
+///
+/// 带该标记时 exe 启动需要提权，而 HKCU `Run` 项在 Windows 登录时以标准权限运行，UAC 不会
+/// 为登录自启弹窗提权，导致带此标记的程序被登录静默跳过。ValStretch 自身不需要管理员权限
+/// （仅“禁用 Monitor”路线在运行时另行要求提权），因此该标记通常是用户手动或第三方设置的。
+/// 检测到时提示用户在“属性 → 兼容性”中取消该勾选，无法由程序自动移除他人设置。
+///
+/// 逐个（HKCU 优先，其次 HKLM）读取 `AppCompatFlags\Layers` 下以当前 exe 完整路径为名的字符串
+/// 值，命中 `RUNASADMIN` 即认为被阻止。读取失败或键缺失时保守返回 `false`，避免误报。
+#[cfg(windows)]
+fn autostart_blocked_by_admin_compat_flag() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{ERROR_SUCCESS, MAX_PATH};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_QUERY_VALUE, REG_VALUE_TYPE,
+    };
+
+    const LAYERS_SUBKEY: &str =
+        "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
+
+    let Ok(exe_path) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(exe_path) = exe_path.to_str() else {
+        return false;
+    };
+    let subkey = wide_null(LAYERS_SUBKEY);
+    let value_name = wide_null(exe_path);
+
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        unsafe {
+            let mut key = HKEY::default();
+            if RegOpenKeyExW(
+                root,
+                PCWSTR(subkey.as_ptr()),
+                None,
+                KEY_QUERY_VALUE,
+                &mut key,
+            ) != ERROR_SUCCESS
+            {
+                continue;
+            }
+
+            // 先查长度，再按需读取，避免固定缓冲区截断长标记串。
+            let mut kind = REG_VALUE_TYPE::default();
+            let mut size: u32 = 0;
+            let query_size = RegQueryValueExW(
+                key,
+                PCWSTR(value_name.as_ptr()),
+                None,
+                Some(&mut kind),
+                None,
+                Some(&mut size),
+            );
+            if query_size == ERROR_SUCCESS && size > 0 {
+                // Layers 值为 REG_SZ；上限收敛到合理长度，防御异常大小。
+                let cap = (size as usize / 2).min(MAX_PATH as usize * 4) + 1;
+                let mut buffer = vec![0u16; cap];
+                let mut read_size = (buffer.len() * 2) as u32;
+                let query_data = RegQueryValueExW(
+                    key,
+                    PCWSTR(value_name.as_ptr()),
+                    None,
+                    None,
+                    Some(buffer.as_mut_ptr().cast()),
+                    Some(&mut read_size),
+                );
+                if query_data == ERROR_SUCCESS {
+                    let chars = (read_size as usize / 2).min(buffer.len());
+                    let value = String::from_utf16_lossy(&buffer[..chars]);
+                    if value.to_ascii_uppercase().contains("RUNASADMIN") {
+                        let _ = RegCloseKey(key);
+                        return true;
+                    }
+                }
+            }
+            let _ = RegCloseKey(key);
+        }
+    }
+
+    false
+}
+
+#[cfg(not(windows))]
+fn autostart_blocked_by_admin_compat_flag() -> bool {
+    false
 }
 
 #[cfg(windows)]
