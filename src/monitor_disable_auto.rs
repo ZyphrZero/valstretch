@@ -141,6 +141,29 @@ impl MonitorDisableAuto {
         F: Fn(MonitorDisableAutoEvent) + Send + 'static,
     {
         validate_runtime_config(&cfg)?;
+        // 遗留自动 journal 不再直接阻止开启：先就地恢复（成功即删除 journal），
+        // 与启动恢复共用同一恢复入口；恢复失败才拒绝开启，并保留 journal。
+        if has_pending_transaction()? {
+            let journal = journal_path()?;
+            if !monitor_device::process_is_elevated()? {
+                bail!(
+                    "存在尚未恢复的 Monitor 自动事务: {}。恢复需要管理员权限；请以管理员身份重新启动 ValStretch（启动时会自动完成恢复），再重新开启自动模式",
+                    journal.display()
+                );
+            }
+            let recovered = restore_pending_transaction().with_context(|| {
+                format!(
+                    "恢复上次未完成的 Monitor 自动事务失败，journal 已保留（{}）。请按失败原因处理（Monitor 设备状态可在设备管理器中确认），随后重新开启自动模式即可自动重试恢复，请勿手动删除该文件。失败原因",
+                    journal.display()
+                )
+            })?;
+            if recovered {
+                callback(MonitorDisableAutoEvent::Log(
+                    "检测到上次未完成的 Monitor 自动事务，已开启 Monitor 并恢复原始桌面模式，继续开启自动模式。"
+                        .to_string(),
+                ));
+            }
+        }
         let prepared = prepare_session(&cfg)?;
         let catalog = driver_modes::enumerate_primary_modes()?;
         callback(MonitorDisableAutoEvent::ModesPrepared(catalog));
@@ -219,16 +242,19 @@ fn validate_runtime_config(cfg: &MonitorDisableAutoConfig) -> Result<()> {
 
 fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
     if !monitor_device::process_is_elevated()? {
-        bail!("禁用 Monitor 自动路线需要管理员权限");
+        bail!("禁用 Monitor 自动路线需要管理员权限；请以管理员身份重新启动 ValStretch 后再开启自动模式");
     }
     if monitor_disable_route::load_pending_journal()?.is_some() {
-        bail!("存在尚未恢复的手动 Monitor 事务");
+        bail!("存在尚未恢复的手动 Monitor 事务。请切换到手动视图点击“启用 Monitor”完成恢复（或以管理员身份重启 ValStretch 让启动恢复完成），再开启自动模式");
     }
     if load_pending_journal()?.is_some() {
-        bail!("存在尚未恢复的 Monitor 自动事务");
+        bail!(
+            "存在尚未恢复的 Monitor 自动事务: {}。重新开启自动模式即可自动重试恢复；若反复失败，请按恢复失败提示处理后再试",
+            journal_path()?.display()
+        );
     }
     if manual_display_state::load_saved_original()?.is_some() {
-        bail!("存在尚未恢复的手动显示模式事务");
+        bail!("存在尚未恢复的手动显示模式事务。请切换到手动视图点击“恢复原始分辨率”，恢复成功后再开启自动模式");
     }
     // 先锁定用户明确选择的目标；目标缺失时不得因为创建引导模式而产生其他写操作。
     let target_mode = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)
@@ -426,7 +452,7 @@ fn run_loop<F>(
                 }
                 Err(error) => {
                     callback(MonitorDisableAutoEvent::Fatal(format!(
-                        "恢复 Monitor 自动事务失败，journal 已保留: {error:#}"
+                        "恢复 Monitor 自动事务失败，journal 已保留: {error:#}；请按失败原因处理（Monitor 设备状态可在设备管理器中确认），随后重新开启自动模式即可自动重试恢复"
                     )));
                     return;
                 }
@@ -510,7 +536,7 @@ fn run_loop<F>(
         );
         if let Err(error) = restore_transaction_if(&cycle.transaction_id) {
             callback(MonitorDisableAutoEvent::Fatal(format!(
-                "停止自动模式时恢复失败，journal 已保留: {error:#}"
+                "停止自动模式时恢复失败，journal 已保留: {error:#}；请按失败原因处理（Monitor 设备状态可在设备管理器中确认），随后重新开启自动模式即可自动重试恢复"
             )));
             return;
         }
@@ -561,7 +587,7 @@ where
     let path = journal_path().map_err(BeginCycleError::Recovered)?;
     if path.exists() {
         return Err(BeginCycleError::Recovered(anyhow!(
-            "存在尚未恢复的 Monitor 自动事务: {}",
+            "存在尚未恢复的 Monitor 自动事务: {}。关闭并重新开启自动模式即可自动重试恢复；若反复失败，请按恢复失败提示处理后再试",
             path.display()
         )));
     }

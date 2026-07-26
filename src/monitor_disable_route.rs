@@ -97,7 +97,7 @@ pub fn disable_all_monitors() -> Result<ActiveMonitorDisableRoute> {
         );
     }
     if crate::monitor_disable_auto::has_pending_transaction()? {
-        bail!("存在尚未恢复的 Monitor 自动事务，拒绝开始手动 Monitor 事务");
+        bail!("存在尚未恢复的 Monitor 自动事务，拒绝开始手动 Monitor 事务。请以管理员身份重新启动 ValStretch（启动时会自动完成恢复），或重新开启一次自动模式触发恢复，成功后再执行手动禁用");
     }
     if !monitor_device::process_is_elevated()? {
         bail!("禁用 Monitor 路线需要管理员权限；请以管理员身份重新启动 ValStretch");

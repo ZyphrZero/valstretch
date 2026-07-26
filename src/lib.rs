@@ -7,6 +7,7 @@
 //! - [`process`]  VALORANT 进程检测
 //! - [`monitor`]  自动监控线程（启动应用、退出还原）
 //! - [`runtime_log`] 终端日志与应用内运行日志的统一分发
+//! - [`sensitivity`] 鼠标灵敏度换算
 //! - [`settings`] 应用设置持久化
 
 pub mod config;
@@ -25,6 +26,7 @@ mod nvidia_app;
 pub mod process;
 pub mod runtime_log;
 pub mod scaling;
+pub mod sensitivity;
 pub mod settings;
 
 #[cfg(windows)]
@@ -384,6 +386,40 @@ mod ui_contract_tests {
 
         assert!(advanced_scroll.contains("viewport-width: self.visible-width;"));
         assert!(advanced_scroll.contains("                        VerticalLayout {\n                            width: parent.width;"));
+    }
+
+    #[test]
+    fn sensitivity_converter_exposes_aspect_ratio_and_bidirectional_game_modes() {
+        assert!(APP_WINDOW.contains("\"16:9 → 4:3\""));
+        assert!(APP_WINDOW.contains("\"CS2 → VALORANT\""));
+        assert!(APP_WINDOW.contains("\"VALORANT → CS2\""));
+        assert!(APP_WINDOW.contains("root.convert-sens(root.sens-input, i);"));
+        assert!(APP_WINDOW.contains("root.convert-sens(t, root.sens-conversion);"));
+        assert!(MAIN.contains("SensitivityConversion::from_index(conversion_index)"));
+    }
+
+    #[test]
+    fn sensitivity_converter_reserves_visible_input_and_result_widths() {
+        let converter = APP_WINDOW
+            .split_once("// ④ 鼠标灵敏度换算")
+            .unwrap()
+            .1
+            .split_once("// 分隔线")
+            .unwrap()
+            .0;
+
+        assert!(converter.contains("label-font-size: Theme.fs-small;"));
+        assert!(converter.contains("sensitivity-value-row := HorizontalLayout"));
+        assert!(converter.contains("width: 100%;"));
+        assert!(converter.contains("? \"× 0.314286\""));
+        assert!(converter.contains(": \"× 3.181818\";"));
+        assert_eq!(
+            converter
+                .matches("width: (parent.width - 86px) / 2;")
+                .count(),
+            2
+        );
+        assert!(!converter.contains("alignment: start;"));
     }
 
     #[test]
@@ -1101,6 +1137,31 @@ mod ui_contract_tests {
         let catalog = start.find("enumerate_primary_modes()?").unwrap();
         let spawn = start.find("thread::spawn").unwrap();
         assert!(prepare < catalog && catalog < spawn);
+    }
+
+    #[test]
+    fn monitor_auto_enable_recovers_leftover_transaction_with_guidance() {
+        let start = MONITOR_AUTO
+            .split_once("pub fn start<F>")
+            .unwrap()
+            .1
+            .split_once("pub fn stop")
+            .unwrap()
+            .0;
+        // 开启时先就地恢复遗留自动 journal，再进入常规预检。
+        let recover = start.find("restore_pending_transaction()").unwrap();
+        let prepare = start.find("prepare_session(&cfg)?").unwrap();
+        assert!(recover < prepare);
+        assert!(start.contains("恢复需要管理员权限"));
+        assert!(start.contains("journal 已保留"));
+        assert!(start.contains("请勿手动删除该文件"));
+
+        // 同一根因在预检、周期竞态、运行恢复与启动恢复出口保持一致引导。
+        assert!(MONITOR_AUTO.contains("重新开启自动模式即可自动重试恢复"));
+        assert!(ZH_CN.contains(
+            "monitor_auto_pending_restore_failed = \"恢复上次 Monitor 自动事务失败，journal 已保留: {0}。"
+        ));
+        assert!(ZH_CN.contains("请勿手动删除事务文件"));
     }
 
     #[test]

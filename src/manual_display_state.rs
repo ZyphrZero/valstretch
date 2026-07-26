@@ -31,7 +31,7 @@ pub fn switch_primary_mode(
         bail!("custom mode ID 不能为空");
     }
     if crate::monitor_disable_auto::has_pending_transaction()? {
-        bail!("存在尚未恢复的 Monitor 自动事务，拒绝手动切换显示模式");
+        bail!("存在尚未恢复的 Monitor 自动事务，拒绝手动切换显示模式。请以管理员身份重新启动 ValStretch（启动时会自动完成恢复），或重新开启一次自动模式触发恢复，成功后再切换显示模式");
     }
     let pending_manual_monitor = crate::monitor_disable_route::load_pending_journal()?;
     ensure_manual_monitor_transaction_allows_switch(

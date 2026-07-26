@@ -119,7 +119,7 @@ monitor_auto_guide_delay_ms  # 引导模式稳定后的停留时间，默认 300
 1. 运行配置中至少一个区服路径存在，且目标 ID、引导停留时间和轮询间隔有效。
 2. 当前进程具有管理员权限。
 3. 不存在未恢复的手动 Monitor journal。
-4. 不存在未恢复的 Monitor 自动 journal。
+4. 遗留的 Monitor 自动 journal 先在开启时就地恢复（与启动恢复共用同一恢复入口，成功即删除 journal 并继续开启）；恢复失败才拒绝开启，保留 journal 并给出处理与重试引导。
 5. 不存在 `manual-display-state.json` 手动显示事务。
 6. 目标 `mode_id` 唯一、已发布且可精确应用。
 7. 自动修正所有已检测到的不合规配置，并要求至少一个区服准备成功。
