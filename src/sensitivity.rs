@@ -4,7 +4,12 @@
 // CS2 exposes `m_yaw = 0.022`; VALORANT's established measured yaw is `0.07`.
 const CS2_YAW: f64 = 0.022;
 const VALORANT_YAW: f64 = 0.07;
-const ASPECT_RATIO_FACTOR: f64 = 0.815;
+
+// 16:9 → 4:3 aspect ratio conversion preserves screen-distance-to-angle mapping.
+// Given VALORANT's horizontal FOV of 103° at 16:9 and Hor+ scaling (vertical FOV constant),
+// the 4:3 horizontal FOV becomes ~86.63°. To keep the same physical mouse movement for the
+// same angular rotation: new_sens = old_sens × tan(new_fov/2) / tan(old_fov/2) ≈ 0.75.
+const ASPECT_RATIO_FACTOR: f64 = 0.75;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SensitivityConversion {
@@ -89,7 +94,7 @@ mod tests {
     #[test]
     fn keeps_the_existing_aspect_ratio_conversion() {
         let converted = convert(0.4, SensitivityConversion::AspectRatio16By9To4By3);
-        assert_close(converted, 0.326);
+        assert_close(converted, 0.3);
     }
 
     #[test]
