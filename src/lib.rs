@@ -439,11 +439,13 @@ mod ui_contract_tests {
             .split_once("                                    }")
             .unwrap()
             .0;
-        assert!(label.contains("horizontal-stretch: 1;"));
         assert!(label.contains("overflow: elide;"));
+        assert!(!label.contains("horizontal-stretch: 1;"));
 
-        let after_tips = row.split_once("scaling-override-tips := Tips {").unwrap().1;
-        assert!(!after_tips.contains("Rectangle { horizontal-stretch: 1; }"));
+        let tips = row.find("scaling-override-tips := Tips {").unwrap();
+        let spacer = row.find("Rectangle { horizontal-stretch: 1; }").unwrap();
+        let toggle = row.find("ToggleSwitch {").unwrap();
+        assert!(tips < spacer && spacer < toggle);
     }
 
     #[test]
