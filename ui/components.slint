@@ -1150,6 +1150,7 @@ export component SegmentedTabs inherits Rectangle {
     in property <[string]> options;
     in property <int> current: 0;
     in property <int> disabled-index: -1;
+    in property <length> label-font-size: Theme.fs-body;
     callback changed(int);
 
     height: 44px;
@@ -1198,11 +1199,12 @@ export component SegmentedTabs inherits Rectangle {
             text: opt;
             color: parent.disabled ? Theme.text-muted : (i == root.current ? Theme.accent : Theme.text-secondary);
             opacity: parent.disabled ? 0.55 : 1.0;
-            font-size: Theme.fs-body;
+            font-size: root.label-font-size;
             font-weight: i == root.current ? 800 : 600;
             font-family: Theme.font-family;
             horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: elide;
             animate color { duration: Theme.motion-150; }
         }
     }

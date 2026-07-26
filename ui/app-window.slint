@@ -331,7 +331,13 @@ export component AppWindow inherits Window {
     // ---- 鼠标灵敏度换算 ----
     in-out property <string> sens-input;
     in property <string> sens-output: "—";
-    callback convert-sens(string);
+    property <int> sens-conversion: 0;
+    property <[string]> sens-conversion-options: [
+        "16:9 → 4:3",
+        "CS2 → VALORANT",
+        "VALORANT → CS2",
+    ];
+    callback convert-sens(string, int);
 
     // ---- 关于页面 ----
     in property <string> app-version: "0.1.0";
@@ -2339,33 +2345,61 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 spacing: 8px;
                                 AdvancedSectionLabel { text: root.t("advanced.sensitivity"); }
-                                HorizontalLayout {
+                                SegmentedTabs {
+                                    height: 36px;
+                                    label-font-size: Theme.fs-small;
+                                    options: root.sens-conversion-options;
+                                    current: root.sens-conversion;
+                                    changed(i) => {
+                                        root.sens-conversion = i;
+                                        root.convert-sens(root.sens-input, i);
+                                    }
+                                }
+                                sensitivity-value-row := HorizontalLayout {
+                                    width: 100%;
+                                    height: 30px;
                                     spacing: 6px;
-                                    alignment: start;
                                     ThemedTextInput {
                                         placeholder-text: root.t("advanced.sensitivity_placeholder");
                                         input-type: InputType.decimal;
                                         text <=> root.sens-input;
-                                        width: 110px;
-                                        edited(t) => { root.convert-sens(t); }
+                                        width: (parent.width - 86px) / 2;
+                                        edited(t) => { root.convert-sens(t, root.sens-conversion); }
                                     }
                                     Text {
+                                        width: 74px;
                                         height: 30px;
-                                        text: "× 0.815 =";
+                                        text: root.sens-conversion == 0
+                                            ? "× 0.815"
+                                            : root.sens-conversion == 1
+                                                ? "× 0.314286"
+                                                : "× 3.181818";
                                         color: Theme.text-muted;
                                         font-size: Theme.fs-small;
                                         font-family: Theme.font-family;
+                                        horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
-                                    Text {
+                                    Rectangle {
+                                        width: (parent.width - 86px) / 2;
                                         height: 30px;
-                                        text: root.sens-output;
-                                        color: Theme.accent;
-                                        font-size: Theme.fs-h2;
-                                        font-weight: 700;
-                                        font-family: Theme.font-family;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
+                                        border-radius: Theme.radius-sm;
+                                        background: Theme.surface-raised;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+
+                                        Text {
+                                            x: 10px;
+                                            width: parent.width - 20px;
+                                            height: 100%;
+                                            text: root.sens-output;
+                                            color: Theme.accent;
+                                            font-size: Theme.fs-body;
+                                            font-weight: 700;
+                                            font-family: Theme.font-family;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
                                     }
                                 }
                             }
