@@ -2344,7 +2344,21 @@ export component AppWindow inherits Window {
                             // ④ 鼠标灵敏度换算
                             VerticalLayout {
                                 spacing: 8px;
-                                AdvancedSectionLabel { text: root.t("advanced.sensitivity"); }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    AdvancedSectionLabel {
+                                        text: root.t("advanced.sensitivity");
+                                        vertical-alignment: center;
+                                    }
+                                    sensitivity-tips := Tips {
+                                        title: root.t("advanced.sensitivity_tips_title");
+                                        text: root.t("advanced.sensitivity_tips_text");
+                                        popup-x: -sensitivity-tips.x;
+                                        popup-width: parent.width;
+                                        popup-height: 80px;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
                                 SegmentedTabs {
                                     height: 36px;
                                     label-font-size: Theme.fs-small;

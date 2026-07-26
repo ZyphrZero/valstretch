@@ -119,6 +119,8 @@ resolution_route_monitor_disabled = "Через отключение монит�
 custom_resolution = "Своё целевое разрешение"
 sensitivity = "Пересчёт чувствительности мыши (16:9 → 4:3)"
 sensitivity_placeholder = "напр. 0.4"
+sensitivity_tips_title = "Методы пересчёта"
+sensitivity_tips_text = "16:9→4:3: масштабирование по FOV, сохраняет соответствие расстояния на экране углу поворота (коэфф. 0.75)\nCS2→VALORANT / VALORANT→CS2: пересчёт по yaw, сохраняет cm/360 (CS2 yaw=0.022, VAL yaw=0.07)"
 notifications = "Уведомления"
 position = "Позиция"
 duration = "Длительность"
