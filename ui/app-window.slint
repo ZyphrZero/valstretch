@@ -2167,7 +2167,6 @@ export component AppWindow inherits Window {
                                     AdvancedSectionLabel {
                                         text: root.t("advanced.scaling_override");
                                         vertical-alignment: center;
-                                        horizontal-stretch: 1;
                                         overflow: elide;
                                     }
                                     scaling-override-tips := Tips {
@@ -2177,6 +2176,7 @@ export component AppWindow inherits Window {
                                         popup-x: -scaling-override-tips.x;
                                         popup-width: scaling-override-title-row.width;
                                     }
+                                    Rectangle { horizontal-stretch: 1; }
                                     ToggleSwitch {
                                         checked <=> root.scaling-override;
                                         enabled: root.scaling-settings-available;
@@ -2355,7 +2355,7 @@ export component AppWindow inherits Window {
                                         text: root.t("advanced.sensitivity_tips_text");
                                         popup-x: -sensitivity-tips.x;
                                         popup-width: parent.width;
-                                        popup-height: 80px;
+                                        popup-height: 100px;
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
