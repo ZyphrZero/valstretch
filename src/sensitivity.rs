@@ -59,7 +59,7 @@ pub fn format_result(value: f64) -> Option<String> {
         return None;
     }
 
-    let formatted = format!("{value:.6}");
+    let formatted = format!("{value:.3}");
     let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
     Some(trimmed.to_string())
 }
@@ -104,8 +104,8 @@ mod tests {
     }
 
     #[test]
-    fn formats_up_to_six_decimal_places_without_trailing_zeroes() {
-        assert_eq!(format_result(0.314_285_714), Some("0.314286".to_string()));
+    fn formats_up_to_three_decimal_places_without_trailing_zeroes() {
+        assert_eq!(format_result(0.314_285_714), Some("0.314".to_string()));
         assert_eq!(format_result(1.25), Some("1.25".to_string()));
         assert_eq!(format_result(0.0), Some("0".to_string()));
         assert_eq!(format_result(f64::INFINITY), None);
