@@ -50,6 +50,7 @@ monitor_disable_route
 process
 runtime_log
 scaling
+sensitivity
 settings
 ```
 
@@ -60,7 +61,8 @@ settings
 - Tips 只使用一个窗口级 overlay。
 - Monitor 自动开启时所有可能修改模式/路径的操作都被锁定。
 - 主题过渡只复用一张截图。
-- 驱动模式应用、删除、排序和当前状态按钮符合约定。
+- 驱动模式应用、删除、排序、跨滚动区域拖拽和当前状态按钮符合约定。
+- 灵敏度换算三种模式、固定控件宽度和 callback 桥接保持可用。
 - 软件 renderer 下图标按钮颜色和渲染结构不退化。
 
 这些测试不是视觉快照，但会阻止关键 UI 架构被不经意改回已知有问题的实现。
@@ -94,6 +96,21 @@ restore_backup           repair_monitor_auto_config_files
 ```
 
 两条写入路径不能复用同一个改写函数，因为字段目标和恢复语义不同。
+
+### 灵敏度换算子系统
+
+`sensitivity.rs` 是不依赖 Slint 或 Windows 的纯逻辑模块：
+
+```text
+Slint 输入/模式索引
+        -> main.rs 清理输入并解析 f64
+        -> SensitivityConversion::from_index
+        -> sensitivity::convert
+        -> sensitivity::format_result
+        -> Slint 结果文本
+```
+
+`16:9 -> 4:3` 使用 `0.75`；CS2/VALORANT 使用 `0.022/0.07` 及其倒数保持同 DPI 下的 `cm/360`。显示最多保留三位小数并去掉末尾零，内部计算仍使用 `f64` 精确比例。UI 中展示的简写系数不能反过来成为计算真相来源。
 
 ### 显示与驱动模式子系统
 

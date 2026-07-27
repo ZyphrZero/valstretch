@@ -26,6 +26,8 @@ Windows 输出同一低分辨率模式
 
 项目不包含云端、账户系统或遥测。它通过本地文件、Win32 API 和显卡驱动接口完成工作。
 
+除显示状态管理外，高级设置还提供纯计算的鼠标灵敏度换算：`16:9 -> 4:3` 使用屏幕距离口径的 `0.75` 系数，CS2 与 VALORANT 双向换算使用同 DPI、同 `cm/360` 口径。换算结果不会写入游戏配置。
+
 ## 2. 两条分辨率路线
 
 `Settings.resolution_route` 决定实现路线：
@@ -69,6 +71,7 @@ Windows 输出同一低分辨率模式
 - 要求管理员权限、稳定目标模式和至少一个可用区服配置。
 - 创建或复用 `1280x882` 引导模式。
 - 保存 Monitor 列表和完整原始显示模式到事务 journal。
+- 开启自动模式时若发现遗留自动 journal，会先复用同一恢复入口；恢复成功后清理 journal 并继续开启，失败时保留 journal 并明确阻止。
 - 等待游戏窗口就绪，禁用 Monitor，应用引导模式并确认游戏窗口采用，再应用目标模式。
 - 游戏退出、用户停止或应用失败时逆序启用 Monitor，并恢复完整桌面模式。
 - 失败 PID 在退出前不重复尝试，避免轮询导致反复闪屏。
@@ -108,6 +111,7 @@ valstretch-code/
 │   ├── custom_resolution.rs   # NVIDIA custom timing
 │   ├── amd_*.rs               # AMD 模式与缩放接口
 │   ├── scaling.rs             # NVIDIA/AMD 缩放统一入口
+│   ├── sensitivity.rs         # 纯函数灵敏度换算、输入清理和结果格式化
 │   ├── settings.rs            # 严格设置 schema
 │   ├── i18n.rs                # 运行时翻译查询
 │   ├── runtime_log.rs         # 日志分发

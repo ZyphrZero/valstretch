@@ -86,6 +86,16 @@ valstretch/
 
 Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回后由 Rust 安装，但部分依赖隐式文本尺寸的绑定会在构造期间先求值。`t()` / `ta()` 因此必须依赖初始为 `false` 的 `translations-ready`；`src/main.rs` 安装 `on_translate` handler 后立即把它设为 `true`，统一使全部翻译绑定重新求值。不能删除这道初始化屏障，否则高级设置中的 `AdvancedSectionLabel` / `AdvancedHintText` 等组件可能缓存空文本，只剩控件和分隔线。
 
+### 灵敏度换算
+
+`src/sensitivity.rs` 是不依赖 Slint/Windows 的纯逻辑模块。`SensitivityConversion` 的 UI 索引固定为 `0=16:9 -> 4:3`、`1=CS2 -> VALORANT`、`2=VALORANT -> CS2`；非法索引不执行换算。宽高比换算使用 `0.75`：VALORANT 16:9 水平 FOV 约 `103°`，保持垂直 FOV 的 4:3 水平 FOV 约 `86.63°`，两者半视野正切比约为 `0.75`。CS2/VALORANT 双向换算按同 DPI、同 `cm/360`，分别使用 `0.022/0.07` 与 `0.07/0.022`。
+
+输入只保留 ASCII 数字和第一个小数点；内部使用 `f64` 精确比例计算，结果四舍五入到最多三位小数并去掉末尾零，非有限值不显示。Slint 中 `x 0.75`、`x 0.314286`、`x 3.181818` 只是说明标签，不能成为公式真相来源。输入变化或切换 segmented tabs 都必须调用 Rust `convert-sens(input, index)`。说明 Tips 继续使用唯一窗口级 overlay，并为长文案显式设置足够高度。
+
+### 驱动模式列表滚动
+
+模式行在 `ScrollView` 内绝对定位，因此必须显式设置 `viewport-width`、按行数计算的 `viewport-height` 和同高内容容器；否则 Slint 不会推导可滚动范围，`viewport-y` 会被钳制。排序手柄关闭 ScrollView 自带拖拽平移，将局部鼠标坐标转换为滚动内容坐标，并用 16ms Timer 在上下边缘自动滚动、同步重算目标行。`src/lib.rs` 的 UI 契约测试锁定滚轮可用、跨可视区拖拽和坐标换算。
+
 ### 明暗主题过渡
 
 主窗口明暗切换使用整页交叉淡化。Rust 在切换前只截取一次旧主题画面并将其 alpha 统一为不透明，随后立即同步新主题；Slint 把旧主题截图覆盖在新界面上，Rust 以 `8ms` 间隔更新一个 `theme-transition-progress` 数值，并用 smoothstep 曲线在 `280ms` 内将旧截图淡出。动画期间主题按钮保持不可重复触发，结束后释放截图并恢复控件自身的常规主题动画。
@@ -511,6 +521,10 @@ monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms
 
 旧版本写入的 `monitor_auto_region` 仍保留在严格设置 schema 中，避免现有设置文件出现未知字段。加载器继续接受并校验历史值，但不会把它传入 Slint；UI、开启门禁和运行时选路均不读取它，下一次正常 UI 设置持久化时统一写回 `0`。目标 ID 首次升级默认为空，不从旧宽高或现有同尺寸模式推断。引导停留时间缺失时补齐为 `3000ms`，UI 以 `100ms` 为步进调整，自动模式运行期间锁定。已保存的路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，加载时会关闭 `auto_mode` 并回写；应用启动恢复自动状态时还会重新执行管理员、配置、模式和事务预检，失败后同样关闭并保存。
 
+开机自启动由 `launch_at_startup` 和 `startup_minimized_to_tray` 控制。`src/main.rs::set_launch_at_startup()` 将带引号的当前 exe 完整路径写到 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch`，托盘静默启动时追加 `/silent`。启用时还会删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\ValStretch`，清除用户此前在任务管理器“启动应用”留下的禁用标记；仅重写 Run 项不足以覆盖该标记。
+
+程序还读取 HKCU、HKLM 的 `Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`，检测以当前 exe 完整路径为名的值是否包含 `RUNASADMIN`。Windows 登录不会正常启动带该兼容性标记的 HKCU Run 程序，因此命中时通过状态/日志指导用户到“属性 -> 兼容性”取消；程序不自动删除用户或第三方设置的标记。注册表同步失败发生在 `settings.json` 保存之后，必须明确说明下次登录可能不会启动并提供重试方法，但不能终止当前 ValStretch 会话。
+
 路线 1 使用六个互不替代的状态文件：
 
 ```text
@@ -524,7 +538,7 @@ monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms
 
 `monitor-disable-transaction.json` 只服务手动 Monitor 路线并保存原设备状态。`monitor-disable-auto-transaction.json` 只服务自动周期，保存事务 ID、游戏 PID、阶段、Monitor 状态、完整原始显示快照以及精确引导/目标模式；严格禁止包含任何 VALORANT INI 路径、内容或备份。自动 Monitor journal 与手动 Monitor journal、`manual-display-state.json` 互斥。当前进程正常持有的 `Active` 手动 Monitor journal 可与 `manual-display-state.json` 共存，应用模式时必须核对事务 ID；没有匹配活动 handle 的遗留 journal 会阻止切换。两种 watchdog 复用当前主程序，最多等待 15 秒完成冷启动握手，未就绪时严格中止事务，不会在缺少恢复进程时继续。自动 journal 的独立 watchdog 在 ValStretch 崩溃后按“逆序启用 Monitor，再恢复桌面模式”恢复。
 
-`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v1 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除 NVIDIA App 或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次手动桌面模式切换前的完整快照；显式恢复成功后删除。用户确认采用当前桌面模式时也会删除该文件，但只允许当前快照与已保存快照属于同一 GDI 显示源，且手动/自动 Monitor journal 均不存在；该操作不调用任何显示模式切换 API。
+`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v1 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除 NVIDIA App 或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次手动桌面模式切换前的完整快照；只有按完整快照显式恢复成功后才删除。应用不提供把当前桌面模式重设为恢复基准或直接清除快照的入口。
 
 ## 注意事项
 

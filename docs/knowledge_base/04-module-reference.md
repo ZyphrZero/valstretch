@@ -38,6 +38,8 @@
 - `handle_monitor_auto_event()`：Monitor 自动事件到 UI。
 - `current_settings()`：从 UI 组装完整 `Settings`。
 - `persist_settings()`：校验、保存并同步外部系统状态。
+- `set_launch_at_startup()`：同步当前 exe 到 HKCU Run；启用时同时清理本条目的 StartupApproved 禁用标记。
+- `autostart_blocked_by_admin_compat_flag()`：检测当前 exe 在 HKCU/HKLM AppCompatFlags 中的 `RUNASADMIN` 标记。
 - `quit_application()`：正常退出和恢复编排。
 
 改动注意：后台线程必须通过 Slint event loop 更新 UI；面向用户的底层错误要在这里映射成一致的 i18n 引导文案。
@@ -376,7 +378,21 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 
 职责：AMD ADLX 动态接口，提供 scaling mode、GPU scaling、integer scaling 和 HDCP 的读写。上层通过 `scaling.rs` 访问。
 
-## 9. 设置、i18n 与日志
+## 9. 设置、灵敏度、i18n 与日志
+
+### `src/sensitivity.rs`
+
+职责：为高级设置提供与 UI 无关的灵敏度输入处理、换算和结果格式化。
+
+主要类型与入口：
+
+- `SensitivityConversion`：`16:9 -> 4:3`、CS2 -> VALORANT、VALORANT -> CS2。
+- `SensitivityConversion::from_index()`：把 Slint 选项索引严格映射到换算类型，非法索引返回 `None`。
+- `convert()`：`16:9 -> 4:3` 使用 `0.75`；游戏间换算使用 `CS2_YAW=0.022` 与 `VALORANT_YAW=0.07` 的比值或倒数。
+- `sanitize_input()`：只保留 ASCII 数字和第一个小数点。
+- `format_result()`：拒绝非有限值，最多显示三位小数并去掉末尾零。
+
+改动注意：UI 中 `x 0.75`、`x 0.314286`、`x 3.181818` 只是帮助用户理解的标签；实际计算必须继续调用本模块，不能解析或复用这些显示字符串。比例、模式顺序、精度变化要同步单测、Slint 契约测试和用户知识库。
 
 ### `src/settings.rs`
 
@@ -426,6 +442,7 @@ UI 使用定时器 drain，避免从日志线程直接触碰 Slint。
 
 - 自动/手动主页。
 - 路线选择和高级设置。
+- 三种鼠标灵敏度换算及解释 Tips。
 - 驱动模式管理、排序、快捷键弹窗。
 - Monitor 自动状态。
 - 关于、捐赠和免责声明。
@@ -452,6 +469,8 @@ UI 使用定时器 drain，避免从日志线程直接触碰 Slint。
 | 改 NVIDIA 模式创建 | `custom_resolution.rs` | `nvidia_app.rs`、`nvapi.rs`、`driver_modes.rs` |
 | 改 AMD 模式创建 | `amd_adl.rs` | `display_target.rs`、`driver_modes.rs` |
 | 改缩放设置 | `scaling.rs` | `amd_adlx.rs`、`main.rs` UI 回滚、settings |
+| 改灵敏度换算 | `sensitivity.rs` | `main.rs` callback、`app-window.slint`、模块单测、用户知识库 |
+| 改开机自启动 | `main.rs` | HKCU Run、StartupApproved、AppCompatFlags、i18n、用户排障 |
 | 新增设置 | `settings.rs` | `main.rs`、Slint、i18n、测试 |
 | 改 UI | `.slint` | `main.rs` callback、`lib.rs` 契约测试 |
 | 改托盘/快捷键 | `tray_win.rs` | `driver_mode_hotkeys.rs`、`main.rs` |

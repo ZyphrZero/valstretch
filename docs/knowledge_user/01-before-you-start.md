@@ -144,7 +144,8 @@ Windows 入口通常是：
 
 ```text
 国服官方：F:\Tencent Games\VALORANT\live
-国服 WeGame：F:\WeGameApps\rail_apps\无畏契约(2001715)\live
+国服 WeGame（中文目录）：F:\WeGameApps\rail_apps\无畏契约(2001715)\live
+国服 WeGame（英文目录）：F:\WeGameApps\rail_apps\VALORANT(2001715)\live
 国际服：C:\Users\你的用户名\AppData\Local\VALORANT
 ```
 

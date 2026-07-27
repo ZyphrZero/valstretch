@@ -85,6 +85,7 @@
 | Monitor 自动事务 | [`src/monitor_disable_auto.rs`](../../src/monitor_disable_auto.rs) |
 | Monitor 手动事务 | [`src/monitor_disable_route.rs`](../../src/monitor_disable_route.rs) |
 | 统一驱动模式目录 | [`src/driver_modes.rs`](../../src/driver_modes.rs) |
+| 灵敏度换算 | [`src/sensitivity.rs`](../../src/sensitivity.rs) |
 | 设置 schema | [`src/settings.rs`](../../src/settings.rs) |
 | 发布入口 | [`scripts/release.cmd`](../../scripts/release.cmd) |
 

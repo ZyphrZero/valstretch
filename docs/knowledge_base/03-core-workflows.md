@@ -34,6 +34,7 @@ flowchart TD
 ```text
 Tencent Games\VALORANT\live
 WeGameApps\rail_apps\无畏契约(2001715)\live
+WeGameApps\rail_apps\VALORANT(2001715)\live
 ```
 
 搜索跳过符号链接和 reparse point，避免目录环、跨挂载扩张和不可控扫描。任一磁盘命中会通知其他扫描线程停止。
@@ -48,7 +49,7 @@ WeGameApps\rail_apps\无畏契约(2001715)\live
 
 - `Tencent Games\VALORANT\live`：国服。
 - `WeGameApps\VALORANT\live`：国服兼容布局。
-- 祖先目录中固定应用 ID `无畏契约(2001715)\live`：国服。
+- 祖先目录中固定应用 ID `无畏契约(2001715)\live` 或 `VALORANT(2001715)\live`：国服。
 - `Riot Games\VALORANT\live`：国际服。
 - 其他发行方布局：未知，明确失败。
 
@@ -253,7 +254,7 @@ Journal 只记录本次操作前需要恢复的 Monitor，不应启用用户在�
 
 1. 配置对象字段有效：区服目录、稳定目标 ID、轮询间隔、引导延迟。
 2. 当前进程具有管理员权限。
-3. 不存在遗留 Monitor 自动 journal。
+3. 若存在遗留 Monitor 自动 journal，先调用与启动恢复相同的恢复入口：成功时删除 journal 并继续，失败时保留 journal、报告具体恢复错误并阻止开启。
 4. 不存在冲突的手动 Monitor journal 或手动桌面状态；能由当前句柄恢复的手动事务先完成恢复。
 5. 稳定目标 ID 能在当前主显示器模式目录精确解析。
 6. 至少一个区服的 Monitor 自动配置可定位、可写、可修复并复检合规。
@@ -263,6 +264,8 @@ Journal 只记录本次操作前需要恢复的 Monitor，不应启用用户在�
 10. 将最终模式目录交给 UI；运行期间禁止异步刷新和模式修改。
 
 目标无效时不会按 `Settings.width/height` 猜测替代项。用户必须重新创建需要的模式并点击“设为目标”。
+
+遗留自动 journal 不是永久阻塞条件，也不能仅凭文件存在直接失败。未提权时恢复不会开始，错误应要求用户以管理员身份重启；已提权时每次重新开启自动模式都可显式重试恢复。只有完整恢复 Monitor 和原桌面模式后，journal 才会被删除并继续其余预检。
 
 ## 12. Monitor 自动：单局事务
 

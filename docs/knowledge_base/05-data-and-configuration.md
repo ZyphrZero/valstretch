@@ -78,8 +78,8 @@ Monitor 自动模式从实际进程路径选区服，不能重新使用 `monitor
 | `show_log` | `false` | 是否展开运行日志 |
 | `dark_mode` | `true` | 暗色主题 |
 | `language` | 按系统语言 | `0..=6`，映射见 i18n 章节 |
-| `launch_at_startup` | `false` | 是否写入 HKCU Run |
-| `startup_minimized_to_tray` | `false` | 自启动后最小化；要求 `launch_at_startup=true` |
+| `launch_at_startup` | `false` | 是否写入 HKCU Run；启用时同时清除 ValStretch 的 StartupApproved 禁用标记 |
+| `startup_minimized_to_tray` | `false` | 自启动命令是否附加 `/silent`；要求 `launch_at_startup=true` |
 | `close_to_tray` | `false` | 主窗口关闭按钮改为隐藏到托盘 |
 | `notify_enabled` | `true` | 是否显示屏幕 Toast |
 | `notify_position` | `4` | `0` 右下、`1` 右上、`2` 左下、`3` 左上、`4` 顶中、`5` 底中 |
@@ -137,6 +137,7 @@ Monitor 自动模式从实际进程路径选区服，不能重新使用 `monitor
 ```text
 F:\Tencent Games\VALORANT\live
 F:\WeGameApps\rail_apps\无畏契约(2001715)\live
+F:\WeGameApps\rail_apps\VALORANT(2001715)\live
 ```
 
 从 `live` 根继续拼接：
@@ -343,13 +344,32 @@ Registry 区分：
 
 ## 13. Windows 注册表状态
 
-开机启动写入当前用户：
+开机启动的正式命令写入当前用户：
 
 ```text
-HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch
 ```
 
-它由 `main.rs::set_launch_at_startup()` 管理。设置保存和注册表同步是同一个用户操作的一部分；失败时必须告知具体注册表操作和重试方法，不能只保存 JSON 后显示完全成功。
+值为带引号的当前 exe 完整路径；启用“自启动后最小化到托盘”时追加 `/silent`。它由 `main.rs::set_launch_at_startup()` 管理。
+
+任务管理器“启动应用”禁用 ValStretch 后，Windows 还会写入：
+
+```text
+HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\ValStretch
+```
+
+仅重写 Run 值不足以重新启用该项目。用户在应用内重新开启自启动时，`clear_startup_approved_disable_flag()` 会删除本条目的禁用标记；键或值不存在视为无需处理，其他打开、删除或关闭错误显式返回。
+
+另一个阻塞源是当前 exe 的兼容性 `RUNASADMIN` 标记：
+
+```text
+HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers
+HKLM\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers
+```
+
+这里的 value name 是当前 exe 完整路径。`autostart_blocked_by_admin_compat_flag()` 依次读取 HKCU、HKLM，只要值包含 `RUNASADMIN` 就提示用户到“属性 -> 兼容性”取消“以管理员身份运行此程序”。程序只检测和指导，不自动删除用户或第三方设置的兼容性标记。ValStretch 常规启动不需要永久管理员兼容性标记；Monitor 路线在需要时单独要求提权。
+
+`persist_settings()` 先保存 `settings.json`，再同步注册表。因此注册表失败时设置文件可能已记录 `launch_at_startup=true`，但 UI 必须通过状态文案和运行日志明确说明“下次登录可能不会启动”及重试入口；若该出口启用 Toast，也必须复用同一根因文案。应用启动时再次同步失败只影响下次登录，不得终止当前会话。成功写入 Run 后若检测到 `RUNASADMIN`，同样必须显示可见警告。
 
 ## 14. 数据恢复原则
 

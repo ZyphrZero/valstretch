@@ -46,6 +46,7 @@ ValStretch 的 GUI 不是在 Rust 中手写控件树。真相来源是：
 
 - 语言、主题、日志显示
 - 开机启动、托盘、通知
+- 灵敏度换算模式、输入和结果
 - NVIDIA/AMD 缩放状态及可用性
 - 关于、捐赠、免责声明
 
@@ -62,6 +63,7 @@ Slint callback 只表达用户意图，例如：
 - `delete-driver-mode(string, bool)`
 - `disable-monitors()` / `enable-monitors()`
 - `auto-mode-toggled(bool)`
+- `convert-sens(string, int)`
 - `scaling-override-changed(bool)`
 - `persist-settings()`
 
@@ -75,6 +77,23 @@ Rust callback 实现应：
 6. 仅在真正成功后持久化新值；驱动写入失败时回滚 UI。
 
 不要只依赖 Slint `enabled` 属性作为事务安全检查，因为回调可能由快捷键、托盘、异步完成或程序逻辑触发。
+
+### 驱动模式列表 ScrollView 合同
+
+驱动模式行采用绝对定位，`ScrollView` 不会从这类子项自动推导内容高度。列表必须显式设置：
+
+- `viewport-width = visible-width`，避免横向内容漂移。
+- `viewport-height = max(visible-height, rows * row-step + bottom-padding)`，确保滚轮实际拥有可滚动范围。
+- 内容容器高度等于 `viewport-height`。
+- `mouse-drag-pan-enabled = false`，避免排序手柄的拖拽被 ScrollView 平移手势抢走。
+
+排序指针要转换到滚动内容坐标，并在靠近上下边缘时由 16ms Timer 调整 `viewport-y`、同步重算目标行。只用源行局部 `mouse-y` 会在滚动后把目标算错，也无法把一行拖到当前可视区之外。相关契约由 `driver_mode_drag_can_cross_scroll_view_regions` 等 `lib.rs` 测试锁定。
+
+### 灵敏度换算控件合同
+
+三种模式的顺序固定为 `16:9 -> 4:3`、CS2 -> VALORANT、VALORANT -> CS2，对应 Rust `SensitivityConversion::from_index(0..=2)`。输入编辑或切换 segmented tabs 都调用 `convert-sens(input, index)`；输入框和结果框各占稳定的等宽空间，中间系数标签宽度固定，长结果不得推动布局。
+
+计算和最多三位小数格式化来自 `sensitivity.rs`。Slint 只显示简写系数和解释 Tips，不重复实现公式。换算说明使用现有唯一窗口级 Tips overlay；调整 popup 高度或间距时仍要保持文本完整且不遮挡后续内容。
 
 ## 4. 软件渲染硬约束
 
@@ -145,6 +164,7 @@ flowchart LR
 - hover 开始时发布窗口坐标、标题、正文、宽高。
 - 所有页面和 Dialog 之后只声明一个 `TipsOverlay`。
 - 新增使用点只配置内容和 popup 几何。
+- 灵敏度解释等长文案必须给出足够的 popup 高度，并在目标语言下检查完整显示。
 - 禁止复制提示卡、添加页面级局部 z 修补或改回原生 `PopupWindow`。
 - 不要监听 `absolute-position.changed`；Slint 1.16 下可能形成属性递归。
 
@@ -302,6 +322,8 @@ Key 未变化时不需要同步其他语言，避免无关翻译 churn。
 - Tips 是否仍通过唯一根级 overlay。
 - 重复列表浮层是否提升整行或使用统一 overlay，而非局部 z。
 - 固定格式控件是否有稳定尺寸，动态内容不会推动布局。
+- 绝对定位的 ScrollView 是否显式设置 viewport，拖拽能否跨可视区自动滚动。
+- 灵敏度模式索引、显示系数、Rust 计算与三位小数格式是否保持一致。
 - 主题的明/暗、hover、pressed、disabled 状态是否都可辨识。
 - Toast 是否保持 DPI、NOACTIVATE、TOOLWINDOW 和无任务栏按钮合同。
 - 新 key 是否同步七语言；仅改值是否只更新中文。

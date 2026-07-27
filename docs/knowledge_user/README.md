@@ -26,7 +26,7 @@
 | [02. 自动拉伸快速上手](02-auto-mode-quick-start.md) | 自动检测目录、创建目标、设为目标、开启自动拉伸、状态说明 |
 | [03. 手动模式](03-manual-mode.md) | 禁用 Monitor、以 1280×882 进入游戏、设置无边框与填充、切换目标或快捷键 |
 | [04. 分辨率与快捷键](04-resolutions-and-hotkeys.md) | 如何选 4:3 分辨率、预设、自定义刷新率、模式标签、全局快捷键 |
-| [05. 高级设置](05-advanced-settings.md) | 国服/国际服目录、NVIDIA/AMD 缩放、通知、托盘、开机启动、语言 |
+| [05. 高级设置](05-advanced-settings.md) | 国服/国际服目录、灵敏度换算、NVIDIA/AMD 缩放、通知、托盘、开机启动、语言 |
 | [06. 恢复与安全](06-recovery-and-safety.md) | 自动/手动恢复差异、异常退出、显示器未恢复、不要删除的状态 |
 | [07. 故障排查](07-troubleshooting.md) | 按症状一步步检查配置、模式、黑边、驱动、快捷键和通知 |
 | [08. 常见问题](08-faq.md) | 封号风险、离线使用、为什么要管理员、为什么是 1280×882 等 |
@@ -50,6 +50,7 @@
 | 显示器没有恢复 | [恢复与安全](06-recovery-and-safety.md) |
 | 桌面分辨率没有恢复 | [恢复与安全：两种恢复](06-recovery-and-safety.md#3-自动模式和手动模式的恢复区别) |
 | 快捷键不生效 | [分辨率与快捷键](04-resolutions-and-hotkeys.md#12-快捷键不生效时检查什么) |
+| 开机自启动不生效 | [故障排查：开机自启动](07-troubleshooting.md#34-开机自启动未生效) |
 | NVIDIA App 不可用 | [故障排查：NVIDIA](07-troubleshooting.md#13-nvidia-缩放或分辨率创建失败) |
 | AMD 显卡如何配置 | [AMD 显卡用户指南](10-amd-guide.md) |
 | AMD 主显示器识别失败 | [AMD 指南：缩放设置不可用](10-amd-guide.md#10-显卡缩放设置当前不可用) |
