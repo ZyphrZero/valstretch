@@ -44,6 +44,49 @@ pub fn enable_monitor(instance_id: &str, timeout: Duration) -> Result<MonitorDev
     imp::enable_monitor(instance_id, timeout)
 }
 
+/// 将事务前的 Monitor 状态与当前 present devnode 快照对齐。
+///
+/// `CM_Disable_DevNode` 未使用持久化标志，因此设备重启或重新枚举后，旧 instance ID
+/// 不再 present 即表示本次禁用已无法继续作用于系统；这种状态不需要再次启用。仍然
+/// present 且尚未 started 的原始活动设备才需要调用 `enable`。
+pub(crate) fn restore_original_monitor_states<Enable>(
+    original_states: &[MonitorDeviceState],
+    present_states: &[MonitorDeviceState],
+    mut enable: Enable,
+) -> Vec<String>
+where
+    Enable: FnMut(&str) -> Result<()>,
+{
+    let mut errors = Vec::new();
+    for original in original_states.iter().rev() {
+        let current = present_states.iter().find(|current| {
+            current
+                .instance_id
+                .eq_ignore_ascii_case(&original.instance_id)
+        });
+        match current {
+            Some(current) if original.started && !current.started => {
+                if let Err(error) = enable(&original.instance_id) {
+                    errors.push(format!(
+                        "重新启用 Monitor {} 失败: {error:#}",
+                        original.instance_id
+                    ));
+                }
+            }
+            Some(current) if !original.started && current.started => errors.push(format!(
+                "Monitor {} 在事务前未启动，恢复时却处于 started 状态",
+                original.instance_id
+            )),
+            Some(_) => {}
+            None => log::info!(
+                "Monitor {} 已不再是当前 present devnode；本事务使用非持久禁用，设备重启或重新枚举后旧实例无需恢复",
+                original.instance_id
+            ),
+        }
+    }
+    errors
+}
+
 #[cfg(windows)]
 mod imp {
     use super::MonitorDeviceState;
@@ -345,6 +388,74 @@ mod imp {
 
     fn wide_null(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(instance_id: &str, started: bool) -> MonitorDeviceState {
+        MonitorDeviceState {
+            instance_id: instance_id.to_string(),
+            devnode_status: u32::from(started),
+            problem_code: 0,
+            started,
+            disableable: started,
+        }
+    }
+
+    #[test]
+    fn restore_enables_only_originally_started_present_monitors() {
+        let originals = [monitor("MONITOR-A", true), monitor("MONITOR-B", false)];
+        let present = [monitor("monitor-a", false), monitor("monitor-b", false)];
+        let mut enabled = Vec::new();
+
+        let errors = restore_original_monitor_states(&originals, &present, |instance_id| {
+            enabled.push(instance_id.to_string());
+            Ok(())
+        });
+
+        assert!(errors.is_empty());
+        assert_eq!(enabled, ["MONITOR-A"]);
+    }
+
+    #[test]
+    fn restore_accepts_non_persistent_instances_removed_by_reboot() {
+        let originals = [monitor("MONITOR-A", true), monitor("MONITOR-B", true)];
+        let mut enabled = Vec::new();
+
+        let errors = restore_original_monitor_states(&originals, &[], |instance_id| {
+            enabled.push(instance_id.to_string());
+            Ok(())
+        });
+
+        assert!(errors.is_empty());
+        assert!(enabled.is_empty());
+    }
+
+    #[test]
+    fn restore_preserves_real_enable_failures() {
+        let originals = [monitor("MONITOR-A", true)];
+        let present = [monitor("MONITOR-A", false)];
+
+        let errors = restore_original_monitor_states(&originals, &present, |_| {
+            anyhow::bail!("injected enable failure")
+        });
+
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("injected enable failure"));
+    }
+
+    #[test]
+    fn restore_rejects_changes_to_an_originally_stopped_present_monitor() {
+        let originals = [monitor("MONITOR-A", false)];
+        let present = [monitor("MONITOR-A", true)];
+
+        let errors = restore_original_monitor_states(&originals, &present, |_| Ok(()));
+
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("事务前未启动"));
     }
 }
 

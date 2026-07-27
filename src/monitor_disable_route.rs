@@ -183,29 +183,17 @@ fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableJournal) -> 
         errors.push(format!("写入 restoring journal 失败: {error:#}"));
     }
 
-    // 始终按禁用的逆序恢复每一个 Monitor devnode。
-    for original in journal.monitors.iter().rev() {
-        match monitor_device::query_monitor_state(&original.instance_id) {
-            Ok(current) if original.started && !current.started => {
-                if let Err(error) =
-                    monitor_device::enable_monitor(&original.instance_id, DEVICE_STATE_TIMEOUT)
-                {
-                    errors.push(format!(
-                        "重新启用 Monitor {} 失败: {error:#}",
-                        original.instance_id
-                    ));
-                }
-            }
-            Ok(current) if !original.started && current.started => errors.push(format!(
-                "Monitor {} 在事务前未启动，恢复时却处于 started 状态",
-                original.instance_id
-            )),
-            Ok(_) => {}
-            Err(error) => errors.push(format!(
-                "读取 Monitor {} 恢复状态失败: {error:#}",
-                original.instance_id
-            )),
-        }
+    match monitor_device::enumerate_present_monitors() {
+        Ok(present) => errors.extend(monitor_device::restore_original_monitor_states(
+            &journal.monitors,
+            &present,
+            |instance_id| {
+                monitor_device::enable_monitor(instance_id, DEVICE_STATE_TIMEOUT).map(|_| ())
+            },
+        )),
+        Err(error) => errors.push(format!(
+            "枚举当前 present Monitor 以恢复事务失败: {error:#}"
+        )),
     }
 
     if errors.is_empty() {

@@ -46,15 +46,26 @@ impl DisplayModeSnapshot {
 
     #[cfg(any(windows, test))]
     fn matches_restore_target(&self, actual: &Self) -> bool {
+        if !windows_frequency_matches(self.display_frequency, actual.display_frequency) {
+            return false;
+        }
         let mut expected = self.clone();
         let mut actual = actual.clone();
 
         // NVIDIA may report the effective scaling policy here (for example,
-        // DEFAULT as STRETCH) even after accepting the requested desktop mode.
+        // DEFAULT as STRETCH) even after accepting the requested desktop mode. Windows
+        // can also expose the same fractional refresh rate through adjacent integers.
         expected.fixed_output = 0;
         actual.fixed_output = 0;
+        expected.display_frequency = 0;
+        actual.display_frequency = 0;
         expected == actual
     }
+}
+
+#[cfg(any(windows, test))]
+fn windows_frequency_matches(expected: u32, actual: u32) -> bool {
+    expected == actual || (expected >= 23 && actual >= 23 && expected.abs_diff(actual) == 1)
 }
 
 #[cfg(windows)]
@@ -67,9 +78,9 @@ mod imp {
     use windows::Win32::Graphics::Gdi::{
         ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_TEST, CDS_TYPE, DEVMODEW, DEVMODEW_0,
         DEVMODEW_0_1, DEVMODEW_1, DEVMODE_DISPLAY_FIXED_OUTPUT, DEVMODE_DISPLAY_ORIENTATION,
-        DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFIXEDOUTPUT, DM_DISPLAYFLAGS,
-        DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH, DM_POSITION,
-        ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
+        DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFLAGS, DM_DISPLAYFREQUENCY,
+        DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH, DM_POSITION, ENUM_CURRENT_SETTINGS,
+        ENUM_DISPLAY_SETTINGS_MODE,
     };
 
     fn fresh_devmode() -> DEVMODEW {
@@ -207,6 +218,46 @@ mod imp {
         }
     }
 
+    fn find_restore_display_mode(
+        device: PCWSTR,
+        width: u32,
+        height: u32,
+        bits_per_pixel: u32,
+        display_frequency: u32,
+    ) -> Result<DEVMODEW> {
+        let mut refresh_alias = None;
+        let mut index = 0u32;
+        loop {
+            let mut mode = fresh_devmode();
+            let found = unsafe {
+                EnumDisplaySettingsW(device, ENUM_DISPLAY_SETTINGS_MODE(index), &mut mode)
+            };
+            if !found.as_bool() {
+                return refresh_alias.with_context(|| {
+                    format!(
+                        "驱动不存在可恢复的显示模式 {width}x{height} {bits_per_pixel}bpp @{display_frequency}Hz"
+                    )
+                });
+            }
+            if mode.dmPelsWidth == width
+                && mode.dmPelsHeight == height
+                && mode.dmBitsPerPel == bits_per_pixel
+            {
+                if mode.dmDisplayFrequency == display_frequency {
+                    return Ok(mode);
+                }
+                if refresh_alias.is_none()
+                    && super::windows_frequency_matches(display_frequency, mode.dmDisplayFrequency)
+                {
+                    refresh_alias = Some(mode);
+                }
+            }
+            index = index
+                .checked_add(1)
+                .context("EnumDisplaySettingsW 模式索引溢出")?;
+        }
+    }
+
     pub fn validate_display_mode_for_device(
         gdi_device_name: &str,
         mode: AvailableDisplayMode,
@@ -306,13 +357,42 @@ mod imp {
 
     pub fn restore_display_mode(snapshot: &DisplayModeSnapshot) -> Result<()> {
         snapshot.validate()?;
+        let current = get_display_mode(&snapshot.gdi_device_name).with_context(|| {
+            format!(
+                "读取 {} 当前显示模式失败；请确认显示器仍已连接并在 Windows“设置 > 系统 > 显示”中可见，确认后重新启动 ValStretch 以重试恢复",
+                snapshot.gdi_device_name
+            )
+        })?;
+        if snapshot.matches_restore_target(&current) {
+            log::info!(
+                "{} 当前显示模式已经与事务前状态一致，无需重复提交恢复",
+                snapshot.gdi_device_name
+            );
+            return Ok(());
+        }
+
         let name = wide(&snapshot.gdi_device_name);
         unsafe {
-            let mut mode = fresh_devmode();
-            mode.dmBitsPerPel = snapshot.bits_per_pixel;
-            mode.dmPelsWidth = snapshot.width;
-            mode.dmPelsHeight = snapshot.height;
-            mode.dmDisplayFrequency = snapshot.display_frequency;
+            // 使用驱动当前枚举的规范模式作为基底，避免跨重启后重放已经失效的
+            // dmDisplayFixedOutput 等驱动元数据。
+            let mut mode = find_restore_display_mode(
+                PCWSTR(name.as_ptr()),
+                snapshot.width,
+                snapshot.height,
+                snapshot.bits_per_pixel,
+                snapshot.display_frequency,
+            )
+            .with_context(|| {
+                format!(
+                    "无法为 {} 解析事务前的 {}x{} {}bpp @{}Hz 模式；请在 Windows“设置 > 系统 > 显示”中恢复该模式，确认显示器排列和方向后重新启动 ValStretch 以重试恢复",
+                    snapshot.gdi_device_name,
+                    snapshot.width,
+                    snapshot.height,
+                    snapshot.bits_per_pixel,
+                    snapshot.display_frequency
+                )
+            })?;
+            let driver_display = mode.Anonymous1.Anonymous2;
             mode.Anonymous1 = DEVMODEW_0 {
                 Anonymous2: DEVMODEW_0_1 {
                     dmPosition: POINTL {
@@ -320,7 +400,9 @@ mod imp {
                         y: snapshot.position_y,
                     },
                     dmDisplayOrientation: DEVMODE_DISPLAY_ORIENTATION(snapshot.orientation),
-                    dmDisplayFixedOutput: DEVMODE_DISPLAY_FIXED_OUTPUT(snapshot.fixed_output),
+                    dmDisplayFixedOutput: DEVMODE_DISPLAY_FIXED_OUTPUT(
+                        driver_display.dmDisplayFixedOutput.0,
+                    ),
                 },
             };
             mode.Anonymous2 = DEVMODEW_1 {
@@ -332,14 +414,23 @@ mod imp {
                 | DM_DISPLAYFREQUENCY
                 | DM_DISPLAYFLAGS
                 | DM_DISPLAYORIENTATION
-                | DM_DISPLAYFIXEDOUTPUT
                 | DM_POSITION;
             apply_devmode(
                 PCWSTR(name.as_ptr()),
                 &mode,
                 snapshot.width,
                 snapshot.height,
-            )?;
+            )
+            .with_context(|| {
+                format!(
+                    "驱动拒绝恢复 {} 的事务前显示模式；请在 Windows“设置 > 系统 > 显示”中手动恢复到 {}x{} {}bpp @{}Hz，并检查显示器排列和方向，完成后重新启动 ValStretch 以重试事务恢复",
+                    snapshot.gdi_device_name,
+                    snapshot.width,
+                    snapshot.height,
+                    snapshot.bits_per_pixel,
+                    snapshot.display_frequency
+                )
+            })?;
         }
 
         let actual = get_display_mode(&snapshot.gdi_device_name)?;
@@ -517,6 +608,31 @@ mod tests {
         };
 
         assert!(expected.matches_restore_target(&actual));
+    }
+
+    #[test]
+    fn restore_verification_accepts_windows_refresh_alias() {
+        let expected = sample_snapshot();
+        let actual = DisplayModeSnapshot {
+            display_frequency: 239,
+            ..expected.clone()
+        };
+
+        assert!(expected.matches_restore_target(&actual));
+    }
+
+    #[test]
+    fn restore_verification_rejects_adjacent_non_display_frequencies() {
+        let expected = DisplayModeSnapshot {
+            display_frequency: 2,
+            ..sample_snapshot()
+        };
+        let actual = DisplayModeSnapshot {
+            display_frequency: 1,
+            ..expected.clone()
+        };
+
+        assert!(!expected.matches_restore_target(&actual));
     }
 
     #[test]

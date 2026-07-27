@@ -153,13 +153,13 @@ impl MonitorDisableAuto {
             }
             let recovered = restore_pending_transaction().with_context(|| {
                 format!(
-                    "恢复上次未完成的 Monitor 自动事务失败，journal 已保留（{}）。请按失败原因处理（Monitor 设备状态可在设备管理器中确认），随后重新开启自动模式即可自动重试恢复，请勿手动删除该文件。失败原因",
+                    "恢复上次未完成的 Monitor 自动事务失败，journal 已保留（{}）。请确认所有显示器均已连接、设备管理器中的 Monitor 无异常，并按下方失败原因修复 Windows 显示模式；随后以管理员身份重新启动 ValStretch 或重新开启自动模式重试，请勿手动删除该文件。失败原因",
                     journal.display()
                 )
             })?;
             if recovered {
                 callback(MonitorDisableAutoEvent::Log(
-                    "检测到上次未完成的 Monitor 自动事务，已开启 Monitor 并恢复原始桌面模式，继续开启自动模式。"
+                    "检测到上次未完成的 Monitor 自动事务，已按当前 present 设备状态完成 Monitor 与原始桌面模式的恢复确认，继续开启自动模式。"
                         .to_string(),
                 ));
             }
@@ -452,7 +452,7 @@ fn run_loop<F>(
                 }
                 Err(error) => {
                     callback(MonitorDisableAutoEvent::Fatal(format!(
-                        "恢复 Monitor 自动事务失败，journal 已保留: {error:#}；请按失败原因处理（Monitor 设备状态可在设备管理器中确认），随后重新开启自动模式即可自动重试恢复"
+                        "恢复 Monitor 自动事务失败，journal 已保留: {error:#}；请确认显示器连接、设备管理器状态和 Windows 显示模式，并按失败原因处理，随后以管理员身份重新启动 ValStretch 或重新开启自动模式重试"
                     )));
                     return;
                 }
@@ -536,7 +536,7 @@ fn run_loop<F>(
         );
         if let Err(error) = restore_transaction_if(&cycle.transaction_id) {
             callback(MonitorDisableAutoEvent::Fatal(format!(
-                "停止自动模式时恢复失败，journal 已保留: {error:#}；请按失败原因处理（Monitor 设备状态可在设备管理器中确认），随后重新开启自动模式即可自动重试恢复"
+                "停止自动模式时恢复失败，journal 已保留: {error:#}；请确认显示器连接、设备管理器状态和 Windows 显示模式，并按失败原因处理，随后以管理员身份重新启动 ValStretch 或重新开启自动模式重试"
             )));
             return;
         }
@@ -685,7 +685,7 @@ trait TransactionOps {
         pid: u32,
         should_abort: &mut dyn FnMut() -> bool,
     ) -> Result<()>;
-    fn query_monitor_started(&mut self, instance_id: &str) -> Result<bool>;
+    fn enumerate_present_monitors(&mut self) -> Result<Vec<MonitorDeviceState>>;
     fn disable_monitor(&mut self, instance_id: &str) -> Result<()>;
     fn enable_monitor(&mut self, instance_id: &str) -> Result<()>;
     fn apply_mode(&mut self, mode: &ResolvedDriverMode) -> Result<()>;
@@ -721,8 +721,8 @@ impl TransactionOps for SystemTransactionOps {
         Ok(())
     }
 
-    fn query_monitor_started(&mut self, instance_id: &str) -> Result<bool> {
-        Ok(monitor_device::query_monitor_state(instance_id)?.started)
+    fn enumerate_present_monitors(&mut self) -> Result<Vec<MonitorDeviceState>> {
+        monitor_device::enumerate_present_monitors()
     }
 
     fn disable_monitor(&mut self, instance_id: &str) -> Result<()> {
@@ -894,35 +894,15 @@ fn restore_external_state<O: TransactionOps>(
     ops: &mut O,
 ) -> Vec<String> {
     let mut errors = Vec::new();
-    for monitor in journal
-        .monitors
-        .iter()
-        .rev()
-        .filter(|monitor| monitor.started)
-    {
-        match ops.query_monitor_started(&monitor.instance_id) {
-            Ok(true) => {}
-            Ok(false) => {
-                if let Err(error) = ops.enable_monitor(&monitor.instance_id) {
-                    errors.push(format!(
-                        "重新启用 Monitor {} 失败: {error:#}",
-                        monitor.instance_id
-                    ));
-                }
-            }
-            Err(query_error) => {
-                errors.push(format!(
-                    "读取 Monitor {} 恢复状态失败: {query_error:#}",
-                    monitor.instance_id
-                ));
-                if let Err(enable_error) = ops.enable_monitor(&monitor.instance_id) {
-                    errors.push(format!(
-                        "状态读取失败后尝试启用 Monitor {} 仍失败: {enable_error:#}",
-                        monitor.instance_id
-                    ));
-                }
-            }
-        }
+    match ops.enumerate_present_monitors() {
+        Ok(present) => errors.extend(monitor_device::restore_original_monitor_states(
+            &journal.monitors,
+            &present,
+            |instance_id| ops.enable_monitor(instance_id),
+        )),
+        Err(error) => errors.push(format!(
+            "枚举当前 present Monitor 以恢复事务失败: {error:#}"
+        )),
     }
 
     // Monitor 恢复无论成功与否，始终继续尝试完整桌面模式恢复。
@@ -1532,6 +1512,8 @@ FullscreenMode=0\n",
     struct FakeOps {
         calls: Vec<String>,
         stopped: HashSet<String>,
+        not_present: HashSet<String>,
+        fail_enumerate_monitors: bool,
         fail_window_ready: bool,
         fail_window_mode: bool,
         fail_disable: Option<String>,
@@ -1556,9 +1538,25 @@ FullscreenMode=0\n",
             Ok(())
         }
 
-        fn query_monitor_started(&mut self, instance_id: &str) -> Result<bool> {
-            self.calls.push(format!("query:{instance_id}"));
-            Ok(!self.stopped.contains(instance_id))
+        fn enumerate_present_monitors(&mut self) -> Result<Vec<MonitorDeviceState>> {
+            self.calls.push("enumerate-monitors".to_string());
+            if self.fail_enumerate_monitors {
+                bail!("injected monitor enumeration failure");
+            }
+            Ok(["MONITOR-A", "MONITOR-B"]
+                .into_iter()
+                .filter(|instance_id| !self.not_present.contains(*instance_id))
+                .map(|instance_id| {
+                    let started = !self.stopped.contains(instance_id);
+                    MonitorDeviceState {
+                        instance_id: instance_id.to_string(),
+                        devnode_status: u32::from(started),
+                        problem_code: 0,
+                        started,
+                        disableable: started,
+                    }
+                })
+                .collect())
         }
 
         fn disable_monitor(&mut self, instance_id: &str) -> Result<()> {
@@ -1658,9 +1656,8 @@ FullscreenMode=0\n",
         assert_eq!(
             &ops.calls[7..],
             [
-                "query:MONITOR-B",
+                "enumerate-monitors",
                 "enable:MONITOR-B",
-                "query:MONITOR-A",
                 "enable:MONITOR-A",
                 "restore-display"
             ]
@@ -1790,7 +1787,7 @@ FullscreenMode=0\n",
         let errors = restore_external_state(&journal, &mut ops);
         assert!(errors.is_empty());
         assert!(ops.calls.ends_with(&[
-            "query:MONITOR-A".to_string(),
+            "enumerate-monitors".to_string(),
             "enable:MONITOR-A".to_string(),
             "restore-display".to_string(),
         ]));
@@ -1812,6 +1809,38 @@ FullscreenMode=0\n",
 
         assert_eq!(errors.len(), 2);
         assert!(ops.calls.contains(&"enable:MONITOR-A".to_string()));
+        assert_eq!(ops.calls.last().unwrap(), "restore-display");
+    }
+
+    #[test]
+    fn recovery_accepts_non_persistent_monitor_instances_removed_by_reboot() {
+        let journal = sample_journal();
+        let mut ops = FakeOps {
+            not_present: ["MONITOR-A".to_string(), "MONITOR-B".to_string()]
+                .into_iter()
+                .collect(),
+            ..FakeOps::default()
+        };
+
+        let errors = restore_external_state(&journal, &mut ops);
+
+        assert!(errors.is_empty());
+        assert!(!ops.calls.iter().any(|call| call.starts_with("enable:")));
+        assert_eq!(ops.calls.last().unwrap(), "restore-display");
+    }
+
+    #[test]
+    fn recovery_preserves_enumeration_failure_and_still_restores_display() {
+        let journal = sample_journal();
+        let mut ops = FakeOps {
+            fail_enumerate_monitors: true,
+            ..FakeOps::default()
+        };
+
+        let errors = restore_external_state(&journal, &mut ops);
+
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("injected monitor enumeration failure"));
         assert_eq!(ops.calls.last().unwrap(), "restore-display");
     }
 
