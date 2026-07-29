@@ -139,7 +139,7 @@ const CN_PUBLISHER_DIR: &str = "Tencent Games";
 const CN_LIVE_SUBPATH: &[&str] = &["VALORANT", "live"];
 const CN_WEGAME_APPS_DIR: &str = "WeGameApps";
 const CN_WEGAME_RAIL_APPS_DIR: &str = "rail_apps";
-const CN_WEGAME_GAME_DIRS: [&str; 2] = ["无畏契约(2001715)", "VALORANT(2001715)"];
+const CN_WEGAME_GAME_DIRS: [&str; 3] = ["无畏契约(2001715)", "VALORANT(2001715)", "VALORANT"];
 const CN_SEARCH_MAX_DEPTH: usize = 5;
 
 fn is_traversable_dir(entry: &fs::DirEntry) -> bool {
@@ -1157,6 +1157,20 @@ mod tests {
         let expected = join_path(
             &tree.root.join(CN_WEGAME_APPS_DIR),
             &["rail_apps", "VALORANT(2001715)", "live"],
+        );
+        fs::create_dir_all(&expected).unwrap();
+
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+
+        assert_eq!(found, Some(expected));
+    }
+
+    #[test]
+    fn discovers_wegame_rail_apps_valorant_live_root() {
+        let tree = FakeInstallTree::new("cn_wegame_rail_apps_valorant_install");
+        let expected = join_path(
+            &tree.root.join(CN_WEGAME_APPS_DIR),
+            &["rail_apps", "VALORANT", "live"],
         );
         fs::create_dir_all(&expected).unwrap();
 

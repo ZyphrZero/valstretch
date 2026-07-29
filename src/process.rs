@@ -15,6 +15,7 @@ const OFFICIAL_GAME_DIR: &str = "VALORANT";
 const CN_PUBLISHER_DIR: &str = "Tencent Games";
 const INTL_PUBLISHER_DIR: &str = "Riot Games";
 const WEGAME_APPS_DIR: &str = "WeGameApps";
+const WEGAME_RAIL_APPS_DIR: &str = "rail_apps";
 const WEGAME_CN_GAME_DIRS: [&str; 2] = ["无畏契约(2001715)", "VALORANT(2001715)"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,19 +296,28 @@ fn game_region_from_live_root(path: &Path) -> Option<GameRegion> {
     let game_root = path.parent()?;
     let game_dir = game_root.file_name()?.to_string_lossy();
     if game_dir.eq_ignore_ascii_case(OFFICIAL_GAME_DIR) {
-        let publisher = game_root.parent()?.file_name()?.to_string_lossy();
-        return if publisher.eq_ignore_ascii_case(CN_PUBLISHER_DIR)
-            || publisher.eq_ignore_ascii_case(WEGAME_APPS_DIR)
+        let parent = game_root.parent()?;
+        let parent_dir = parent.file_name()?.to_string_lossy();
+        return if parent_dir.eq_ignore_ascii_case(CN_PUBLISHER_DIR)
+            || parent_dir.eq_ignore_ascii_case(WEGAME_APPS_DIR)
         {
             Some(GameRegion::Cn)
-        } else if publisher.eq_ignore_ascii_case(INTL_PUBLISHER_DIR) {
+        } else if parent_dir.eq_ignore_ascii_case(INTL_PUBLISHER_DIR) {
             Some(GameRegion::Intl)
+        } else if parent_dir.eq_ignore_ascii_case(WEGAME_RAIL_APPS_DIR)
+            && parent
+                .parent()?
+                .file_name()?
+                .to_string_lossy()
+                .eq_ignore_ascii_case(WEGAME_APPS_DIR)
+        {
+            Some(GameRegion::Cn)
         } else {
             None
         };
     }
 
-    // WeGame 的父目录会随安装位置和客户端版本变化，固定应用 ID 2001715 才是稳定标识。
+    // 带应用 ID 的 WeGame 目录不依赖父级层次，覆盖客户端迁移产生的中间目录变化。
     WEGAME_CN_GAME_DIRS
         .iter()
         .any(|candidate| game_dir.eq_ignore_ascii_case(candidate))
@@ -528,9 +538,38 @@ mod tests {
     }
 
     #[test]
+    fn detects_wegame_rail_apps_valorant_layout_as_cn() {
+        let expected = PathBuf::from(r"C:\Applications")
+            .join("wegame")
+            .join("wegameApps")
+            .join("WeGameApps")
+            .join("rail_apps")
+            .join("valorant")
+            .join("live");
+        let actual = live_root_from_process_path(&executable_under_live_root(&expected));
+
+        assert_eq!(actual, Some(expected.clone()));
+        assert_eq!(game_region_from_live_root(&expected), Some(GameRegion::Cn));
+    }
+
+    #[test]
     fn rejects_valorant_live_root_from_unknown_publisher() {
         let live = PathBuf::from(r"D:\")
             .join("Unknown Publisher")
+            .join("VALORANT")
+            .join("live");
+
+        assert_eq!(
+            live_root_from_process_path(&executable_under_live_root(&live)),
+            None
+        );
+    }
+
+    #[test]
+    fn rejects_rail_apps_valorant_layout_without_wegame_apps() {
+        let live = PathBuf::from(r"D:\")
+            .join("Unknown Publisher")
+            .join("rail_apps")
             .join("VALORANT")
             .join("live");
 
