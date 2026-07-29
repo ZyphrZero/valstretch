@@ -17,7 +17,7 @@ flowchart TB
     DEV --> WIN
     SCALE --> DRIVER[NVAPI / NVIDIA App CT / AMD ADL/ADLX]
     MODE --> DRIVER
-    MAIN --> TRAY[tray_win / winit / DWM / rfd]
+    MAIN --> TRAY[tray_win / winit / rfd]
 ```
 
 依赖方向的原则是：
@@ -76,7 +76,7 @@ settings
 - 注册 UI callback。
 - 创建后台线程并管理句柄生命周期。
 - 把后台事件通过 `upgrade_in_event_loop` 送回 UI 线程。
-- 管理托盘、全局快捷键、DWM 圆角、Toast HWND 和启动项。
+- 管理托盘、全局快捷键、winit 原生/无边框窗口装饰与事件、Toast HWND 和启动项。
 - 在退出时停止自动监控、恢复活动 Monitor 事务、注销快捷键并保存设置。
 
 它很大，但其职责是“编排和桥接”；可独立测试的规则应下沉到 library 模块，而不应继续堆在 callback 闭包里。

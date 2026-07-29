@@ -5,8 +5,6 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::rc::Rc;
-#[cfg(windows)]
-use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -56,7 +54,6 @@ const THEME_CROSSFADE_FRAME: Duration = Duration::from_millis(8);
 const PICK_FOLDER_HELPER_ARG: &str = "--valstretch-internal-pick-folder";
 const FLUENT_ICON_FONT: &str = "Segoe Fluent Icons";
 const MDL2_ICON_FONT: &str = "Segoe MDL2 Assets";
-const WINDOW_CORNER_RADIUS: u32 = 8;
 
 fn select_icon_font(has_fluent: bool, has_mdl2: bool) -> Option<&'static str> {
     if has_fluent {
@@ -68,29 +65,15 @@ fn select_icon_font(has_fluent: bool, has_mdl2: bool) -> Option<&'static str> {
     }
 }
 
-fn window_corner_diameter(dpi: u32) -> i32 {
-    let dpi = if dpi == 0 { 96 } else { dpi };
-    ((WINDOW_CORNER_RADIUS * 2 * dpi + 48) / 96) as i32
-}
-
 #[cfg(test)]
 mod ui_compatibility_tests {
-    use super::{select_icon_font, window_corner_diameter};
+    use super::select_icon_font;
 
     #[test]
     fn icon_font_prefers_fluent_and_falls_back_to_mdl2() {
         assert_eq!(select_icon_font(true, true), Some("Segoe Fluent Icons"));
         assert_eq!(select_icon_font(false, true), Some("Segoe MDL2 Assets"));
         assert_eq!(select_icon_font(false, false), None);
-    }
-
-    #[test]
-    fn win10_window_region_scales_the_corner_with_dpi() {
-        assert_eq!(window_corner_diameter(0), 16);
-        assert_eq!(window_corner_diameter(96), 16);
-        assert_eq!(window_corner_diameter(120), 20);
-        assert_eq!(window_corner_diameter(144), 24);
-        assert_eq!(window_corner_diameter(192), 32);
     }
 }
 
@@ -171,6 +154,64 @@ where
         .map(|arg| arg.to_string())
         .collect::<Vec<_>>();
     i18n::tr(ui_language(ui), key, &args)
+}
+
+fn driver_mode_list_separator(language: Language) -> &'static str {
+    match language {
+        Language::ZhCn | Language::ZhTw | Language::ZhHk | Language::Ja => "、",
+        Language::En | Language::Ko | Language::Ru => ", ",
+    }
+}
+
+fn create_driver_modes_message(
+    language: Language,
+    modes: &[driver_modes::CreateModeResultItem],
+) -> String {
+    let groups = [
+        (
+            driver_modes::CreateModeOutcome::Created,
+            "runtime.driver_modes_created",
+        ),
+        (
+            driver_modes::CreateModeOutcome::ExistingModeRegistered,
+            "runtime.driver_modes_reused",
+        ),
+        (
+            driver_modes::CreateModeOutcome::AlreadyRegistered,
+            "runtime.driver_modes_already_added",
+        ),
+    ];
+    let separator = driver_mode_list_separator(language);
+    let messages = groups
+        .into_iter()
+        .filter_map(|(outcome, key)| {
+            let labels = modes
+                .iter()
+                .filter(|item| item.outcome == outcome)
+                .map(|item| item.mode.display_label())
+                .collect::<Vec<_>>();
+            (!labels.is_empty()).then(|| i18n::tr(language, key, &[labels.join(separator)]))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        !messages.is_empty(),
+        "driver mode creation result must contain at least one mode"
+    );
+    messages.join(" ")
+}
+
+fn delete_driver_mode_message(
+    language: Language,
+    mode: &driver_modes::DriverModeDetails,
+    outcome: driver_modes::DeleteModeOutcome,
+) -> String {
+    let key = match outcome {
+        driver_modes::DeleteModeOutcome::DriverCustomModeDeleted => "runtime.driver_mode_deleted",
+        driver_modes::DeleteModeOutcome::ExistingModeUnregistered => {
+            "runtime.driver_existing_mode_unregistered"
+        }
+    };
+    i18n::tr(language, key, &[mode.display_label()])
 }
 
 #[cfg(windows)]
@@ -347,6 +388,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SingleInstanceAcquire::AlreadyRunning => return Ok(()),
     };
 
+    // 默认日志级别 info；同时屏蔽 icu_provider 的换行分词警告。
+    // 设置迁移必须在日志初始化后执行，确保新增字段补写失败时不会丢失告警。
+    let runtime_logs = runtime_log::init("info,icu_provider=off")?;
+
+    let mut saved = Settings::load()?;
+
     // 当前 UI 不依赖 GPU 渲染能力；固定使用软件渲染可显著降低空载内存占用。
     // Toast 必须在 HWND 创建时就带上“不进任务栏”的属性，否则首次 show() 会先让
     // Windows 外壳创建一个 VS-Toast 任务栏按钮，再由后续 Win32 调整移除。
@@ -356,9 +403,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let backend = i_slint_backend_winit::Backend::builder()
             .with_renderer_name("software")
-            .with_window_attributes_hook(|attributes| {
+            .with_window_attributes_hook(move |attributes| {
                 if attributes.title == "VS-Toast" {
                     attributes.with_active(false).with_skip_taskbar(true)
+                } else if attributes.title == "ValStretch" {
+                    // 主窗口永久无边框；禁止额外改写 WS_*、SetWindowRgn 或 DWM 圆角。
+                    attributes.with_decorations(false).with_resizable(false)
                 } else {
                     attributes
                 }
@@ -371,20 +421,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .backend_name("winit-software".into())
         .select()?;
 
-    // 默认日志级别 info；同时屏蔽 icu_provider 的换行分词警告
-    //（“No segmentation model for language: ja”，由 slint/parley 渲染 CJK 文本触发，无害）。
-    // 已为 icu_provider 开启 logging feature（见 Cargo.toml），这些警告才会走 log 门面，从而能在此被过滤。
-    // 用户仍可用 RUST_LOG 覆盖此默认值。
-    let runtime_logs = runtime_log::init("info,icu_provider=off")?;
+    // 用户可用 RUST_LOG 覆盖默认日志级别；icu_provider 的 CJK 换行分词警告已在上方过滤。
     let silent_start = std::env::args().skip(1).any(|arg| arg == "/silent");
 
     // 注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）并配置 CJK 回落链。
-    // Slint 1.16 移除了旧版 register_font_from_memory，fontique 是运行时注册字体的唯一公开途径。
+    // Slint 1.17.1 使用 Fontique 0.10；旧版 register_font_from_memory 已移除。
     // shared_collection() 返回 Slint 进程级共享字体集合，必须在 AppWindow::new() 之前调用。
     let icon_font = {
-        use slint::fontique_08::fontique;
+        use slint::fontique_010::fontique;
 
-        let mut collection = slint::fontique_08::shared_collection();
+        let mut collection = slint::fontique_010::shared_collection();
 
         // 可变字体：单文件覆盖全部字重（Plus Jakarta Sans 200–800、JetBrains Mono 全字重）。
         let plus_jakarta = fontique::Blob::new(Arc::new(
@@ -443,8 +489,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 关于页面：注入编译期版本号。
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
 
-    // 载入已保存的设置。
-    let mut saved = Settings::load()?;
+    // 将创建主窗口前载入的设置同步到界面。
     let mut config_root_cn = saved.config_root_cn.clone();
     let mut config_root_intl = saved.config_root_intl.clone();
     if saved.config_region == 0 && config_root_cn.is_empty() && !saved.config_root.is_empty() {
@@ -746,7 +791,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         ui.on_apply_performance(
-            move |game_mode, game_bar_enabled, disable_capture, power_plan| {
+            move |game_mode, disable_game_bar_controller, disable_capture, power_plan| {
                 let ui = ui_weak.unwrap();
                 if ui.get_performance_busy() {
                     return;
@@ -755,7 +800,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_performance_error("".into());
                 let selection = PerformanceSelection {
                     game_mode,
-                    disable_game_bar_controller: !game_bar_enabled,
+                    disable_game_bar_controller,
                     disable_capture,
                     high_performance_power_plan: power_plan,
                 };
@@ -1279,54 +1324,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 ui.set_preset_1920_1440_selected(false);
                                 ui.set_custom_mode_selected(false);
                                 apply_driver_catalog(&ui, &result.catalog);
-                                let (message, toast_kind) = if result.created_count == 0
-                                    && result.reused_count == 0
-                                    && result.already_added_count > 0
-                                {
-                                    (
-                                        t(&ui, "runtime.driver_modes_already_added"),
-                                        ToastKind::Info,
-                                    )
-                                } else if result.already_added_count > 0 {
-                                    (
-                                        tr(
-                                            &ui,
-                                            "runtime.driver_modes_processed_with_duplicates",
-                                            [
-                                                (result.created_count
-                                                    + result.reused_count
-                                                    + result.already_added_count)
-                                                    .to_string(),
-                                                result.created_count.to_string(),
-                                                result.reused_count.to_string(),
-                                                result.already_added_count.to_string(),
-                                            ],
-                                        ),
-                                        ToastKind::Success,
-                                    )
-                                } else if result.reused_count == 0 {
-                                    (
-                                        tr(
-                                            &ui,
-                                            "runtime.driver_modes_created",
-                                            [result.created_count.to_string()],
-                                        ),
-                                        ToastKind::Success,
-                                    )
+                                let message =
+                                    create_driver_modes_message(ui_language(&ui), &result.modes);
+                                let toast_kind = if result.modes.iter().all(|item| {
+                                    item.outcome
+                                        == driver_modes::CreateModeOutcome::AlreadyRegistered
+                                }) {
+                                    ToastKind::Info
                                 } else {
-                                    (
-                                        tr(
-                                            &ui,
-                                            "runtime.driver_modes_processed",
-                                            [
-                                                (result.created_count + result.reused_count)
-                                                    .to_string(),
-                                                result.created_count.to_string(),
-                                                result.reused_count.to_string(),
-                                            ],
-                                        ),
-                                        ToastKind::Success,
-                                    )
+                                    ToastKind::Success
                                 };
                                 push_log(&ui, &message);
                                 set_status(&ui, &message, toast_kind);
@@ -1553,14 +1559,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Ok(result) => {
                             apply_driver_catalog(&ui, &result.catalog);
                             let hotkey_cleanup_ok = ui.invoke_remove_deleted_driver_hotkey(mode_id);
-                            let message = match result.outcome {
-                                driver_modes::DeleteModeOutcome::DriverCustomModeDeleted => {
-                                    t(&ui, "runtime.driver_mode_deleted")
-                                }
-                                driver_modes::DeleteModeOutcome::ExistingModeUnregistered => {
-                                    t(&ui, "runtime.driver_existing_mode_unregistered")
-                                }
-                            };
+                            let message = delete_driver_mode_message(
+                                ui_language(&ui),
+                                &result.mode,
+                                result.outcome,
+                            );
                             push_log(&ui, &message);
                             if hotkey_cleanup_ok {
                                 set_status(&ui, &message, ToastKind::Success);
@@ -1669,24 +1672,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ---- 无边框窗口控制：拖动 / 最小化 / 关闭 ----
+    // ---- 无边框窗口操作 ----
     {
         let ui_weak = ui.as_weak();
-        ui.on_move_window(move |dx, dy| {
-            let ui = ui_weak.unwrap();
-            let win = ui.window();
-            let scale = win.scale_factor();
-            let pos = win.position();
-            win.set_position(slint::PhysicalPosition::new(
-                pos.x + (dx * scale).round() as i32,
-                pos.y + (dy * scale).round() as i32,
-            ));
+        ui.on_start_window_drag(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+
+            if let Err(error) = start_main_window_drag(ui.window()) {
+                log::warn!(
+                    "拖动无边框主窗口失败: {error:#}。请松开鼠标后从顶部空白区域重新拖动；若仍失败，请重启 ValStretch 后重试。"
+                );
+            }
         });
     }
     {
         let ui_weak = ui.as_weak();
         ui.on_minimize_window(move || {
-            ui_weak.unwrap().window().set_minimized(true);
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.window().set_minimized(true);
+            }
         });
     }
     {
@@ -2282,11 +2288,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let my_gen = theme_anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
+            // Slint 1.17.1 的软件渲染器会为透明窗口返回正确的 RGBA 快照：
+            // 客户区保持不透明，无边框模式的四个圆角保持透明。
             let old_snapshot = match ui.window().take_snapshot() {
-                Ok(mut buffer) => {
-                    make_opaque(&mut buffer);
-                    Some(buffer)
-                }
+                Ok(buffer) => Some(buffer),
                 Err(e) => {
                     log::warn!("明暗切换截图失败，使用直接切换: {e}");
                     None
@@ -2397,16 +2402,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ui_weak = ui.as_weak();
         let driver_hotkey_state = driver_hotkey_state.clone();
         let tray_state = tray_state.clone();
+        let monitor_slot = monitor_slot.clone();
+        let monitor_disable_slot = monitor_disable_slot.clone();
         let modifiers = Cell::new(HotkeyModifiers::NONE);
         ui.window().on_winit_window_event(move |_, event| {
-            if matches!(
-                event,
-                winit::event::WindowEvent::Resized(_)
-                    | winit::event::WindowEvent::ScaleFactorChanged { .. }
-            ) {
+            if matches!(event, winit::event::WindowEvent::CloseRequested) {
                 if let Some(ui) = ui_weak.upgrade() {
-                    update_window_corners_after_resize(ui.window());
+                    request_close(&ui, &monitor_slot, &monitor_disable_slot, &tray_state);
                 }
+                return EventResult::PreventDefault;
             }
             if let winit::event::WindowEvent::ModifiersChanged(value) = event {
                 modifiers.set(hotkey_modifiers_from_winit(value.state()));
@@ -2438,12 +2442,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // 进入事件循环前应用 Win11 原生圆角。直接从 Slint 窗口句柄取 HWND，
-    // 比按标题 FindWindowW 可靠（无边框窗口的标题未必落到 HWND 上，按标题查找会落空）。
-    apply_window_corners(ui.window());
     set_window_icon(ui.window());
-    // 兜底：winit 的原生窗口要到事件循环里才实体化，new() 时往往拿不到 HWND，
-    // 故另起一个短延时线程，等窗口显示后再在 UI 线程补一次，确保圆角确实生效。
+    // winit 的原生窗口要到事件循环里才实体化，new() 时往往拿不到 HWND，
+    // 故另起一个短延时线程，等窗口显示后再在 UI 线程补一次图标。
     {
         let ui_weak = ui.as_weak();
         std::thread::spawn(move || {
@@ -2451,7 +2452,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     center_window_on_current_display(ui.window());
-                    apply_window_corners(ui.window());
                     set_window_icon(ui.window());
                 }
             });
@@ -3032,16 +3032,17 @@ fn report_driver_mode_error(ui: &AppWindow, key: &str, error: &anyhow::Error) {
 
 fn set_performance_status(ui: &AppWindow, status: PerformanceStatus) {
     ui.set_performance_game_mode_active(status.game_mode_enabled);
-    ui.set_performance_game_bar_enabled_active(status.game_bar_controller_enabled);
+    ui.set_performance_game_bar_disabled_active(status.game_bar_controller_disabled);
     ui.set_performance_capture_disabled_active(status.capture_disabled);
     ui.set_performance_power_plan_active(status.high_performance_power_plan);
     ui.set_performance_restore_available(status.restore_available);
     let applied = status.managed_selection.unwrap_or_default();
     ui.set_performance_game_mode_applied(applied.game_mode);
+    ui.set_performance_game_bar_applied(applied.disable_game_bar_controller);
     ui.set_performance_capture_applied(applied.disable_capture);
     ui.set_performance_power_plan_applied(applied.high_performance_power_plan);
     ui.set_performance_game_mode_selected(applied.game_mode);
-    ui.set_performance_game_bar_enabled_selected(status.game_bar_controller_enabled);
+    ui.set_performance_game_bar_selected(applied.disable_game_bar_controller);
     ui.set_performance_capture_selected(applied.disable_capture);
     ui.set_performance_power_plan_selected(applied.high_performance_power_plan);
     ui.set_performance_error("".into());
@@ -3517,7 +3518,6 @@ fn show_from_tray(ui: &AppWindow) {
     let _ = ui.show();
     ui.window().set_minimized(false);
     restore_main_window(ui.window());
-    apply_window_corners(ui.window());
     set_window_icon(ui.window());
     force_full_repaint(ui.window());
     let ui_weak = ui.as_weak();
@@ -3552,9 +3552,25 @@ fn show_from_tray(ui: &AppWindow) {
     });
 }
 
+#[cfg(windows)]
+fn start_main_window_drag(window: &slint::Window) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use i_slint_backend_winit::WinitWindowAccessor;
+
+    window
+        .with_winit_window(|winit_window| winit_window.drag_window())
+        .context("主窗口尚未创建，无法开始系统窗口拖动")?
+        .context("Windows 拒绝开始窗口拖动")
+}
+
+#[cfg(not(windows))]
+fn start_main_window_drag(_window: &slint::Window) -> anyhow::Result<()> {
+    anyhow::bail!("无边框窗口拖动仅支持 Windows 10 和 Windows 11")
+}
+
 fn force_full_repaint(window: &slint::Window) {
-    // The software renderer uses partial rendering. After the native window was hidden,
-    // Windows may discard the backing buffer while the buffer age still looks reusable.
+    // The software renderer uses partial rendering. After the native window was hidden, Windows
+    // may discard the backing buffer while its age still looks reusable.
     // take_snapshot() forces Slint's software renderer through RepaintBufferType::NewBuffer
     // and clears the partial-rendering cache before we request the visible redraw.
     let _ = window.take_snapshot();
@@ -3635,12 +3651,6 @@ fn finish_theme_transition(ui: &AppWindow, dark: bool) {
     ui.set_theme_transition_image(Image::default());
     ui.set_theme_transition_progress(0.0);
     ui.invoke_sync_theme_motion(false);
-}
-
-fn make_opaque(buffer: &mut SharedPixelBuffer<Rgba8Pixel>) {
-    for pixel in buffer.make_mut_slice() {
-        pixel.a = u8::MAX;
-    }
 }
 
 #[cfg(windows)]
@@ -3876,6 +3886,80 @@ mod runtime_log_ui_tests {
 }
 
 #[cfg(test)]
+mod driver_mode_message_tests {
+    use super::{create_driver_modes_message, delete_driver_mode_message};
+    use vs::driver_modes::{
+        CreateModeOutcome, CreateModeResultItem, DeleteModeOutcome, DriverModeDetails,
+    };
+    use vs::i18n::Language;
+
+    fn item(
+        width: u32,
+        height: u32,
+        refresh_hz: u32,
+        outcome: CreateModeOutcome,
+    ) -> CreateModeResultItem {
+        CreateModeResultItem {
+            mode: DriverModeDetails::new(width, height, format!("{refresh_hz} Hz")),
+            outcome,
+        }
+    }
+
+    #[test]
+    fn created_mode_message_names_resolution_and_refresh_rate() {
+        let message = create_driver_modes_message(
+            Language::ZhCn,
+            &[item(1440, 1080, 240, CreateModeOutcome::Created)],
+        );
+
+        assert_eq!(message, "已创建分辨率：1440×1080 · 240 Hz。");
+        assert!(!message.contains("1 个"));
+        assert!(!message.contains("custom mode"));
+    }
+
+    #[test]
+    fn batch_message_names_every_mode_and_its_outcome() {
+        let message = create_driver_modes_message(
+            Language::ZhCn,
+            &[
+                item(1440, 1080, 240, CreateModeOutcome::Created),
+                item(1280, 960, 144, CreateModeOutcome::ExistingModeRegistered),
+                item(1920, 1440, 165, CreateModeOutcome::AlreadyRegistered),
+            ],
+        );
+
+        assert_eq!(
+            message,
+            "已创建分辨率：1440×1080 · 240 Hz。 已添加驱动已有分辨率：1280×960 · 144 Hz。 以下分辨率已经添加过了：1920×1440 · 165 Hz。"
+        );
+    }
+
+    #[test]
+    fn deleted_mode_message_names_resolution_and_refresh_rate() {
+        let mode = DriverModeDetails::new(1440, 1080, "240 Hz".to_string());
+
+        let deleted = delete_driver_mode_message(
+            Language::ZhCn,
+            &mode,
+            DeleteModeOutcome::DriverCustomModeDeleted,
+        );
+        let unregistered = delete_driver_mode_message(
+            Language::ZhCn,
+            &mode,
+            DeleteModeOutcome::ExistingModeUnregistered,
+        );
+
+        assert_eq!(deleted, "已从驱动删除分辨率：1440×1080 · 240 Hz。");
+        assert_eq!(
+            unregistered,
+            "已从 ValStretch 列表移除分辨率：1440×1080 · 240 Hz；Windows/NVIDIA 中的该分辨率未删除。"
+        );
+        assert!(!deleted.contains("custom mode"));
+        assert!(!unregistered.contains("custom mode"));
+    }
+}
+
+#[cfg(test)]
 mod icon_button_software_renderer_tests {
     use slint::platform::software_renderer::{
         MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, TargetPixel,
@@ -3939,6 +4023,19 @@ mod icon_button_software_renderer_tests {
                 spinning: true;
             }
         }
+
+        export component TransparentSnapshotProbe inherits Window {
+            width: 28px;
+            height: 28px;
+            background: transparent;
+
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 8px;
+                background: #d94b57;
+            }
+        }
     }
 
     fn render(window: &MinimalSoftwareWindow) -> Vec<RgbPixel> {
@@ -3952,7 +4049,7 @@ mod icon_button_software_renderer_tests {
     }
 
     #[test]
-    fn spinning_icon_changes_pixels_between_software_rendered_frames() {
+    fn software_renderer_animates_spinner_and_preserves_transparent_snapshot_alpha() {
         slint::platform::set_platform(Box::new(TestPlatform))
             .expect("software renderer test platform must be installed exactly once");
         let window = WINDOW.with(Clone::clone);
@@ -3972,6 +4069,23 @@ mod icon_button_software_renderer_tests {
         assert!(
             changed_pixels >= 8,
             "spinner animation changed only {changed_pixels} software-rendered pixels"
+        );
+
+        drop(probe);
+        let snapshot_probe = TransparentSnapshotProbe::new().unwrap();
+        snapshot_probe.show().unwrap();
+        let snapshot = snapshot_probe.window().take_snapshot().unwrap();
+        let alpha = |x: usize, y: usize| snapshot.as_slice()[y * SIDE + x].a;
+
+        assert_eq!(
+            alpha(0, 0),
+            0,
+            "rounded transparent corner must stay transparent"
+        );
+        assert_eq!(
+            alpha(SIDE / 2, SIDE / 2),
+            u8::MAX,
+            "painted client content must remain visible in the theme snapshot"
         );
     }
 }
@@ -5084,144 +5198,9 @@ mod toast_tests {
     }
 }
 
-#[cfg(windows)]
-const WINDOW_CORNER_BACKEND_UNKNOWN: u8 = 0;
-#[cfg(windows)]
-const WINDOW_CORNER_BACKEND_DWM: u8 = 1;
-#[cfg(windows)]
-const WINDOW_CORNER_BACKEND_REGION: u8 = 2;
-#[cfg(windows)]
-static WINDOW_CORNER_BACKEND: AtomicU8 = AtomicU8::new(WINDOW_CORNER_BACKEND_UNKNOWN);
-#[cfg(windows)]
-static WINDOW_REGION_FAILURE_REPORTED: AtomicBool = AtomicBool::new(false);
-
-/// 为无边框主窗口应用系统级圆角。Windows 11 优先使用带抗锯齿和阴影的 DWM
-/// Window Corner Preference；Windows 10 不支持该属性时，改用随 DPI 和窗口尺寸更新的
-/// GDI window region。两条路径都作用于 HWND，避免依赖软件渲染器的逐像素透明裁切。
-#[cfg(windows)]
-fn apply_window_corners(window: &slint::Window) {
-    let Some(hwnd) = slint_window_hwnd(window) else {
-        return;
-    };
-
-    if WINDOW_CORNER_BACKEND.load(Ordering::Acquire) == WINDOW_CORNER_BACKEND_REGION {
-        apply_window_region(hwnd);
-        return;
-    }
-
-    match try_apply_dwm_window_corners(hwnd) {
-        Ok(()) => {
-            WINDOW_CORNER_BACKEND.store(WINDOW_CORNER_BACKEND_DWM, Ordering::Release);
-        }
-        Err(error) => {
-            if WINDOW_CORNER_BACKEND.swap(WINDOW_CORNER_BACKEND_REGION, Ordering::AcqRel)
-                != WINDOW_CORNER_BACKEND_REGION
-            {
-                log::info!("DWM 原生圆角不可用（{error}），切换到 Windows 10 兼容窗口区域圆角");
-            }
-            apply_window_region(hwnd);
-        }
-    }
-}
-
-#[cfg(windows)]
-fn update_window_corners_after_resize(window: &slint::Window) {
-    match WINDOW_CORNER_BACKEND.load(Ordering::Acquire) {
-        WINDOW_CORNER_BACKEND_REGION => {
-            if let Some(hwnd) = slint_window_hwnd(window) {
-                apply_window_region(hwnd);
-            }
-        }
-        WINDOW_CORNER_BACKEND_UNKNOWN => apply_window_corners(window),
-        _ => {}
-    }
-}
-
-#[cfg(windows)]
-fn slint_window_hwnd(window: &slint::Window) -> Option<windows::Win32::Foundation::HWND> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Win32::Foundation::HWND;
-
-    let raw = window.window_handle().window_handle().ok()?.as_raw();
-    match raw {
-        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut core::ffi::c_void)),
-        _ => None,
-    }
-}
-
-#[cfg(windows)]
-fn try_apply_dwm_window_corners(
-    hwnd: windows::Win32::Foundation::HWND,
-) -> windows::core::Result<()> {
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    };
-
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &DWMWCP_ROUND as *const _ as *const std::ffi::c_void,
-            std::mem::size_of_val(&DWMWCP_ROUND) as u32,
-        )
-    }
-}
-
-#[cfg(windows)]
-fn apply_window_region(hwnd: windows::Win32::Foundation::HWND) {
-    match try_apply_window_region(hwnd) {
-        Ok(()) => {
-            WINDOW_REGION_FAILURE_REPORTED.store(false, Ordering::Release);
-        }
-        Err(error) => {
-            if !WINDOW_REGION_FAILURE_REPORTED.swap(true, Ordering::AcqRel) {
-                log::warn!(
-                    "无法应用 Windows 10 兼容窗口圆角（{error}），窗口将暂时显示为直角，但其他功能不受影响。请重启 ValStretch 后重试；若仍失败，请安装 Windows 更新并修复系统文件后再次启动。"
-                );
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-fn try_apply_window_region(hwnd: windows::Win32::Foundation::HWND) -> windows::core::Result<()> {
-    use windows::Win32::Foundation::RECT;
-    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ};
-    use windows::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-
-    unsafe {
-        let mut rect = RECT::default();
-        GetClientRect(hwnd, &mut rect)?;
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
-        if width <= 0 || height <= 0 {
-            return Ok(());
-        }
-
-        let diameter = window_corner_diameter(GetDpiForWindow(hwnd));
-        // Region 的右/下边界不包含在区域内，多加 1px，避免窗口最右侧和最底部缺线。
-        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
-        if region.is_invalid() {
-            return Err(windows::core::Error::from_thread());
-        }
-
-        if SetWindowRgn(hwnd, Some(region), true) == 0 {
-            let error = windows::core::Error::from_thread();
-            // SetWindowRgn 仅在成功时接管 HRGN 所有权；失败时由调用方释放。
-            let _ = DeleteObject(HGDIOBJ(region.0));
-            return Err(error);
-        }
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-fn apply_window_corners(_window: &slint::Window) {}
-
 /// 设置窗口任务栏 / Alt+Tab 图标：从 exe 内嵌资源（资源 ID 1，由 build.rs 经
 /// embed-resource 嵌入 assets/logo/valorant.ico）加载 HICON，经 WM_SETICON 应用到窗口。
-/// 与圆角一样，winit 的原生窗口要到事件循环里才实体化，故除启动时调用外，另由 50ms 延时线程补一次。
+/// winit 的原生窗口要到事件循环里才实体化，故除启动时调用外，另由 50ms 延时线程补一次。
 #[cfg(windows)]
 fn set_window_icon(window: &slint::Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};

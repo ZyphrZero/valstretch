@@ -219,7 +219,7 @@ FFI struct、calling convention、函数序号或 query interface ID 的改动�
 
 ### Toast/窗口
 
-- 主窗口 HWND 从 raw-window-handle 获取。
+- 主窗口使用 winit 原生装饰，应用工具栏不重复提供窗口级控件；只在设置图标等必要场景从 raw-window-handle 获取 HWND。
 - Toast HWND 按固定标题等待创建完成。
 - DPI 从 `GetDpiForWindow` 获取。
 - 保持 NOACTIVATE、TOOLWINDOW、无 APPWINDOW。
@@ -300,7 +300,7 @@ journal 已保留在 <path>，恢复前不要删除。
 - 手动/自动 watchdog 崩溃恢复。
 - NVIDIA/AMD 模式创建、枚举、应用、删除。
 - 全局快捷键注册冲突和 rollback。
-- Toast DPI、焦点、任务栏和 DWM 圆角。
+- Toast DPI、焦点和任务栏，以及 Win10/Win11 原生/无边框窗口装饰切换。
 
 测试应记录原始外部状态，并在 `finally` 等价路径尽力恢复。不要因为测试失败跳过恢复。
 

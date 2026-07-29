@@ -239,14 +239,18 @@ impl Settings {
 
         let s =
             std::fs::read_to_string(p).with_context(|| format!("读取设置失败: {}", p.display()))?;
-        let value: serde_json::Value =
+        let mut value: serde_json::Value =
             serde_json::from_str(&s).with_context(|| format!("解析设置失败: {}", p.display()))?;
         let obj = value
-            .as_object()
+            .as_object_mut()
             .with_context(|| format!("设置文件必须是 JSON 对象: {}", p.display()))?;
+        let removed_borderless_window = obj.remove("borderless_window").is_some();
         reject_unknown_fields(obj)?;
 
-        let mut repaired = false;
+        let mut repaired = removed_borderless_window;
+        if removed_borderless_window {
+            log::info!("已从设置文件删除废弃的 borderless_window 字段，主窗口现固定使用无边框模式");
+        }
         let mut settings = Settings {
             config_root: load_field(obj, "config_root", String::new(), &mut repaired)?,
             config_root_cn: load_field(obj, "config_root_cn", String::new(), &mut repaired)?,
@@ -681,6 +685,29 @@ mod tests {
         let repaired = std::fs::read_to_string(&path).unwrap();
         let saved: Settings = serde_json::from_str(&repaired).unwrap();
         assert_eq!(saved, settings);
+    }
+
+    #[test]
+    fn removed_borderless_setting_is_deleted_during_load() {
+        let dir = temp_settings_dir("removed-borderless");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("borderless_window".into(), false.into());
+        std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let settings = Settings::load_from_path(&path).unwrap();
+        let rewritten: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+
+        assert_eq!(settings, Settings::default());
+        assert!(!rewritten
+            .as_object()
+            .unwrap()
+            .contains_key("borderless_window"));
     }
 
     #[test]

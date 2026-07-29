@@ -55,6 +55,7 @@ mod ui_contract_tests {
     static MAIN: LazyLock<String> = LazyLock::new(|| normalized(include_str!("main.rs")));
     static PERFORMANCE: LazyLock<String> =
         LazyLock::new(|| normalized(include_str!("performance.rs")));
+    static SETTINGS: LazyLock<String> = LazyLock::new(|| normalized(include_str!("settings.rs")));
     static MONITOR_AUTO: LazyLock<String> =
         LazyLock::new(|| normalized(include_str!("monitor_disable_auto.rs")));
     static THEME: LazyLock<String> =
@@ -216,7 +217,7 @@ mod ui_contract_tests {
             .split_once("changed mode => {")
             .unwrap()
             .1
-            .split_once("// 整窗外框")
+            .split_once("// 客户区背景")
             .unwrap()
             .0;
         assert!(mode_change.contains("root.sync-driver-hotkeys();"));
@@ -375,6 +376,93 @@ mod ui_contract_tests {
         assert!(MAIN.contains("const MAIN_WINDOW_WIDTH: f32 = 400.0;"));
         assert!(MAIN.contains("format!(\"{}×{} · {:.0}Hz\""));
         assert!(!MAIN.contains("format!(\"{}x{} · {}\""));
+    }
+
+    #[test]
+    fn main_window_is_permanently_borderless() {
+        assert!(APP_WINDOW.contains("title: \"ValStretch\";"));
+        assert!(APP_WINDOW.contains("no-frame: true;"));
+        assert!(APP_WINDOW.contains("background: transparent;"));
+        assert!(MAIN.contains(".with_decorations(false)"));
+        assert!(!APP_WINDOW.contains("borderless-window"));
+        assert!(!MAIN.contains("set_main_window_borderless"));
+        assert!(!MAIN.contains("set_decorations("));
+        assert!(!SETTINGS.contains("pub borderless_window: bool,"));
+        assert!(!MAIN.contains("SetWindowRgn("));
+        assert!(!MAIN.contains("DwmSetWindowAttribute"));
+        assert!(!MAIN.contains("enforce_frameless_window_style"));
+    }
+
+    #[test]
+    fn application_toolbar_always_exposes_borderless_window_controls() {
+        assert!(APP_WINDOW.contains("// ===== 应用工具栏 ====="));
+        assert!(APP_WINDOW.contains("callback start-window-drag();"));
+        assert!(APP_WINDOW.contains("callback minimize-window();"));
+        assert!(APP_WINDOW.contains("callback close-window();"));
+        assert!(!APP_WINDOW.contains("if root.borderless-window:"));
+        assert!(APP_WINDOW.contains("root.start-window-drag();"));
+        assert!(APP_WINDOW.contains("root.minimize-window()"));
+        assert!(APP_WINDOW.contains("root.close-window()"));
+        assert!(MAIN.contains("winit::event::WindowEvent::CloseRequested"));
+        assert!(MAIN.contains("ui.on_close_window(move ||"));
+        assert!(
+            MAIN.contains("request_close(&ui, &monitor_slot, &monitor_disable_slot, &tray_state)")
+        );
+        assert!(MAIN.contains("return EventResult::PreventDefault;"));
+    }
+
+    #[test]
+    fn removed_native_mode_has_no_ui_setting_or_runtime_switch() {
+        assert!(!APP_WINDOW.contains("borderless-window"));
+        assert!(!APP_WINDOW.contains("advanced.borderless_window"));
+        assert!(!APP_WINDOW.contains("callback set-borderless-window(bool);"));
+        assert!(APP_WINDOW.contains("callback start-window-drag();"));
+        assert!(!SETTINGS.contains("pub borderless_window: bool,"));
+        assert!(!MAIN.contains("on_set_borderless_window"));
+        assert!(!MAIN.contains("set_main_window_borderless"));
+        assert!(!ZH_CN.contains("borderless_window"));
+        assert!(!ZH_CN.contains("window_style_switch_failed"));
+        assert!(MAIN.contains("winit_window.drag_window()"));
+        assert!(!MAIN.contains("SetWindowRgn("));
+        assert!(!MAIN.contains("DwmSetWindowAttribute"));
+        assert!(!MAIN.contains("enforce_frameless_window_style"));
+    }
+
+    #[test]
+    fn borderless_window_draws_four_rounded_client_corners_in_slint() {
+        assert!(APP_WINDOW.contains("background: transparent;"));
+        assert!(APP_WINDOW.contains("border-radius: Theme.radius-window;"));
+        assert!(APP_WINDOW.contains("// 无边框顶部圆角帽"));
+        assert!(APP_WINDOW.contains("// 无边框四角描边"));
+        assert!(APP_WINDOW.contains("border-width: 1px;"));
+        assert!(APP_WINDOW.contains("border-color: Theme.border-strong;"));
+        assert!(COMPONENTS.contains("in property <length> viewport-radius: 0px;"));
+        assert!(COMPONENTS.contains("border-radius: root.viewport-radius;"));
+        assert_eq!(
+            APP_WINDOW
+                .matches("viewport-radius: Theme.radius-window;")
+                .count(),
+            6
+        );
+        assert!(MAIN.contains("let old_snapshot = match ui.window().take_snapshot()"));
+        assert!(!MAIN.contains("fn make_opaque("));
+        assert!(!MAIN.contains("SetWindowRgn("));
+        assert!(!MAIN.contains("DwmSetWindowAttribute"));
+    }
+
+    #[test]
+    fn borderless_toolbar_blends_into_the_client_without_a_gray_strip() {
+        let toolbar = APP_WINDOW
+            .split_once("// ===== 应用工具栏 =====")
+            .unwrap()
+            .1
+            .split_once("// ===== 内容区（带页面切换过渡动画） =====")
+            .unwrap()
+            .0;
+
+        assert!(toolbar.matches("background: Theme.background;").count() >= 2);
+        assert!(!toolbar.contains("background: Theme.border;"));
+        assert_eq!(toolbar.matches("background: Theme.surface;").count(), 0);
     }
 
     #[test]
@@ -1549,6 +1637,41 @@ mod ui_contract_tests {
     }
 
     #[test]
+    fn amd_scaling_tips_stay_next_to_their_labels() {
+        for (row_id, next_id, tips_id) in [
+            (
+                "amd-gpu-scaling-row",
+                "amd-integer-scaling-row",
+                "amd-gpu-scaling-tips",
+            ),
+            (
+                "amd-integer-scaling-row",
+                "amd-hdcp-row",
+                "amd-integer-scaling-tips",
+            ),
+            (
+                "amd-hdcp-row",
+                "if !root.scaling-settings-available",
+                "amd-hdcp-tips",
+            ),
+        ] {
+            let row = APP_WINDOW
+                .split_once(&format!("{row_id} := HorizontalLayout {{"))
+                .unwrap()
+                .1
+                .split_once(next_id)
+                .unwrap()
+                .0;
+            let tips = row.find(&format!("{tips_id} := Tips {{")).unwrap();
+            let spacer = row.find("Rectangle { horizontal-stretch: 1; }").unwrap();
+            let toggle = row.find("ToggleSwitch {").unwrap();
+
+            assert!(tips < spacer, "{tips_id} must precede the flexible spacer");
+            assert!(spacer < toggle, "{row_id} spacer must precede its switch");
+        }
+    }
+
+    #[test]
     fn vendor_scaling_is_grouped_below_the_install_directory() {
         let advanced_layout = APP_WINDOW
             .split_once("// ② VALORANT 安装或配置目录")
@@ -1731,7 +1854,7 @@ mod ui_contract_tests {
         assert!(APP_WINDOW.contains("property <bool> performance-page: false;"));
         for selected_property in [
             "in-out property <bool> performance-game-mode-selected: false;",
-            "in-out property <bool> performance-game-bar-enabled-selected: false;",
+            "in-out property <bool> performance-game-bar-selected: false;",
             "in-out property <bool> performance-capture-selected: false;",
             "in-out property <bool> performance-power-plan-selected: false;",
         ] {
@@ -1742,6 +1865,7 @@ mod ui_contract_tests {
         }
         for applied_property in [
             "in-out property <bool> performance-game-mode-applied: false;",
+            "in-out property <bool> performance-game-bar-applied: false;",
             "in-out property <bool> performance-capture-applied: false;",
             "in-out property <bool> performance-power-plan-applied: false;",
         ] {
@@ -1772,8 +1896,8 @@ mod ui_contract_tests {
         for status_label in [
             "active-label: root.t(\"performance.game_mode_enabled\");",
             "inactive-label: root.t(\"performance.game_mode_not_enabled\");",
-            "active-label: root.t(\"performance.game_bar_enabled\");",
-            "inactive-label: root.t(\"performance.game_bar_disabled\");",
+            "active-label: root.t(\"performance.game_bar_disabled\");",
+            "inactive-label: root.t(\"performance.game_bar_not_disabled\");",
             "active-label: root.t(\"performance.capture_disabled\");",
             "inactive-label: root.t(\"performance.capture_not_disabled\");",
             "active-label: root.t(\"performance.power_plan_enabled\");",
@@ -1783,6 +1907,7 @@ mod ui_contract_tests {
         }
         for applied_binding in [
             "applied: root.performance-game-mode-applied;",
+            "applied: root.performance-game-bar-applied;",
             "applied: root.performance-capture-applied;",
             "applied: root.performance-power-plan-applied;",
         ] {
@@ -1791,8 +1916,7 @@ mod ui_contract_tests {
                 "missing {applied_binding}"
             );
         }
-        assert!(APP_WINDOW.contains("applied: true;"));
-        assert!(!APP_WINDOW.contains("performance-game-bar-applied"));
+        assert!(!APP_WINDOW.contains("applied: true;"));
         assert_eq!(
             APP_WINDOW
                 .matches("enabled: !root.performance-busy;")
@@ -1811,7 +1935,7 @@ mod ui_contract_tests {
             .0;
         assert!(!apply_button.contains("!root.performance-restore-available"));
         assert!(apply_button.contains(
-            "enabled: !root.performance-busy\n                                    && (root.performance-restore-available\n                                        || root.performance-game-mode-selected\n                                        || !root.performance-game-bar-enabled-selected\n                                        || root.performance-capture-selected\n                                        || root.performance-power-plan-selected);"
+            "enabled: !root.performance-busy\n                                    && (root.performance-restore-available\n                                        || root.performance-game-mode-selected\n                                        || root.performance-game-bar-selected\n                                        || root.performance-capture-selected\n                                        || root.performance-power-plan-selected);"
         ));
         assert!(APP_WINDOW.contains("if root.performance-error != \"\": ScrollView"));
 
@@ -1863,7 +1987,7 @@ mod ui_contract_tests {
             .1;
         assert!(refresh_handler.contains("std::thread::spawn(move ||"));
         assert!(refresh_handler.contains("upgrade_in_event_loop"));
-        let apply_callback = "ui.on_apply_performance(\n            move |game_mode, game_bar_enabled, disable_capture, power_plan| {";
+        let apply_callback = "ui.on_apply_performance(\n            move |game_mode, disable_game_bar_controller, disable_capture, power_plan| {";
         let apply_handler = MAIN
             .split_once(apply_callback)
             .unwrap()
@@ -1873,7 +1997,7 @@ mod ui_contract_tests {
             .0;
         assert!(apply_handler.contains("std::thread::spawn(move ||"));
         assert!(apply_handler.contains("upgrade_in_event_loop"));
-        assert!(apply_handler.contains("disable_game_bar_controller: !game_bar_enabled,"));
+        assert!(apply_handler.contains("disable_game_bar_controller,"));
         assert!(MAIN.contains("performance::query_restore_available()"));
         let status_setter = MAIN
             .split_once("fn set_performance_status(ui: &AppWindow, status: PerformanceStatus) {")
@@ -1887,19 +2011,18 @@ mod ui_contract_tests {
         );
         assert!(!status_setter.contains("if let Some(selection) = status.managed_selection"));
         for setter in [
-            "ui.set_performance_game_bar_enabled_active(status.game_bar_controller_enabled);",
+            "ui.set_performance_game_bar_disabled_active(status.game_bar_controller_disabled);",
             "ui.set_performance_game_mode_applied(applied.game_mode);",
+            "ui.set_performance_game_bar_applied(applied.disable_game_bar_controller);",
             "ui.set_performance_capture_applied(applied.disable_capture);",
             "ui.set_performance_power_plan_applied(applied.high_performance_power_plan);",
             "ui.set_performance_game_mode_selected(applied.game_mode);",
-            "ui.set_performance_game_bar_enabled_selected(status.game_bar_controller_enabled);",
+            "ui.set_performance_game_bar_selected(applied.disable_game_bar_controller);",
             "ui.set_performance_capture_selected(applied.disable_capture);",
             "ui.set_performance_power_plan_selected(applied.high_performance_power_plan);",
         ] {
             assert!(status_setter.contains(setter), "missing {setter}");
         }
-        assert!(!status_setter.contains("game_bar_applied"));
-        assert!(!status_setter.contains("applied.disable_game_bar_controller"));
         assert!(!MAIN.contains("ui.on_restore_performance"));
         assert!(!MAIN.contains("performance::restore()"));
         assert!(!PERFORMANCE.contains("pub fn restore()"));

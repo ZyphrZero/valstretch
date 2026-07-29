@@ -105,7 +105,7 @@ features = [
   "std",
   "backend-winit",
   "renderer-software",
-  "unstable-fontique-08",
+  "unstable-fontique-010",
   "raw-window-handle-06",
   "compat-1-2",
 ]
@@ -127,7 +127,7 @@ features = [
 - `PlusJakartaSans-VF.ttf`
 - `JetBrainsMono-VF.ttf`
 
-Slint 1.16+ 使用 `slint::fontique_08::shared_collection()` 注册字体并配置 CJK 回落链。旧的 `register_font_from_memory` 已移除，不应恢复旧 API。
+Slint 1.17+ 使用 `slint::fontique_010::shared_collection()` 注册字体并配置 CJK 回落链。旧的 `register_font_from_memory` 已移除，不应恢复旧 API。
 
 字体初始化必须在依赖字体测量的 UI 稳定显示之前完成。新增语言时还要检查系统/嵌入回落是否覆盖字符集。
 
@@ -175,24 +175,28 @@ flowchart LR
 主窗口使用整页交叉淡化：
 
 1. 切换前抓取一张旧主题窗口截图。
-2. 统一截图 alpha 为不透明。
+2. 保留软件渲染器输出的原始 RGBA：客户区不透明，无边框四角透明。
 3. 立即同步新主题。
 4. 把旧截图覆盖在新 UI 上。
 5. 每 8ms 更新一次 `theme-transition-progress`。
 6. 用 smoothstep 在 280ms 内淡出旧图。
 7. 结束后释放截图并允许再次切换。
 
-Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`。Slint 1.16.1 software renderer 的圆角 clip 实现不能可靠产生圆形揭示，因此不要把交叉淡化改回圆形 clip 或逐帧 CPU alpha 蒙版。
+Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`。Slint 精确锁定为 `1.17.1`，因为该版本修复了透明窗口 `take_snapshot()` 丢失 alpha 的问题；不要降级，也不要重新用 `make_opaque()` 覆盖快照 alpha，否则会分别导致动画不可见或无边框圆角变成矩形。不要把交叉淡化改回逐帧 CPU alpha 蒙版。
 
-相关契约测试：`theme_crossfade_reuses_one_snapshot_at_120_fps`。
+相关测试：`theme_crossfade_reuses_one_snapshot_at_120_fps` 锁定单截图动画结构，`software_renderer_animates_spinner_and_preserves_transparent_snapshot_alpha` 实际验证透明角和已绘制客户区的快照 alpha。
 
 ## 9. 主窗口与 Toast HWND
 
 ### 主窗口
 
-主窗口通过 `raw-window-handle` 直接取得 HWND，再应用 DWM 圆角。不得改成按窗口标题 `FindWindowW`，标题可能本地化或变化。
+主窗口永久使用应用内无边框标题栏：Slint 固定 `no-frame: true`，winit 创建 `ValStretch` HWND 时固定 `with_decorations(false)`，运行期不允许调用 `Window::set_decorations()`。应用内顶部栏始终显示标题、空白拖动区、最小化和关闭，同时保留返回、刷新、主题、性能优化、高级设置和关于等应用操作。旧开发版的 `borderless_window` 设置字段只在加载迁移中识别并删除，不属于当前设置 schema。
 
-DWM 圆角不可用时，项目可使用明确的窗口 region 路径，但失败必须记录；这属于窗口装饰能力，不得扩展成 GPU 渲染 fallback。
+窗口装饰不受页面切换、窗口高度动画、DPI 变化或设置持久化影响。托盘恢复仍通过 `take_snapshot()` / `request_redraw()` 清理 software renderer 的局部重绘缓存，但不得借此修改窗口装饰。
+
+Window 底色必须透明，根客户区使用 `Theme.radius-window` 绘制四角；工具栏用圆角帽和矩形下半段只绘制顶部两角，并与客户区统一使用 `Theme.background`、不绘制底部分隔线，页面和 Dialog 之后覆盖 1px `Theme.border-strong` 圆角描边。不要给整窗内容增加圆角 `clip`：software renderer 不保证该裁切能作用于所有子项，窗口四角应由不透明客户区自身的圆角几何和透明窗口底共同形成。
+
+不得通过 `SetWindowRgn`、DWM 圆角属性或改写 `WS_*` 重构主窗口非客户区。这些操作会让 Win10 / Win11 产生不同的窗口行为，并使 Slint software renderer 的局部重绘缓冲失效。系统 `CloseRequested` 和自绘关闭按钮都必须转交 `request_close()`，保留关闭到托盘和退出时恢复外部状态的语义。`raw-window-handle` 只用于设置主窗口图标等确实需要 HWND 的操作，不使用 `FindWindowW` 查找主窗口。
 
 ### Toast
 

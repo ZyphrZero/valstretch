@@ -185,7 +185,7 @@ scripts\release.cmd -Pack
 - SetupAPI Monitor 启停。
 - GDI `ChangeDisplaySettingsExW`。
 - NVIDIA/AMD DLL ABI 和驱动模式。
-- 托盘、WM_HOTKEY、DPI Toast 和 DWM 圆角。
+- 托盘、WM_HOTKEY、DPI Toast，以及 Win10/Win11 原生/无边框窗口装饰切换。
 - 管理员权限和崩溃 watchdog。
 
 ## 9. 发布前检查表

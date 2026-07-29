@@ -296,8 +296,8 @@ component AdvancedDonateButton inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "ValStretch";
+    // Win10/Win11 永久使用应用内无边框工具栏和 Slint 圆角客户区。
     no-frame: true;
-    // 透明背景 + 外层圆角裁剪 = 圆角窗口
     background: transparent;
 
     // 小面板：固定窄宽；主页保持紧凑，进入「高级设置」二级页面 / 弹窗时切到稍高的紧凑尺寸（非长条）。
@@ -421,11 +421,10 @@ export component AppWindow inherits Window {
     callback set-monitor-auto-target(string);
     callback auto-mode-toggled(bool);
     callback language-changed();
-
-    // ---- 无边框窗口控制回调 ----
-    callback move-window(length, length);
+    callback start-window-drag();
     callback minimize-window();
     callback close-window();
+
     // 由 Rust 实际缩放窗口（声明式 height 约束在该后端不可靠）。
     callback resize-panel(length);
     // 弹出独立的屏幕通知窗口（由 Rust 驱动并定位到屏幕角落）。
@@ -533,16 +532,17 @@ export component AppWindow inherits Window {
     property <bool> performance-page: false;
     in-out property <bool> performance-busy: false;
     in-out property <bool> performance-game-mode-active: false;
-    in-out property <bool> performance-game-bar-enabled-active: false;
+    in-out property <bool> performance-game-bar-disabled-active: false;
     in-out property <bool> performance-capture-disabled-active: false;
     in-out property <bool> performance-power-plan-active: false;
     in-out property <bool> performance-restore-available: false;
     in-out property <string> performance-error: "";
     in-out property <bool> performance-game-mode-selected: false;
-    in-out property <bool> performance-game-bar-enabled-selected: false;
+    in-out property <bool> performance-game-bar-selected: false;
     in-out property <bool> performance-capture-selected: false;
     in-out property <bool> performance-power-plan-selected: false;
     in-out property <bool> performance-game-mode-applied: false;
+    in-out property <bool> performance-game-bar-applied: false;
     in-out property <bool> performance-capture-applied: false;
     in-out property <bool> performance-power-plan-applied: false;
     callback refresh-performance();
@@ -854,39 +854,35 @@ export component AppWindow inherits Window {
         root.persist-settings();
     }
 
-    // 整窗外框：圆角 + 1px 描边，clip 让内部(含标题栏)裁出圆角
+    // 客户区背景由 Slint 绘制四角圆角，不修改 Win10/Win11 原生窗口区域。
     Rectangle {
         width: 100%;
         height: 100%;
         background: Theme.background;
-        border-width: 1px;
-        border-color: Theme.border-strong;
         border-radius: Theme.radius-window;
-        drop-shadow-blur: 0px;
-        drop-shadow-color: Theme.shadow-medium;
-        clip: true;
 
         VerticalLayout {
             padding: 0px;
             spacing: 0px;
 
-            // ===== 自定义标题栏（无边框、可拖动） =====
+            // ===== 应用工具栏 =====
             Rectangle {
                 height: 34px;
-                background: Theme.surface;
+                background: transparent;
 
-                // 底层拖动区（点击空白处拖动窗口）
-                TouchArea {
-                    moved => {
-                        root.move-window(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
-                    }
-                }
-
-                // 标题栏下边线
+                // 无边框顶部圆角帽：上半段负责两个顶部圆角，下半段覆盖其底部圆角，
+                // 工具栏因此只在窗口顶边呈现圆角，底边仍保持水平。
                 Rectangle {
-                    y: parent.height - 1px;
-                    height: 1px;
-                    background: Theme.border;
+                    width: 100%;
+                    height: Theme.radius-window * 2;
+                    border-radius: Theme.radius-window;
+                    background: Theme.background;
+                }
+                Rectangle {
+                    y: Theme.radius-window;
+                    width: 100%;
+                    height: parent.height - Theme.radius-window;
+                    background: Theme.background;
                 }
 
                 HorizontalLayout {
@@ -915,7 +911,7 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    // 标题（二级页显示该页页名）
+                    // 应用内标题（二级页显示当前页名）。
                     Text {
                         text: root.advanced-page
                             ? root.t("title.advanced_settings")
@@ -927,10 +923,21 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
 
-                    // 中间留白（拖动区）
-                    Rectangle { horizontal-stretch: 1; }
+                    // 只允许从空白区发起系统拖动，避免页面按钮误触。
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        TouchArea {
+                            mouse-cursor: default;
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down
+                                    && event.button == PointerEventButton.left) {
+                                    root.start-window-drag();
+                                }
+                            }
+                        }
+                    }
 
-                    // 右侧迷你按钮组：主题 / 高级设置 / 关于 / 最小化 / 关闭
+                    // 右侧应用操作：刷新 / 主题 / 性能优化 / 高级设置 / 关于 / 窗口控制。
                     HorizontalLayout {
                         horizontal-stretch: 0;
                         alignment: end;
@@ -989,6 +996,7 @@ export component AppWindow inherits Window {
                             alignment: center;
                             IconButton {
                                 icon: "\u{E921}";
+                                label: root.t("window.minimize");
                                 clicked => { root.minimize-window(); }
                             }
                         }
@@ -996,6 +1004,7 @@ export component AppWindow inherits Window {
                             alignment: center;
                             IconButton {
                                 icon: "\u{E8BB}";
+                                label: root.t("window.close");
                                 danger: true;
                                 clicked => { root.close-window(); }
                             }
@@ -2393,7 +2402,6 @@ export component AppWindow inherits Window {
                                         font-size: Theme.fs-small;
                                         font-family: Theme.font-family;
                                         vertical-alignment: center;
-                                        horizontal-stretch: 1;
                                     }
                                     amd-gpu-scaling-tips := Tips {
                                         title: root.t("advanced.amd_gpu_scaling");
@@ -2402,6 +2410,7 @@ export component AppWindow inherits Window {
                                         popup-x: -amd-gpu-scaling-tips.x;
                                         popup-width: amd-gpu-scaling-row.width;
                                     }
+                                    Rectangle { horizontal-stretch: 1; }
                                     ToggleSwitch {
                                         checked <=> root.amd-gpu-scaling;
                                         enabled: root.scaling-settings-available;
@@ -2415,7 +2424,6 @@ export component AppWindow inherits Window {
                                         font-size: Theme.fs-small;
                                         font-family: Theme.font-family;
                                         vertical-alignment: center;
-                                        horizontal-stretch: 1;
                                     }
                                     amd-integer-scaling-tips := Tips {
                                         title: root.t("advanced.amd_integer_scaling");
@@ -2424,6 +2432,7 @@ export component AppWindow inherits Window {
                                         popup-x: -amd-integer-scaling-tips.x;
                                         popup-width: amd-integer-scaling-row.width;
                                     }
+                                    Rectangle { horizontal-stretch: 1; }
                                     ToggleSwitch {
                                         checked <=> root.amd-integer-scaling;
                                         enabled: root.scaling-settings-available && root.amd-gpu-scaling;
@@ -2437,7 +2446,6 @@ export component AppWindow inherits Window {
                                         font-size: Theme.fs-small;
                                         font-family: Theme.font-family;
                                         vertical-alignment: center;
-                                        horizontal-stretch: 1;
                                     }
                                     amd-hdcp-tips := Tips {
                                         title: root.t("advanced.amd_hdcp");
@@ -2446,6 +2454,7 @@ export component AppWindow inherits Window {
                                         popup-x: -amd-hdcp-tips.x;
                                         popup-width: amd-hdcp-row.width;
                                     }
+                                    Rectangle { horizontal-stretch: 1; }
                                     ToggleSwitch {
                                         checked <=> root.amd-hdcp;
                                         enabled: root.scaling-settings-available;
@@ -2784,11 +2793,11 @@ export component AppWindow inherits Window {
                             icon: "\u{E7FC}";
                             title: root.t("performance.game_bar");
                             description: root.t("performance.game_bar_hint");
-                            active-label: root.t("performance.game_bar_enabled");
-                            inactive-label: root.t("performance.game_bar_disabled");
-                            active: root.performance-game-bar-enabled-active;
-                            applied: true;
-                            selected <=> root.performance-game-bar-enabled-selected;
+                            active-label: root.t("performance.game_bar_disabled");
+                            inactive-label: root.t("performance.game_bar_not_disabled");
+                            active: root.performance-game-bar-disabled-active;
+                            applied: root.performance-game-bar-applied;
+                            selected <=> root.performance-game-bar-selected;
                             enabled: !root.performance-busy;
                         }
                         PerformanceOptionRow {
@@ -2839,13 +2848,13 @@ export component AppWindow inherits Window {
                                 enabled: !root.performance-busy
                                     && (root.performance-restore-available
                                         || root.performance-game-mode-selected
-                                        || !root.performance-game-bar-enabled-selected
+                                        || root.performance-game-bar-selected
                                         || root.performance-capture-selected
                                         || root.performance-power-plan-selected);
                                 clicked => {
                                     root.apply-performance(
                                         root.performance-game-mode-selected,
-                                        root.performance-game-bar-enabled-selected,
+                                        root.performance-game-bar-selected,
                                         root.performance-capture-selected,
                                         root.performance-power-plan-selected,
                                     );
@@ -2880,6 +2889,7 @@ export component AppWindow inherits Window {
 
     // —— 关于本工具弹窗 ——
     if root.about-visible: Dialog {
+        viewport-radius: Theme.radius-window;
         // 显式锁定卡片高度；about-visible 会触发 expanded，把主窗口切到 500px，
         // 保证卡片居中时上下都有留白，不被外层窗口圆角裁切。
         // 392px = 横幅 86 + 内容区 242 + 作者信息底栏 64。
@@ -3173,6 +3183,7 @@ export component AppWindow inherits Window {
     // —— 使用须知 / 免责声明弹窗（首次启动展示；可在「关于」再次打开）——
     // 必须声明在「关于」之后，否则从关于页打开时会被关于弹窗盖住。
     if root.disclaimer-visible: Dialog {
+        viewport-radius: Theme.radius-window;
         card-width: root.width - 40px;
         card-height: root.height - 40px;
         dismissed => {
@@ -3316,6 +3327,7 @@ export component AppWindow inherits Window {
 
     // —— 捐款支付弹窗 ——
     if root.donation-visible: Dialog {
+        viewport-radius: Theme.radius-window;
         card-width: root.width - 40px;
         card-height: 390px;
         dismissed => { }
@@ -3531,6 +3543,7 @@ export component AppWindow inherits Window {
     }
 
     if root.external-delete-visible: Dialog {
+        viewport-radius: Theme.radius-window;
         card-width: root.width - 56px;
         card-height: 190px;
         dismissed => { root.external-delete-visible = false; }
@@ -3576,6 +3589,7 @@ export component AppWindow inherits Window {
 
     // —— 驱动模式全局快捷键编辑 ——
     if root.driver-hotkey-dialog-visible: Dialog {
+        viewport-radius: Theme.radius-window;
         card-width: root.width - 48px;
         card-height: 322px;
         dismissed => { root.cancel-driver-hotkey(); }
@@ -3739,6 +3753,7 @@ export component AppWindow inherits Window {
 
     // —— 引导提示弹窗：开启自动拉伸但未设置 / 未检测到游戏目录时，引导去「高级设置」 ——
     if root.need-dir-hint: Dialog {
+        viewport-radius: Theme.radius-window;
         card-width: root.width - 56px;
         card-height: 188px;
         dismissed => { root.need-dir-hint = false; }
@@ -3798,6 +3813,17 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // 无边框四角描边：放在页面和 Dialog 之后，避免内容覆盖窗口边界；TipsOverlay
+    // 仍声明在它之后，继续满足提示浮层必须位于同窗口最高层的契约。
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        border-radius: Theme.radius-window;
+        border-width: 1px;
+        border-color: Theme.border-strong;
     }
 
     // Tips 的唯一绘制面：声明在所有页面和 Dialog 之后，始终位于同窗口最高层。

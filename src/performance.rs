@@ -30,7 +30,7 @@ impl PerformanceSelection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PerformanceStatus {
     pub game_mode_enabled: bool,
-    pub game_bar_controller_enabled: bool,
+    pub game_bar_controller_disabled: bool,
     pub capture_disabled: bool,
     pub high_performance_power_plan: bool,
     pub restore_available: bool,
@@ -168,7 +168,7 @@ fn query_status_with_ops(
 
     Ok(PerformanceStatus {
         game_mode_enabled: allow_game_mode == Some(1) && game_mode == Some(1),
-        game_bar_controller_enabled: game_bar_controller != Some(0),
+        game_bar_controller_disabled: game_bar_controller == Some(0),
         capture_disabled: game_dvr == Some(0) && app_capture == Some(0),
         high_performance_power_plan: normalize_guid(&active_power_scheme)?
             == HIGH_PERFORMANCE_SCHEME_GUID,
@@ -346,7 +346,7 @@ fn verify_selection(ops: &mut impl PerformanceOps, selection: PerformanceSelecti
     if selection.game_mode && !status.game_mode_enabled {
         bail!("Windows 游戏模式写入后复检未生效；请在 Windows 设置中确认游戏模式可用，然后重试");
     }
-    if selection.disable_game_bar_controller && status.game_bar_controller_enabled {
+    if selection.disable_game_bar_controller && !status.game_bar_controller_disabled {
         bail!("控制器启动 Game Bar 写入后复检未关闭；请在 Windows 设置的“游戏 > Game Bar”中手动关闭“允许控制器打开 Game Bar”，检查组织策略或安全软件限制后重试");
     }
     if selection.disable_capture && !status.capture_disabled {
@@ -932,7 +932,7 @@ mod tests {
         .unwrap();
 
         assert!(applied.game_mode_enabled);
-        assert!(!applied.game_bar_controller_enabled);
+        assert!(applied.game_bar_controller_disabled);
         assert!(applied.capture_disabled);
         assert!(applied.high_performance_power_plan);
         assert!(applied.restore_available);
@@ -941,7 +941,7 @@ mod tests {
         let restored = restore_with_ops(&mut ops, &path).unwrap();
         assert_eq!(ops.dwords, original);
         assert_eq!(ops.power_scheme, BALANCED_SCHEME);
-        assert!(restored.game_bar_controller_enabled);
+        assert!(!restored.game_bar_controller_disabled);
         assert!(!restored.restore_available);
         assert!(!path.exists());
     }
@@ -955,9 +955,9 @@ mod tests {
             .dwords
             .contains_key(&DwordSetting::GameBarControllerEnabled));
         assert!(
-            query_status_with_ops(&mut ops, false)
+            !query_status_with_ops(&mut ops, false)
                 .unwrap()
-                .game_bar_controller_enabled
+                .game_bar_controller_disabled
         );
 
         let selection = PerformanceSelection {
@@ -966,7 +966,7 @@ mod tests {
         };
         let applied = apply_with_ops(&mut ops, &path, selection).unwrap();
 
-        assert!(!applied.game_bar_controller_enabled);
+        assert!(applied.game_bar_controller_disabled);
         assert_eq!(
             ops.dwords.get(&DwordSetting::GameBarControllerEnabled),
             Some(&0)
@@ -983,7 +983,7 @@ mod tests {
         );
 
         let restored = restore_with_ops(&mut ops, &path).unwrap();
-        assert!(restored.game_bar_controller_enabled);
+        assert!(!restored.game_bar_controller_disabled);
         assert!(!ops
             .dwords
             .contains_key(&DwordSetting::GameBarControllerEnabled));

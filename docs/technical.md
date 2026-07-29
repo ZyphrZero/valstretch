@@ -99,16 +99,24 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 
 ### 明暗主题过渡
 
-主窗口明暗切换使用整页交叉淡化。Rust 在切换前只截取一次旧主题画面并将其 alpha 统一为不透明，随后立即同步新主题；Slint 把旧主题截图覆盖在新界面上，Rust 以 `8ms` 间隔更新一个 `theme-transition-progress` 数值，并用 smoothstep 曲线在 `280ms` 内将旧截图淡出。动画期间主题按钮保持不可重复触发，结束后释放截图并恢复控件自身的常规主题动画。
+主窗口明暗切换使用整页交叉淡化。Rust 在切换前只截取一次旧主题画面，保留软件渲染器返回的原始 RGBA（客户区不透明、无边框四角透明），随后立即同步新主题；Slint 把旧主题截图覆盖在新界面上，Rust 以 `8ms` 间隔更新一个 `theme-transition-progress` 数值，并用 smoothstep 曲线在 `280ms` 内将旧截图淡出。动画期间主题按钮保持不可重复触发，结束后释放截图并恢复控件自身的常规主题动画。
 
-该实现是软件渲染约束下的性能边界：定时器内禁止重新生成、复制或设置 `Image`，只能更新透明度进度。Slint 1.16.1 的 software renderer 在 `combine_clip()` 中忽略圆角参数，因此 `Rectangle { border-radius: ...; clip: true; }` 对子图像实际仍是矩形裁剪；不要用它恢复圆形揭示，也不要改回逐帧 CPU alpha 蒙版。前者会显示方块，后者会在 UI 线程持续分配并替换整窗位图。`src/lib.rs::ui_contract_tests::theme_crossfade_reuses_one_snapshot_at_120_fps` 锁定单截图、`8ms` 调度、透明度绘制和动画循环不换图。
+该实现是软件渲染约束下的性能边界：定时器内禁止重新生成、复制或设置 `Image`，只能更新透明度进度。Slint 必须保持 `1.17.1` 或更高的已验证版本；该版本修复了透明窗口 `take_snapshot()` 丢失 alpha 的问题。不得重新用 `make_opaque()` 覆盖快照 alpha，否则无边框四角会在过渡期间变成矩形；也不要改回逐帧 CPU alpha 蒙版，以免 UI 线程持续分配并替换整窗位图。`src/lib.rs::ui_contract_tests::theme_crossfade_reuses_one_snapshot_at_120_fps` 锁定单截图、`8ms` 调度、透明度绘制和动画循环不换图，`src/main.rs::icon_button_software_renderer_tests::software_renderer_animates_spinner_and_preserves_transparent_snapshot_alpha` 则实际验证透明角为 alpha 0、已绘制客户区为 alpha 255。
+
+### 主窗口装饰与 Win10/Win11 兼容
+
+主窗口永久使用无边框模式。Slint 固定 `no-frame: true`，winit 在创建标题为 `ValStretch` 的 HWND 时固定应用 `WindowAttributes::with_decorations(false)` 和 `with_resizable(false)`；设置、UI 和运行时均不存在原生标题栏模式或装饰切换入口。禁止调用 `Window::set_decorations()`、`SetWindowRgn`、DWM 圆角或手工改写 `WS_*`，避免 Win10/Win11 非客户区重算差异破坏 software renderer 的局部重绘缓存。
+
+应用内顶部栏始终显示标题、空白拖动区、最小化和关闭。空白区调用 winit `drag_window()`，最小化使用 Slint 窗口 API，自绘关闭与系统 `CloseRequested` 都复用 `request_close()`，因此关闭到托盘和退出恢复只有一套语义。旧开发版写入的 `borderless_window` 设置字段在加载时会被一次性删除并重写，此后不再序列化。
+
+四个圆角完全由 Slint 客户区绘制：Window 底色透明，根客户区用 `Theme.radius-window` 绘制四角，工具栏以圆角帽加矩形下半段只保留顶部两角，页面与 Dialog 之后再覆盖一圈 1px 圆角描边。工具栏与客户区统一使用 `Theme.background` 且不绘制底部分隔线，不能形成独立灰色标题带。该路径不对整窗子项使用圆角 `clip`，也不修改 HWND region，因此不会把 Win10 的按钮重绘问题重新带回。
 
 ### Windows 性能优化
 
 `src/performance.rs` 只管理四组可明确查询和安全调整的 Windows 用户设置：
 
 - 游戏模式：`HKCU\Software\Microsoft\GameBar` 下的 `AllowAutoGameMode=1` 与 `AutoGameModeEnabled=1`。
-- 控制器启动 Game Bar：UI 开关正向镜像 Windows 的“允许控制器打开 Game Bar”；注册表值缺失或非 `0` 时视为开启。用户关闭开关并应用后写入 `HKCU\Software\Microsoft\GameBar\UseNexusForGameBarEnabled=0`；不卸载 Game Bar，也不屏蔽 `Win+G`。
+- 关闭控制器启动 Game Bar：UI 开关表示是否选择关闭优化；注册表值为 `0` 时视为已关闭，值缺失或非 `0` 时视为未关闭。用户开启优化开关并应用后写入 `HKCU\Software\Microsoft\GameBar\UseNexusForGameBarEnabled=0`；不卸载 Game Bar，也不屏蔽 `Win+G`。
 - 后台录制：`HKCU\System\GameConfigStore\GameDVR_Enabled=0` 与 `HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR\AppCaptureEnabled=0`。
 - 电源计划：用 `PowerGetActiveScheme` 读取原计划，并用 `PowerSetActiveScheme` 切换到 Windows 内置高性能计划 `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c`。
 
@@ -116,7 +124,7 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 
 首次应用流程为“保存快照 → 写入所选设置 → 逐项复检 → 返回完整状态”。写入或复检失败时立即逆序恢复；回滚也失败则保留快照，并合并报告应用与回滚错误。已有快照时允许用户调整勾选组合，后端必须先按旧快照完整写回并删除旧事务，再为新组合执行一次完整的首次应用；禁止直接覆盖旧快照。旧组合写回失败时停止，不得继续应用新组合；新组合失败时沿用其自身快照和回滚语义。取消全部项目并点击“应用所选”时只写回旧快照并结束事务，不建立新快照。任一项写回失败都保留快照供再次点击“应用所选”重试，全部写回且复检成功后才删除快照。即使读取当前系统状态失败，UI 也会单独验证快照并保持“应用所选”可用。查询和应用必须在 `std::thread::spawn` 中执行，禁止阻塞 Slint 事件线程。
 
-性能页是与高级设置互斥的独立二级页面。外层只有一个页面卡片，四个项目必须使用无背景、无边框的分隔行，禁止嵌套卡片；底部只提供“应用所选”，不得重新增加独立恢复按钮。开关的 `selected` 表示待应用草稿，游戏模式、后台录制与电源计划由后端 `managed_selection` 同步到独立的 `applied` 属性表示上一次成功应用的组合，两者不得复用；Game Bar 开关则始终正向镜像 Windows 实际状态。拨动开关不得在应用成功前改变状态文字、图标或颜色。状态标签只读取实际系统状态；前三项仅在 `applied` 包含该项目且实际状态符合目标时使用绿色强调，Game Bar 则在 Windows 实际开启时显示绿色、关闭时显示灰色。各行必须使用与对应 Windows 状态一致的专属标签，禁止用“已生效/未生效”暗示该状态一定由 ValStretch 写入。内部写回只精确使用快照原值：若某项原值已符合优化条件，取消该项后状态标签仍应如实显示该系统状态，不得为迎合开关状态而反向写入或伪报未生效。该页面不在启动时修改系统，也不停止服务、不设置进程 affinity、不注入游戏进程。
+性能页是与高级设置互斥的独立二级页面。外层只有一个页面卡片，四个项目必须使用无背景、无边框的分隔行，禁止嵌套卡片；底部只提供“应用所选”，不得重新增加独立恢复按钮。四个开关的 `selected` 都表示待应用的优化草稿，后端 `managed_selection` 同步到独立的 `applied` 属性表示上一次成功应用的组合，两者不得复用；拨动开关不得在应用成功前改变状态文字、图标或颜色。状态标签只读取实际系统状态，绿色强调仅在 `applied` 包含该项目且实际状态符合优化目标时显示。各行必须使用与对应 Windows 状态一致的专属标签，禁止用“已生效/未生效”暗示该状态一定由 ValStretch 写入。内部写回只精确使用快照原值：若某项原值已符合优化条件，取消该项后状态标签仍应如实显示该系统状态，不得为迎合开关状态而反向写入或伪报未生效。该页面不在启动时修改系统，也不停止服务、不设置进程 affinity、不注入游戏进程。
 
 ## 配置处理
 

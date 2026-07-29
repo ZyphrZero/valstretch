@@ -143,9 +143,58 @@ pub struct ResolvedDriverMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateModesResult {
     pub catalog: DriverModeCatalog,
-    pub created_count: usize,
-    pub reused_count: usize,
-    pub already_added_count: usize,
+    pub modes: Vec<CreateModeResultItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateModeOutcome {
+    Created,
+    ExistingModeRegistered,
+    AlreadyRegistered,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateModeResultItem {
+    pub mode: DriverModeDetails,
+    pub outcome: CreateModeOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverModeDetails {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_label: String,
+}
+
+impl DriverModeDetails {
+    pub fn new(width: u32, height: u32, refresh_label: String) -> Self {
+        Self {
+            width,
+            height,
+            refresh_label,
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        format!("{}×{} · {}", self.width, self.height, self.refresh_label)
+    }
+
+    fn from_backend_mode(mode: &BackendMode) -> Self {
+        let (width, height) = mode.dimensions();
+        Self::new(width, height, format_refresh_rate(mode.refresh_rate()))
+    }
+
+    fn from_available_mode(mode: AvailableDisplayMode) -> Self {
+        Self::new(
+            mode.width,
+            mode.height,
+            format!("{} Hz", mode.display_frequency),
+        )
+    }
+
+    fn from_descriptor(mode: &CustomModeDescriptor) -> Self {
+        Self::new(mode.width, mode.height, mode.refresh_label.clone())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +207,7 @@ pub enum DeleteModeOutcome {
 pub struct DeleteModeResult {
     pub catalog: DriverModeCatalog,
     pub outcome: DeleteModeOutcome,
+    pub mode: DriverModeDetails,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -462,8 +512,7 @@ pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<CreateMode
             identity: mode.identity(),
         });
     }
-    let (reused_count, already_added_count) =
-        register_reused_modes(&mut registry, &registry_target, &reused_modes);
+    let reused_results = register_reused_modes(&mut registry, &registry_target, &reused_modes);
     if let Err(error) = save_registry_to_path(&registry_path, &registry) {
         let rollback = session.rollback_modes(&created);
         return match rollback {
@@ -474,11 +523,17 @@ pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<CreateMode
         };
     }
 
+    let mut modes = created
+        .iter()
+        .map(|mode| CreateModeResultItem {
+            mode: DriverModeDetails::from_backend_mode(mode),
+            outcome: CreateModeOutcome::Created,
+        })
+        .collect::<Vec<_>>();
+    modes.extend(reused_results);
     Ok(CreateModesResult {
         catalog: catalog_for_session(&mut session)?,
-        created_count: created.len(),
-        reused_count,
-        already_added_count,
+        modes,
     })
 }
 
@@ -545,7 +600,8 @@ pub fn delete_primary_mode(mode_id: &str, confirm_external: bool) -> Result<Dele
     }
     let mut session = open_primary_session()?;
     let catalog = catalog_for_session(&mut session)?;
-    ensure_catalog_mode_deletable(&catalog, mode_id)?;
+    let selected_mode = ensure_catalog_mode_deletable(&catalog, mode_id)?;
+    let mode_details = DriverModeDetails::from_descriptor(&selected_mode);
     let registry_path = registry_path()?;
     let mut registry = load_registry_from_path(&registry_path)?;
     validate_registry(&registry)?;
@@ -558,6 +614,7 @@ pub fn delete_primary_mode(mode_id: &str, confirm_external: bool) -> Result<Dele
         return Ok(DeleteModeResult {
             catalog: catalog_for_session(&mut session)?,
             outcome: DeleteModeOutcome::ExistingModeUnregistered,
+            mode: mode_details,
         });
     }
 
@@ -589,10 +646,14 @@ pub fn delete_primary_mode(mode_id: &str, confirm_external: bool) -> Result<Dele
     Ok(DeleteModeResult {
         catalog: catalog_for_session(&mut session)?,
         outcome: DeleteModeOutcome::DriverCustomModeDeleted,
+        mode: mode_details,
     })
 }
 
-fn ensure_catalog_mode_deletable(catalog: &DriverModeCatalog, mode_id: &str) -> Result<()> {
+fn ensure_catalog_mode_deletable(
+    catalog: &DriverModeCatalog,
+    mode_id: &str,
+) -> Result<CustomModeDescriptor> {
     let matches = catalog
         .modes
         .iter()
@@ -612,7 +673,7 @@ fn ensure_catalog_mode_deletable(catalog: &DriverModeCatalog, mode_id: &str) -> 
             mode.refresh_label
         );
     }
-    Ok(())
+    Ok((*mode).clone())
 }
 
 impl PrimarySession {
@@ -1033,27 +1094,30 @@ fn register_reused_modes(
     registry: &mut CustomModeRegistry,
     target: &RegistryTarget,
     reused_modes: &[AvailableDisplayMode],
-) -> (usize, usize) {
-    let mut reused_count = 0;
-    let mut already_added_count = 0;
+) -> Vec<CreateModeResultItem> {
+    let mut results = Vec::with_capacity(reused_modes.len());
     for mode in reused_modes {
         let identity = ModeIdentity::Existing((*mode).into());
         let entry = RegistryEntry {
             target: target.clone(),
             identity: identity.clone(),
         };
-        if registry
+        let outcome = if registry
             .entries
             .iter()
             .any(|entry| entry.target.same_display_source(target) && entry.identity == identity)
         {
-            already_added_count += 1;
+            CreateModeOutcome::AlreadyRegistered
         } else {
             registry.entries.push(entry);
-            reused_count += 1;
-        }
+            CreateModeOutcome::ExistingModeRegistered
+        };
+        results.push(CreateModeResultItem {
+            mode: DriverModeDetails::from_available_mode(*mode),
+            outcome,
+        });
     }
-    (reused_count, already_added_count)
+    results
 }
 
 fn format_refresh_rate(refresh: RationalRefreshRate) -> String {
@@ -1619,10 +1683,14 @@ mod tests {
         let target = test_registry_target();
         let mut registry = CustomModeRegistry::default();
 
-        let (reused_count, already_added_count) =
-            register_reused_modes(&mut registry, &target, &[mode]);
+        let results = register_reused_modes(&mut registry, &target, &[mode]);
 
-        assert_eq!((reused_count, already_added_count), (1, 0));
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].outcome,
+            CreateModeOutcome::ExistingModeRegistered
+        );
+        assert_eq!(results[0].mode.display_label(), "1440×1080 · 240 Hz");
         assert_eq!(registry, registry_with_existing_mode(mode));
     }
 
@@ -1638,10 +1706,11 @@ mod tests {
         let mut registry = registry_with_existing_mode(mode);
         let original = registry.clone();
 
-        let (reused_count, already_added_count) =
-            register_reused_modes(&mut registry, &target, &[mode]);
+        let results = register_reused_modes(&mut registry, &target, &[mode]);
 
-        assert_eq!((reused_count, already_added_count), (0, 1));
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].outcome, CreateModeOutcome::AlreadyRegistered);
+        assert_eq!(results[0].mode.display_label(), "1440×1080 · 240 Hz");
         assert_eq!(registry, original);
     }
 
@@ -1662,10 +1731,18 @@ mod tests {
         let target = test_registry_target();
         let mut registry = registry_with_existing_mode(existing);
 
-        let (reused_count, already_added_count) =
-            register_reused_modes(&mut registry, &target, &[existing, new]);
+        let results = register_reused_modes(&mut registry, &target, &[existing, new]);
 
-        assert_eq!((reused_count, already_added_count), (1, 1));
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.outcome)
+                .collect::<Vec<_>>(),
+            vec![
+                CreateModeOutcome::AlreadyRegistered,
+                CreateModeOutcome::ExistingModeRegistered,
+            ]
+        );
         assert_eq!(registry.entries.len(), 2);
         validate_registry(&registry).unwrap();
     }
@@ -1847,10 +1924,10 @@ mod tests {
             }],
         };
 
-        let (reused_count, already_added_count) =
-            register_reused_modes(&mut registry, &test_registry_target(), &[mode]);
+        let results = register_reused_modes(&mut registry, &test_registry_target(), &[mode]);
 
-        assert_eq!((reused_count, already_added_count), (0, 1));
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].outcome, CreateModeOutcome::AlreadyRegistered);
         assert_eq!(registry.entries.len(), 1);
     }
 

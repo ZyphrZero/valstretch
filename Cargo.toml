@@ -23,15 +23,16 @@ default = ["gui"]
 gui = ["dep:slint", "dep:i-slint-backend-winit", "dep:winit"]
 
 [dependencies]
-slint = { version = "1", optional = true, default-features = false, features = [
+# 1.17.1 修复软件渲染器透明窗口 take_snapshot() 丢失 alpha；主题交叉淡化依赖该行为。
+slint = { version = "=1.17.1", optional = true, default-features = false, features = [
     "std",
     "backend-winit",
     "renderer-software",
     # 运行时注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）+ 配置 CJK 回落链。
-    # Slint 1.16 起旧版 register_font_from_memory 已移除，fontique 是唯一公开途径。
-    "unstable-fontique-08",
+    # Slint 1.17.1 使用 Fontique 0.10；旧版 register_font_from_memory 已移除。
+    "unstable-fontique-010",
     "compat-1-2",
-    # 启用 HasWindowHandle 实现，以便直接从 Slint 窗口取原生 HWND 应用 DWM 圆角。
+    # 启用 HasWindowHandle 实现，以便直接从 Slint 窗口取原生 HWND 设置主窗口图标。
     "raw-window-handle-06",
     # 注：SVG 由 slint-build 内置 resvg 在编译时栅格化嵌入，无需 slint crate 额外 feature。
 ] }
@@ -45,7 +46,7 @@ dirs = "6"
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
-# 用于从 Slint 窗口句柄直接取原生 HWND（应用 DWM 圆角），不依赖按标题查找窗口。
+# 用于从 Slint 主窗口句柄直接取原生 HWND（设置窗口图标），不依赖按标题查找窗口。
 raw-window-handle = "0.6"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # 让底层 icu_provider（经 slint -> parley -> icu_segmenter）的
@@ -55,7 +56,7 @@ icu_provider = { version = "2", features = ["logging"] }
 
 # 仅在 Windows 目标上编译的依赖（系统 API + 原生文件夹选择对话框）
 [target.'cfg(windows)'.dependencies]
-i-slint-backend-winit = { version = "1", optional = true, default-features = false, features = ["renderer-software"] }
+i-slint-backend-winit = { version = "=1.17.1", optional = true, default-features = false, features = ["renderer-software"] }
 winit = { version = "0.30", optional = true, default-features = false, features = ["rwh_06"] }
 windows = { version = "0.62", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
@@ -81,7 +82,7 @@ windows = { version = "0.62", features = [
 rfd = "0.17"
 
 [build-dependencies]
-slint-build = "1"
+slint-build = "=1.17.1"
 embed-resource = "2"
 toml = "0.9"
 

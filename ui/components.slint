@@ -231,10 +231,12 @@ export component Dialog inherits Rectangle {
     callback dismissed();
     in property <length> card-width: root.width - 28px;
     in property <length> card-height: root.height - 56px;
+    in property <length> viewport-radius: 0px;
 
     width: 100%;
     height: 100%;
     background: #00000099;
+    border-radius: root.viewport-radius;
 
     // 点击遮罩关闭
     TouchArea {
