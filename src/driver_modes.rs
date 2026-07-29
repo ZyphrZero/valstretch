@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[cfg(windows)]
 use crate::amd_adl::{AmdAdl, AmdCustomMode, AmdDisplayTarget, AmdModeIdentity};
@@ -17,6 +18,9 @@ const REGISTRY_FILE_NAME: &str = "custom-mode-registry.json";
 const MODE_ORDER_SCHEMA_VERSION: u32 = 1;
 const MODE_ORDER_FILE_NAME: &str = "driver-mode-order.json";
 const ACTIVE_MODE_REFRESH_TOLERANCE_HZ: f64 = 0.05;
+const STARTUP_DISPLAY_RETRY_INTERVAL: Duration = Duration::from_millis(500);
+// One immediate probe plus 16 condition checks keeps startup bounded to roughly eight seconds.
+const STARTUP_DISPLAY_MAX_ATTEMPTS: usize = 17;
 pub const MONITOR_AUTO_GUIDE_WIDTH: u32 = 1280;
 pub const MONITOR_AUTO_GUIDE_HEIGHT: u32 = 882;
 
@@ -368,6 +372,62 @@ impl Default for DriverModeOrder {
 pub fn enumerate_primary_modes() -> Result<DriverModeCatalog> {
     let mut session = open_primary_session()?;
     catalog_for_session(&mut session)
+}
+
+/// Wait for the Windows display topology and vendor driver to become readable after sign-in.
+///
+/// Startup is the only caller that retries. Interactive refreshes still fail immediately so a
+/// permanent device or driver problem is reported without making the user wait through the bound.
+pub fn enumerate_primary_modes_after_startup() -> Result<DriverModeCatalog> {
+    retry_startup_display_probe(
+        STARTUP_DISPLAY_MAX_ATTEMPTS,
+        STARTUP_DISPLAY_RETRY_INTERVAL,
+        enumerate_primary_modes,
+        std::thread::sleep,
+    )
+}
+
+fn retry_startup_display_probe<T, Probe, Wait>(
+    max_attempts: usize,
+    retry_interval: Duration,
+    mut probe: Probe,
+    mut wait: Wait,
+) -> Result<T>
+where
+    Probe: FnMut() -> Result<T>,
+    Wait: FnMut(Duration),
+{
+    if max_attempts == 0 {
+        bail!("启动显示器探测次数必须大于 0");
+    }
+
+    let mut last_error = None;
+    for attempt in 1..=max_attempts {
+        match probe() {
+            Ok(value) => {
+                if attempt > 1 {
+                    log::info!("Windows 登录后的主显示器在第 {attempt} 次探测时就绪");
+                }
+                return Ok(value);
+            }
+            Err(error) => {
+                log::debug!("Windows 登录后的第 {attempt} 次主显示器探测失败: {error:#}");
+                last_error = Some(error);
+            }
+        }
+
+        if attempt < max_attempts {
+            wait(retry_interval);
+        }
+    }
+
+    let error = last_error.expect("至少执行了一次启动显示器探测");
+    Err(error).with_context(|| {
+        format!(
+            "Windows 登录后连续 {max_attempts} 次读取主显示器仍未成功（每 {}ms 按实际显示状态重试一次）。请等待 Windows 桌面和显卡驱动完成加载，确认显示器已连接并在 Windows“显示设置”中设为主显示器，然后点击主显示器右侧的刷新按钮重试；若仍失败，请更新显卡驱动并重启 Windows 后再试",
+            retry_interval.as_millis()
+        )
+    })
 }
 
 /// 按稳定 ID 精确解析、发布并验证一个当前主显示器模式。
@@ -1351,6 +1411,54 @@ mod tests {
         assert!(is_monitor_auto_target_eligible(1280, 883));
         assert!(is_monitor_auto_target_eligible(1279, 882));
         assert!(is_monitor_auto_target_eligible(1980, 1440));
+    }
+
+    #[test]
+    fn startup_display_retry_uses_fresh_probe_until_ready() {
+        let mut attempts = 0;
+        let mut waits = Vec::new();
+
+        let result = retry_startup_display_probe(
+            4,
+            std::time::Duration::from_millis(500),
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(anyhow::anyhow!("显示驱动尚未就绪，第 {attempts} 次"))
+                } else {
+                    Ok("ready")
+                }
+            },
+            |delay| waits.push(delay),
+        )
+        .unwrap();
+
+        assert_eq!(result, "ready");
+        assert_eq!(attempts, 3);
+        assert_eq!(waits, vec![std::time::Duration::from_millis(500); 2]);
+    }
+
+    #[test]
+    fn startup_display_retry_stops_at_the_bound_with_actionable_last_error() {
+        let mut attempts = 0;
+
+        let error = retry_startup_display_probe(
+            3,
+            std::time::Duration::from_millis(500),
+            || {
+                attempts += 1;
+                Err::<(), _>(anyhow::anyhow!("第 {attempts} 次探测失败"))
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        let detail = format!("{error:#}");
+
+        assert_eq!(attempts, 3);
+        assert!(detail.contains("连续 3 次读取主显示器仍未成功"));
+        assert!(detail.contains("第 3 次探测失败"));
+        assert!(detail.contains("等待 Windows 桌面和显卡驱动完成加载"));
+        assert!(detail.contains("点击主显示器右侧的刷新按钮重试"));
     }
 
     fn test_registry_target() -> RegistryTarget {

@@ -811,6 +811,66 @@ mod ui_contract_tests {
     }
 
     #[test]
+    fn startup_display_initialization_retries_before_restoring_monitor_auto_mode() {
+        assert!(MAIN.contains("driver_modes::enumerate_primary_modes_after_startup()?"));
+        assert!(APP_WINDOW.contains("callback startup-driver-modes-ready();"));
+        assert!(MAIN.contains("ui.invoke_startup_driver_modes_ready();"));
+        assert!(MAIN.contains("ui.set_driver_target_error(true);"));
+        assert!(APP_WINDOW.contains("in-out property <bool> driver-target-error: false;"));
+        assert!(APP_WINDOW
+            .contains("color: root.driver-target-error ? Theme.danger : Theme.text-secondary;"));
+        assert!(
+            ZH_CN.contains("driver_target_failed = \"主显示器读取失败，请点击右侧刷新按钮重试\"")
+        );
+
+        let startup = MAIN
+            .split_once("if startup_auto_mode")
+            .unwrap()
+            .1
+            .split_once("slint::run_event_loop_until_quit()")
+            .unwrap()
+            .0;
+        let initialize = startup
+            .find("initialize_driver_modes_at_startup(&ui);")
+            .unwrap();
+        let immediate_auto_restore = startup.find("set_auto_mode(").unwrap();
+        assert!(immediate_auto_restore < initialize);
+        assert!(startup.contains("ui.on_startup_driver_modes_ready(move ||"));
+    }
+
+    #[test]
+    fn display_errors_remain_visible_during_silent_startup() {
+        let auto_mode = MAIN
+            .split_once("fn set_auto_mode(")
+            .unwrap()
+            .1
+            .split_once("fn request_close(")
+            .unwrap()
+            .0;
+        let enable_failure = auto_mode
+            .split_once("Err(error) => {")
+            .unwrap()
+            .1
+            .split_once("return;")
+            .unwrap()
+            .0;
+        assert!(enable_failure.contains("set_status(ui, &message, ToastKind::Error);"));
+        assert!(!enable_failure.contains("set_status_for_toggle"));
+
+        let toast_handler = MAIN
+            .split_once("ui.on_show_toast(move |msg, kind| {")
+            .unwrap()
+            .1
+            .split_once("toast.on_dismiss")
+            .unwrap()
+            .0;
+        assert!(!toast_handler.contains("display::get_current_resolution()"));
+        assert!(toast_handler.contains("show_toast_win(pos, toast_height)"));
+        assert!(MAIN.contains("MonitorFromWindow"));
+        assert!(MAIN.contains("GetMonitorInfoW"));
+    }
+
+    #[test]
     fn kofi_button_does_not_paint_a_rectangular_hover_backdrop() {
         let kofi = APP_WINDOW
             .split_once("if root.donation-method == 2: VerticalLayout")
@@ -895,9 +955,7 @@ mod ui_contract_tests {
         assert!(APP_WINDOW.contains("height: root.required-height * 1px;"));
         assert!(APP_WINDOW.contains("out property <float> layout-height: root.height / 1px;"));
         assert!(MAIN.contains("toast.get_required_height().max(TOAST_HEIGHT)"));
-        assert!(
-            MAIN.contains("show_toast_win(pos, screen_w as i32, screen_h as i32, toast_height)")
-        );
+        assert!(MAIN.contains("show_toast_win(pos, toast_height)"));
     }
 
     #[test]
@@ -1006,7 +1064,7 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn auto_mode_status_notification_branch_is_centralized() {
+    fn auto_mode_success_notifications_are_optional_but_errors_are_visible() {
         let auto_mode = MAIN
             .split_once("fn set_auto_mode(")
             .unwrap()
@@ -1015,7 +1073,14 @@ mod ui_contract_tests {
             .unwrap()
             .0;
         assert!(MAIN.contains("fn set_status_for_toggle("));
-        assert!(auto_mode.matches("set_status_for_toggle(").count() >= 4);
+        assert_eq!(auto_mode.matches("set_status_for_toggle(").count(), 2);
+        assert!(
+            auto_mode
+                .matches("set_status(ui, &message, ToastKind::Error);")
+                .count()
+                >= 3
+        );
+        assert!(!auto_mode.contains("set_status_for_toggle(ui, &message, ToastKind::Error"));
         assert!(!auto_mode.contains("if notify {\n            set_status("));
         assert!(!auto_mode.contains("if notify {\n                            set_status("));
     }

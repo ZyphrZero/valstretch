@@ -1804,9 +1804,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             toast
                 .window()
                 .set_size(slint::LogicalSize::new(TOAST_WIDTH, toast_height));
-            let Ok((screen_w, screen_h)) = display::get_current_resolution() else {
-                return;
-            };
             // 实体化窗口（触发 winit 在事件循环里创建原生窗口）。内容暂隐，等定位后再显。
             let _ = toast.show();
 
@@ -1823,7 +1820,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if gen_reveal.load(Ordering::SeqCst) != myg {
                         return;
                     }
-                    if show_toast_win(pos, screen_w as i32, screen_h as i32, toast_height) {
+                    if show_toast_win(pos, toast_height) {
                         ready = true;
                         break;
                     }
@@ -2486,7 +2483,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     single_instance.listen_for_show_requests(&ui);
 
-    if startup_auto_mode {
+    if startup_auto_mode && saved.resolution_route == 1 {
+        let ui_weak = ui.as_weak();
+        let monitor_slot = monitor_slot.clone();
+        let monitor_disable_slot = monitor_disable_slot.clone();
+        let language_state = language_state.clone();
+        let driver_hotkey_state = driver_hotkey_state.clone();
+        let tray_state = tray_state.clone();
+        ui.on_startup_driver_modes_ready(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            // The user may have disabled automatic mode while the startup probe was running.
+            if !ui.get_auto_mode() {
+                return;
+            }
+            set_auto_mode(
+                &ui,
+                AutoModeRuntime {
+                    monitor_slot: &monitor_slot,
+                    monitor_disable_slot: &monitor_disable_slot,
+                    language_state: &language_state,
+                    driver_hotkey_state: &driver_hotkey_state,
+                    tray_state: &tray_state,
+                },
+                true,
+                false,
+            );
+        });
+    }
+    if startup_auto_mode && saved.resolution_route == 0 {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
         let monitor_disable_slot = monitor_disable_slot.clone();
@@ -2516,7 +2542,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ui_weak = ui.as_weak();
         slint::Timer::single_shot(Duration::from_millis(0), move || {
             if let Some(ui) = ui_weak.upgrade() {
-                refresh_driver_modes_async(&ui, false);
+                initialize_driver_modes_at_startup(&ui);
             }
         });
     }
@@ -2710,6 +2736,7 @@ fn switch_driver_mode_async(
 }
 
 fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
+    ui.set_driver_target_error(false);
     let refresh = catalog.target.refresh_rate.as_hz().unwrap_or(0.0);
     ui.set_driver_target_text(
         format!(
@@ -3030,6 +3057,17 @@ fn report_driver_mode_error(ui: &AppWindow, key: &str, error: &anyhow::Error) {
     set_status(ui, &message, ToastKind::Error);
 }
 
+fn set_driver_target_loading(ui: &AppWindow) {
+    ui.set_driver_target_error(false);
+    ui.set_driver_target_text(t(ui, "home.driver_target_unknown").into());
+}
+
+fn report_driver_mode_refresh_error(ui: &AppWindow, error: &anyhow::Error) {
+    ui.set_driver_target_error(true);
+    ui.set_driver_target_text(t(ui, "home.driver_target_failed").into());
+    report_driver_mode_error(ui, "runtime.driver_modes_refresh_failed", error);
+}
+
 fn set_performance_status(ui: &AppWindow, status: PerformanceStatus) {
     let snapshot_available = status.managed_selection.is_some();
     ui.set_performance_game_mode_active(status.game_mode_enabled);
@@ -3100,6 +3138,56 @@ fn load_driver_mode_snapshot(
     Ok((catalog, original))
 }
 
+fn load_startup_driver_mode_snapshot(
+) -> anyhow::Result<(DriverModeCatalog, Option<display::DisplayModeSnapshot>)> {
+    let catalog = driver_modes::enumerate_primary_modes_after_startup()?;
+    let original = manual_display_state::load_saved_original()?;
+    Ok((catalog, original))
+}
+
+fn initialize_driver_modes_at_startup(ui: &AppWindow) {
+    if ui.get_resolution_route() != 1 || ui.get_driver_mode_busy() {
+        return;
+    }
+    set_driver_target_loading(ui);
+    ui.set_driver_mode_busy(true);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let result = load_startup_driver_mode_snapshot();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_driver_mode_busy(false);
+            if ui.get_resolution_route() != 1 {
+                return;
+            }
+            match result {
+                Ok((catalog, original)) => {
+                    apply_driver_catalog(&ui, &catalog);
+                    apply_saved_original(
+                        &ui,
+                        original,
+                        (catalog.target.current_width, catalog.target.current_height),
+                    );
+                    ui.invoke_startup_driver_modes_ready();
+                }
+                Err(error) => {
+                    let restoring_auto_mode = ui.get_auto_mode();
+                    let error = if restoring_auto_mode {
+                        ui.set_auto_mode(false);
+                        ui.set_monitor_auto_phase_key("monitor_auto.phase_blocked".into());
+                        error.context("开机恢复 Monitor 自动模式前无法读取主显示器，自动模式未启动")
+                    } else {
+                        error
+                    };
+                    report_driver_mode_refresh_error(&ui, &error);
+                    if restoring_auto_mode {
+                        save_settings(&ui);
+                    }
+                }
+            }
+        });
+    });
+}
+
 fn refresh_monitor_auto_page_async(ui: &AppWindow) {
     if ui.get_resolution_route() != 1
         || ui.get_auto_mode()
@@ -3108,6 +3196,7 @@ fn refresh_monitor_auto_page_async(ui: &AppWindow) {
     {
         return;
     }
+    set_driver_target_loading(ui);
     ui.set_auto_configuring(true);
     ui.set_driver_mode_busy(true);
     let weak = ui.as_weak();
@@ -3141,9 +3230,7 @@ fn refresh_monitor_auto_page_async(ui: &AppWindow) {
                     push_log(&ui, &message);
                     set_status(&ui, &message, ToastKind::Success);
                 }
-                Err(error) => {
-                    report_driver_mode_error(&ui, "runtime.driver_modes_refresh_failed", &error)
-                }
+                Err(error) => report_driver_mode_refresh_error(&ui, &error),
             }
             save_settings(&ui);
             ui.set_auto_configuring(false);
@@ -3156,6 +3243,7 @@ fn refresh_driver_modes_async(ui: &AppWindow, notify: bool) {
     if ui.get_resolution_route() != 1 || ui.get_driver_mode_busy() || ui.get_auto_mode() {
         return;
     }
+    set_driver_target_loading(ui);
     ui.set_driver_mode_busy(true);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
@@ -3183,9 +3271,7 @@ fn refresh_driver_modes_async(ui: &AppWindow, notify: bool) {
                         set_status(&ui, &message, ToastKind::Success);
                     }
                 }
-                Err(error) => {
-                    report_driver_mode_error(&ui, "runtime.driver_modes_refresh_failed", &error)
-                }
+                Err(error) => report_driver_mode_refresh_error(&ui, &error),
             }
         });
     });
@@ -3383,7 +3469,7 @@ fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, no
                             [format!("{error:#}")],
                         );
                         push_log(ui, &format_error_line(ui, &message));
-                        set_status_for_toggle(ui, &message, ToastKind::Error, notify);
+                        set_status(ui, &message, ToastKind::Error);
                         save_settings(ui);
                         return;
                     }
@@ -3425,7 +3511,7 @@ fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, no
                         [format!("{error:#}")],
                     );
                     push_log(ui, &format_error_line(ui, &message));
-                    set_status_for_toggle(ui, &message, ToastKind::Error, notify);
+                    set_status(ui, &message, ToastKind::Error);
                     save_settings(ui);
                     return;
                 }
@@ -5020,13 +5106,13 @@ fn wait_for_toast_timeout(
 /// 置顶、不抢占前台焦点（NOACTIVATE，避免打断游戏）、不进任务栏（TOOLWINDOW）。
 /// 该后端下 Slint 的 show()/set_position() 对二级窗口不可靠，故改由此处用 Win32 控制。
 #[cfg(windows)]
-fn toast_position(pos: i32, screen_w: i32, screen_h: i32, w: i32, h: i32, m: i32) -> (i32, i32) {
-    let area = windows::Win32::Foundation::RECT {
-        left: 0,
-        top: 0,
-        right: screen_w,
-        bottom: screen_h,
-    };
+fn toast_position(
+    pos: i32,
+    area: windows::Win32::Foundation::RECT,
+    w: i32,
+    h: i32,
+    m: i32,
+) -> (i32, i32) {
     let aw = area.right - area.left;
     match pos {
         1 => (area.right - w - m, area.top + m),
@@ -5049,8 +5135,11 @@ fn toast_physical_metrics(dpi: u32, logical_height: f32) -> (i32, i32, i32) {
 }
 
 #[cfg(windows)]
-fn show_toast_win(pos: i32, screen_w: i32, screen_h: i32, logical_height: f32) -> bool {
+fn show_toast_win(pos: i32, logical_height: f32) -> bool {
     use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
@@ -5076,8 +5165,16 @@ fn show_toast_win(pos: i32, screen_w: i32, screen_h: i32, logical_height: f32) -
         if dpi == 0 {
             return false;
         }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut monitor_info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut monitor_info).as_bool() {
+            return false;
+        }
         let (w, h, m) = toast_physical_metrics(dpi, logical_height);
-        let (x, y) = toast_position(pos, screen_w, screen_h, w, h, m);
+        let (x, y) = toast_position(pos, monitor_info.rcWork, w, h, m);
 
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         // 清掉 WS_EX_APPWINDOW（winit 若设置了它，会强制保留任务栏按钮，盖过 NOACTIVATE/
@@ -5122,7 +5219,7 @@ fn hide_toast_win() {
 }
 
 #[cfg(not(windows))]
-fn show_toast_win(_pos: i32, _screen_w: i32, _screen_h: i32, _logical_height: f32) -> bool {
+fn show_toast_win(_pos: i32, _logical_height: f32) -> bool {
     true
 }
 
@@ -5175,7 +5272,13 @@ mod toast_tests {
     #[test]
     fn top_center_position_uses_scaled_toast_size() {
         let (w, h, margin) = toast_physical_metrics(120, 76.0);
-        assert_eq!(toast_position(4, 2560, 1440, w, h, margin), (1017, 30));
+        let work_area = windows::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1400,
+        };
+        assert_eq!(toast_position(4, work_area, w, h, margin), (1017, 30));
     }
 
     #[test]

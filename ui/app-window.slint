@@ -334,6 +334,7 @@ export component AppWindow inherits Window {
     property <bool> monitor-auto-locked: root.resolution-route == 1 && root.auto-mode;
     property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;
     in property <string> driver-target-text: root.t("home.driver_target_unknown");
+    in-out property <bool> driver-target-error: false;
     in property <[DriverModeRow]> driver-mode-rows;
     property <int> driver-mode-drag-source: -1;
     property <int> driver-mode-drag-target: -1;
@@ -404,6 +405,7 @@ export component AppWindow inherits Window {
     callback restore-config();
     callback resolution-route-changed(int);
     callback refresh-driver-modes();
+    callback startup-driver-modes-ready();
     callback create-driver-modes(bool, bool, bool, bool, int, int, int);
     callback switch-driver-mode(string);
     callback delete-driver-mode(string, bool);
@@ -1299,7 +1301,7 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         Text {
                             text: root.driver-target-text;
-                            color: Theme.text-secondary;
+                            color: root.driver-target-error ? Theme.danger : Theme.text-secondary;
                             font-size: Theme.fs-small;
                             font-family: Theme.font-family;
                             vertical-alignment: center;
