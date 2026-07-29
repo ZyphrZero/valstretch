@@ -21,6 +21,7 @@ Rust 的 `dirs::config_dir()` 在 Windows 通常解析为：
 | `manual-display-state.json` | `1` | `manual_display_state.rs` | 跨重启 | 用户显式恢复原模式成功 |
 | `monitor-disable-transaction.json` | `3` | `monitor_disable_route.rs` | 手动 Monitor 事务 | Monitor 全部恢复成功 |
 | `monitor-disable-auto-transaction.json` | `1` | `monitor_disable_auto.rs` | 单局自动事务 | Monitor 和桌面全部恢复成功 |
+| `performance-optimization.json` | `1` | `performance.rs` | 用户显式应用的性能组合 | 全部原值写回并复检成功 |
 
 这些文件有不同所有者，不能合并成一个“状态文件”并在退出时统一删除。Journal 尤其是崩溃恢复证据，恢复不完整时必须保留。
 
@@ -32,10 +33,11 @@ Rust 的 `dirs::config_dir()` 在 Windows 通常解析为：
 
 1. 文件不存在时返回内置默认值，不强制立即创建文件。
 2. 文件存在时要求根值是 JSON object。
-3. 拒绝未知字段，避免拼写错误或过期字段被悄悄忽略。
-4. 已知的新字段缺失时使用该字段默认值补齐。
-5. 补齐后的对象通过完整校验后回写。
-6. Monitor 自动设置缺少完整前置条件时，只会关闭持久化的 `auto_mode` 并等待用户重新开启，不猜测目标模式。
+3. 在未知字段检查前删除旧开发版的 `borderless_window` 和 `monitor_auto_region`，并标记需要回写。
+4. 拒绝其余未知字段，避免拼写错误或未声明字段被悄悄忽略。
+5. 已知的新字段缺失时使用该字段默认值补齐。
+6. 补齐或迁移后的对象通过完整校验后回写。
+7. Monitor 自动设置缺少完整前置条件时，只会关闭持久化的 `auto_mode` 并等待用户重新开启，不猜测目标模式。
 
 “缺字段补齐”和“未知字段拒绝”同时存在：这是受控 schema 演进，不是宽松兼容解析。
 
@@ -48,9 +50,7 @@ Rust 的 `dirs::config_dir()` 在 Windows 通常解析为：
 | `config_root_intl` | `""` | 国际服 `%LOCALAPPDATA%\VALORANT` 根；空或绝对路径 |
 | `config_region` | `0` | 高级设置路径槽：`0` 国服，`1` 国际服 |
 | `manual_config_region` | `0` | 传统手动操作区服：`0` 国服，`1` 国际服 |
-| `monitor_auto_region` | `0` | 旧字段，为严格 schema 保留；运行时不再用于自动选区 |
-
-Monitor 自动模式从实际进程路径选区服，不能重新使用 `monitor_auto_region` 作为运行时选择。
+Monitor 自动模式从实际进程路径选区服。`monitor_auto_region` 已从 `Settings`、校验和保存路径删除，只作为一次性加载迁移的废弃字段名存在，不能重新引入为运行时选择。
 
 ### 分辨率和路线字段
 
@@ -108,6 +108,8 @@ Monitor 自动模式从实际进程路径选区服，不能重新使用 `monitor
 ### 保存规则
 
 保存前调用 `Settings::validate()`。验证失败时不写文件。保存应创建父目录并使用模块既有安全写入方式；不要先截断正式文件再序列化。
+
+性能优化快照不属于 `settings.json`。它有独立严格 schema、生命周期和恢复责任，详见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
 ## 4. 新增设置字段的完整清单
 
@@ -331,7 +333,7 @@ GPU vendor + GDI display source name
 
 Registry 区分：
 
-- ValStretch 真正创建的 custom mode，可由用户显式删除。
+- ValStretch 真正创建的驱动自定义模式，可由用户显式删除。
 - 用户选择时复用并登记的 Windows/驱动既有模式，从列表移除只注销 registry，不删除实际驱动模式。
 
 ### `driver-mode-order.json`
@@ -343,6 +345,8 @@ Registry 区分：
 保存 `mode_id -> normalized hotkey`。持久化绑定和运行时 `RegisterHotKey` 集合分开：暂时不可见的模式保留磁盘绑定，但不进行系统注册。
 
 ## 13. Windows 注册表状态
+
+本节只记录不属于性能快照事务的启动和兼容性状态。性能优化涉及的注册表路径、原值区分和写回顺序见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
 开机启动的正式命令写入当前用户：
 
@@ -378,4 +382,5 @@ HKLM\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers
 - 不要用顶层国服 INI 替代账户快照。
 - 不要把 `settings.json` 中的缩放值视为驱动真相。
 - 不要覆盖 `.valbak`，除非用户明确决定放弃最早原始配置。
+- 不要删除 `performance-optimization.json` 来解除性能页错误；处理根因后让同一事务重试写回。
 - 处理损坏 JSON 时先保留原文件和错误内容，再让应用用默认值重新生成；不要在解析失败路径静默清空。

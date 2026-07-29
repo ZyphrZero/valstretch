@@ -535,7 +535,7 @@ export component AppWindow inherits Window {
     in-out property <bool> performance-game-bar-disabled-active: false;
     in-out property <bool> performance-capture-disabled-active: false;
     in-out property <bool> performance-power-plan-active: false;
-    in-out property <bool> performance-restore-available: false;
+    in-out property <bool> performance-snapshot-available: false;
     in-out property <string> performance-error: "";
     in-out property <bool> performance-game-mode-selected: false;
     in-out property <bool> performance-game-bar-selected: false;
@@ -2846,7 +2846,7 @@ export component AppWindow inherits Window {
                                 text: root.t("performance.apply");
                                 icon: "\u{E73E}";
                                 enabled: !root.performance-busy
-                                    && (root.performance-restore-available
+                                    && (root.performance-snapshot-available
                                         || root.performance-game-mode-selected
                                         || root.performance-game-bar-selected
                                         || root.performance-capture-selected

@@ -33,7 +33,6 @@ pub struct PerformanceStatus {
     pub game_bar_controller_disabled: bool,
     pub capture_disabled: bool,
     pub high_performance_power_plan: bool,
-    pub restore_available: bool,
     pub managed_selection: Option<PerformanceSelection>,
 }
 
@@ -131,12 +130,12 @@ pub fn query_status() -> Result<PerformanceStatus> {
     let path = snapshot_path()?;
     let snapshot = load_snapshot_from_path(&path)?;
     let mut ops = SystemPerformanceOps;
-    let mut status = query_status_with_ops(&mut ops, snapshot.is_some())?;
+    let mut status = query_status_with_ops(&mut ops)?;
     status.managed_selection = snapshot.as_ref().map(PerformanceSnapshot::selection);
     Ok(status)
 }
 
-pub fn query_restore_available() -> Result<bool> {
+pub fn query_snapshot_available() -> Result<bool> {
     Ok(load_snapshot_from_path(&snapshot_path()?)?.is_some())
 }
 
@@ -145,10 +144,7 @@ pub fn apply(selection: PerformanceSelection) -> Result<PerformanceStatus> {
     apply_with_ops(&mut ops, &snapshot_path()?, selection)
 }
 
-fn query_status_with_ops(
-    ops: &mut impl PerformanceOps,
-    restore_available: bool,
-) -> Result<PerformanceStatus> {
+fn query_status_with_ops(ops: &mut impl PerformanceOps) -> Result<PerformanceStatus> {
     let allow_game_mode = ops
         .read_dword(DwordSetting::AllowAutoGameMode)
         .context("读取 Windows 游戏模式许可失败")?;
@@ -172,7 +168,6 @@ fn query_status_with_ops(
         capture_disabled: game_dvr == Some(0) && app_capture == Some(0),
         high_performance_power_plan: normalize_guid(&active_power_scheme)?
             == HIGH_PERFORMANCE_SCHEME_GUID,
-        restore_available,
         managed_selection: None,
     })
 }
@@ -183,14 +178,11 @@ fn apply_with_ops(
     selection: PerformanceSelection,
 ) -> Result<PerformanceStatus> {
     if path.exists() {
-        load_snapshot_from_path(path)?;
-        restore_with_ops(ops, path).context(
+        let restored_status = restore_with_ops(ops, path).context(
             "无法调整性能优化组合；写回当前组合的原始设置失败。请按详细原因处理后再次点击“应用所选”",
         )?;
         if !selection.any() {
-            let mut status = query_status_with_ops(ops, false)?;
-            status.managed_selection = Some(PerformanceSelection::default());
-            return Ok(status);
+            return Ok(restored_status);
         }
         return apply_fresh_with_ops(ops, path, selection)
             .context("旧性能优化组合已恢复，但应用新的优化组合失败");
@@ -212,7 +204,7 @@ fn apply_fresh_with_ops(
 
     match apply_external_state(ops, &snapshot)
         .and_then(|()| verify_selection(ops, selection))
-        .and_then(|()| query_status_with_ops(ops, true))
+        .and_then(|()| query_status_with_ops(ops))
     {
         Ok(mut status) => {
             status.managed_selection = Some(selection);
@@ -241,16 +233,12 @@ fn restore_with_ops(ops: &mut impl PerformanceOps, path: &Path) -> Result<Perfor
         );
     }
 
-    let status = query_status_with_ops(ops, true).context(
+    let status = query_status_with_ops(ops).context(
         "原始设置已写回，但复检系统状态失败；快照仍保留，请处理读取错误后再次点击“应用所选”",
     )?;
     fs::remove_file(path)
         .with_context(|| format!("原始设置已写回，但删除性能优化快照失败: {}", path.display()))?;
-    Ok(PerformanceStatus {
-        restore_available: false,
-        managed_selection: Some(PerformanceSelection::default()),
-        ..status
-    })
+    Ok(status)
 }
 
 fn capture_snapshot(
@@ -342,7 +330,7 @@ fn apply_external_state(
 }
 
 fn verify_selection(ops: &mut impl PerformanceOps, selection: PerformanceSelection) -> Result<()> {
-    let status = query_status_with_ops(ops, true)?;
+    let status = query_status_with_ops(ops)?;
     if selection.game_mode && !status.game_mode_enabled {
         bail!("Windows 游戏模式写入后复检未生效；请在 Windows 设置中确认游戏模式可用，然后重试");
     }
@@ -918,31 +906,27 @@ mod tests {
         let path = temp_snapshot("round-trip");
         let mut ops = original_ops();
         let original = ops.dwords.clone();
+        let selection = PerformanceSelection {
+            game_mode: true,
+            disable_game_bar_controller: true,
+            disable_capture: true,
+            high_performance_power_plan: true,
+        };
 
-        let applied = apply_with_ops(
-            &mut ops,
-            &path,
-            PerformanceSelection {
-                game_mode: true,
-                disable_game_bar_controller: true,
-                disable_capture: true,
-                high_performance_power_plan: true,
-            },
-        )
-        .unwrap();
+        let applied = apply_with_ops(&mut ops, &path, selection).unwrap();
 
         assert!(applied.game_mode_enabled);
         assert!(applied.game_bar_controller_disabled);
         assert!(applied.capture_disabled);
         assert!(applied.high_performance_power_plan);
-        assert!(applied.restore_available);
+        assert_eq!(applied.managed_selection, Some(selection));
         assert!(path.exists());
 
         let restored = restore_with_ops(&mut ops, &path).unwrap();
         assert_eq!(ops.dwords, original);
         assert_eq!(ops.power_scheme, BALANCED_SCHEME);
         assert!(!restored.game_bar_controller_disabled);
-        assert!(!restored.restore_available);
+        assert_eq!(restored.managed_selection, None);
         assert!(!path.exists());
     }
 
@@ -955,7 +939,7 @@ mod tests {
             .dwords
             .contains_key(&DwordSetting::GameBarControllerEnabled));
         assert!(
-            !query_status_with_ops(&mut ops, false)
+            !query_status_with_ops(&mut ops)
                 .unwrap()
                 .game_bar_controller_disabled
         );
@@ -1089,11 +1073,7 @@ mod tests {
         assert!(!status.game_mode_enabled);
         assert!(!status.capture_disabled);
         assert!(!status.high_performance_power_plan);
-        assert!(!status.restore_available);
-        assert_eq!(
-            status.managed_selection,
-            Some(PerformanceSelection::default())
-        );
+        assert_eq!(status.managed_selection, None);
         assert_eq!(ops.dwords, original);
         assert_eq!(ops.power_scheme, BALANCED_SCHEME);
         assert!(!path.exists());
@@ -1120,11 +1100,7 @@ mod tests {
         let status = apply_with_ops(&mut ops, &path, PerformanceSelection::default()).unwrap();
 
         assert!(status.capture_disabled);
-        assert!(!status.restore_available);
-        assert_eq!(
-            status.managed_selection,
-            Some(PerformanceSelection::default())
-        );
+        assert_eq!(status.managed_selection, None);
         assert_eq!(ops.dwords, original);
         assert!(!path.exists());
     }

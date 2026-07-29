@@ -193,7 +193,21 @@ FFI struct、calling convention、函数序号或 query interface ID 的改动�
 - UI 写入失败时回滚，不能保存一个驱动未接受的值。
 - 设置错误面向用户时走 `SettingsValidationError` 的 i18n key/args。
 
-## 9. 修改 UI
+## 9. 修改性能优化
+
+性能快照不是普通设置，不使用 `Settings` 或 `settings.json`。修改前先读 [Windows 性能优化子系统](12-performance-optimization.md)，并保持以下约束：
+
+- 查询条件、应用值和复检条件必须一致。
+- `DwordSnapshot` 继续区分值不存在和具体 DWORD。
+- 已有组合先精确恢复旧快照，再建立新事务。
+- 清空组合返回 `managed_selection=None`，不伪造一个空的已应用组合。
+- 写回或复检失败保留快照，并给出处理后从“应用所选”重试的引导。
+- `selected`、`applied`、`active` 三层状态不合并。
+- 查询、应用和失败状态刷新都在后台线程执行。
+
+改动至少运行 `performance::tests` 和性能页 UI 契约，再执行完整核心测试。
+
+## 10. 修改 UI
 
 ### 结构
 
@@ -219,12 +233,12 @@ FFI struct、calling convention、函数序号或 query interface ID 的改动�
 
 ### Toast/窗口
 
-- 主窗口使用 winit 原生装饰，应用工具栏不重复提供窗口级控件；只在设置图标等必要场景从 raw-window-handle 获取 HWND。
+- 主窗口永久使用 Slint 应用内无边框标题栏和 winit `with_decorations(false)`；不得重新加入原生标题栏模式或运行期装饰切换。只在设置图标等必要场景从 raw-window-handle 获取 HWND。
 - Toast HWND 按固定标题等待创建完成。
 - DPI 从 `GetDpiForWindow` 获取。
 - 保持 NOACTIVATE、TOOLWINDOW、无 APPWINDOW。
 
-## 10. 修改 i18n
+## 11. 修改 i18n
 
 ### 已有 key 的中文文案
 
@@ -240,7 +254,7 @@ FFI struct、calling convention、函数序号或 query interface ID 的改动�
 
 不要捕获缺 key panic 后返回中文或 key 字符串。这会破坏编译/测试期发现错误的合同。
 
-## 11. 编写用户错误
+## 12. 编写用户错误
 
 ### 推荐分层
 
@@ -274,7 +288,7 @@ journal 已保留在 <path>，恢复前不要删除。
 - 不承诺无法保证的恢复结果。
 - 同一根因在预检、日志、Toast 复用一致引导。
 
-## 12. 测试策略
+## 13. 测试策略
 
 ### 纯逻辑测试
 
@@ -287,6 +301,7 @@ journal 已保留在 <path>，恢复前不要删除。
 - 状态机阶段顺序、失败注入和恢复聚合。
 - i18n key 与 placeholder。
 - 灵敏度三种模式、`0.75` 宽高比系数、yaw 比例往返和三位小数格式化。
+- 性能快照精确往返、重配置、空组合结束事务、失败回滚和 UI 三层状态。
 - UI 源码契约。
 
 单个后端单测应在 60 秒内完成，避免依赖真实 GPU/Monitor。
@@ -300,7 +315,8 @@ journal 已保留在 <path>，恢复前不要删除。
 - 手动/自动 watchdog 崩溃恢复。
 - NVIDIA/AMD 模式创建、枚举、应用、删除。
 - 全局快捷键注册冲突和 rollback。
-- Toast DPI、焦点和任务栏，以及 Win10/Win11 原生/无边框窗口装饰切换。
+- Toast DPI、焦点和任务栏，以及 Win10/Win11 永久无边框窗口的透明圆角、拖动和控制按钮。
+- 性能优化的真实注册表、电源计划和写回失败重试。
 
 测试应记录原始外部状态，并在 `finally` 等价路径尽力恢复。不要因为测试失败跳过恢复。
 
@@ -315,7 +331,7 @@ journal 已保留在 <path>，恢复前不要删除。
 - 100/125/150% DPI。
 - Tencent 官方、WeGame 中文/英文应用 ID 目录和 Riot 国际服布局。
 
-## 13. 验证命令
+## 14. 验证命令
 
 窄改动至少运行相关测试和：
 
@@ -335,19 +351,20 @@ cargo build --profile dist --bin valstretch
 
 如果因平台或硬件无法运行某项，交付时明确列出未验证项和剩余风险，不能写“全部通过”。
 
-## 14. 文档同步
+## 15. 文档同步
 
 | 变化 | 至少更新 |
 |---|---|
 | 用户可见功能/用法 | 根 `README.md` |
 | 实现、构建、发布细节 | `docs/technical.md` |
-| Monitor 自动合同 | `docs/monitor-disable-auto-mode-plan.md` |
+| Monitor 自动合同 | `docs/knowledge_base/11-monitor-auto-contract.md` |
+| 性能优化事务或 UI 状态 | `docs/knowledge_base/12-performance-optimization.md`、`docs/knowledge_user/11-performance-optimization.md` |
 | 架构/数据/排障导航 | 本知识库对应章节 |
 | 历史决策 | 新 ADR 或明确标记的分析文档，不覆盖现行合同 |
 
 不要把当前行为只写在实施计划的“完成记录”中；日常维护者应能从技术文档或知识库直接找到。
 
-## 15. 提交要求
+## 16. 提交要求
 
 提交标题直接使用 Conventional Commit：
 
@@ -368,7 +385,7 @@ fix(config): ...
 
 提交前检查 staged diff 只包含本次逻辑组。不要为了让提交“干净”而恢复用户未提交的其他修改。
 
-## 16. 完成定义
+## 17. 完成定义
 
 一项改动完成应满足：
 

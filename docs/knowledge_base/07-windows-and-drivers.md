@@ -20,7 +20,7 @@ GPU adapter
 - 当前显示器数组的第一个元素。
 - 同一宽高的任意刷新率。
 - “最大分辨率”作为原始桌面模式。
-- Monitor device path 作为 custom mode 所有权主键。
+- Monitor device path 作为驱动自定义模式的所有权主键。
 - 配置文件里的 Monitor index 作为 Windows 设备身份。
 
 ## 2. `display_target` 探针
@@ -151,7 +151,7 @@ LoadLibraryExW(
 
 传统自动路线的缩放失败是非致命的，但 UI 必须说明可能仍有黑边，并引导用户手动检查显卡/显示器缩放。Monitor 自动模式的核心显示事务失败则按状态机恢复，不可用缩放失败消息掩盖 Monitor/模式失败。
 
-## 6. NVIDIA custom mode 生命周期
+## 6. NVIDIA 驱动自定义模式生命周期
 
 创建由 NVIDIA App CT API 计算和保存 timing：
 
@@ -172,7 +172,7 @@ NvCplApiCTCalc
 
 ## 7. AMD 集成
 
-### AMD custom mode
+### AMD 驱动自定义模式
 
 `amd_adl.rs` 使用 ADL2 timing override：
 
@@ -221,7 +221,7 @@ AMD 需要把 ADL adapter/display source 映射到当前主 GDI source。若当�
 |---|---|---|
 | ValStretch 创建 | `ValStretch` | 确认后删除驱动模式并注销 |
 | 驱动已有且由用户登记 | `驱动已有` | 从列表移除只注销，不删驱动模式 |
-| 外部 custom mode | `外部` | 二次确认后才允许实际删除 |
+| 外部驱动自定义模式 | `外部` | 二次确认后才允许实际删除 |
 
 当前 active 模式禁用应用和删除按钮。删除 API 也要刷新当前模式并拒绝删除 active，不能只依赖 UI 状态。
 

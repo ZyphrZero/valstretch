@@ -166,7 +166,7 @@ flowchart LR
 - 新增使用点只配置内容和 popup 几何。
 - 灵敏度解释等长文案必须给出足够的 popup 高度，并在目标语言下检查完整显示。
 - 禁止复制提示卡、添加页面级局部 z 修补或改回原生 `PopupWindow`。
-- 不要监听 `absolute-position.changed`；Slint 1.16 下可能形成属性递归。
+- 不要监听 `absolute-position.changed`；当前已验证的 Slint 路径会在 change tracker 读取窗口位置与解析 item geometry 之间形成属性递归。
 
 `lib.rs::ui_contract_tests::tips_use_one_window_level_overlay_above_every_sibling` 锁定该结构。
 
@@ -186,7 +186,19 @@ Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`�
 
 相关测试：`theme_crossfade_reuses_one_snapshot_at_120_fps` 锁定单截图动画结构，`software_renderer_animates_spinner_and_preserves_transparent_snapshot_alpha` 实际验证透明角和已绘制客户区的快照 alpha。
 
-## 9. 主窗口与 Toast HWND
+## 9. 性能优化页状态分层
+
+性能页每一行必须分离三种状态：
+
+- `selected`：用户正在编辑的待应用草稿。
+- `applied`：后端快照中的 `managed_selection`。
+- `active`：Windows 注册表或电源 API 的当前回读结果。
+
+开关只双向绑定 `selected`。拨动开关不得直接改变状态文案、图标或颜色；应用成功后，`main.rs::set_performance_status()` 才把后端返回值同步到 `applied`、`active` 和新的 `selected`。绿色强调必须使用 `applied && active`，不能只看草稿或 Windows 恰好已处于目标状态。
+
+`performance-snapshot-available` 控制全部取消后是否仍可点击“应用所选”。成功查询时它由 `managed_selection.is_some()` 派生；系统状态读取失败时才由 `query_snapshot_available()` 单独补充。页面保持一个外层卡片和四个无框分隔行，不重新引入独立恢复按钮。完整事务合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
+
+## 10. 主窗口与 Toast HWND
 
 ### 主窗口
 
@@ -209,7 +221,7 @@ Toast 的原生窗口标题固定为 `VS-Toast`，主程序轮询 `FindWindowW` 
 
 不能回到首次 `show()` 前读取 Slint `scale_factor()` 的实现；在 125% 等 DPI 下 HWND 尚未稳定，会造成裁切或短暂任务栏按钮。
 
-## 10. 托盘交互
+## 11. 托盘交互
 
 托盘是原生 Win32 独立线程：
 
@@ -222,7 +234,7 @@ Toast 的原生窗口标题固定为 `VS-Toast`，主程序轮询 `FindWindowW` 
 
 最小化/隐藏到托盘不停止自动监控或快捷键。真正退出才触发状态机停止和资源注销。
 
-## 11. i18n 资源
+## 12. i18n 资源
 
 七个语言文件：
 
@@ -254,7 +266,7 @@ i18n::tr(lang, "runtime.monitor_auto_applied", &[pid, width, height, hz])
 
 缺 key 会 panic，不会回退到中文或 key 本身。
 
-## 12. i18n 编译期校验
+## 13. i18n 编译期校验
 
 `build.rs::verify_translations()`：
 
@@ -265,7 +277,7 @@ i18n::tr(lang, "runtime.monitor_auto_applied", &[pid, width, height, hz])
 
 `i18n.rs` 测试还校验 `{0}`、`{1}` 等占位符集合与中文基准一致。翻译可调整语序，但不能删除、重复解释或新增不存在的参数编号。
 
-## 13. 文案修改规则
+## 14. 文案修改规则
 
 ### 只修改已有文案
 
@@ -291,7 +303,7 @@ Key 未变化时不需要同步其他语言，避免无关翻译 churn。
 4. 检查 UI 契约测试中的字符串针。
 5. 运行构建或至少核心 i18n 测试。
 
-## 14. 用户错误文案合同
+## 15. 用户错误文案合同
 
 所有可见错误应包含：
 
@@ -316,7 +328,7 @@ Key 未变化时不需要同步其他语言，避免无关翻译 churn。
 
 日志可以保留调用链和系统错误，但 Toast 不能只展示底层 HRESULT。
 
-## 15. UI 改动检查表
+## 16. UI 改动检查表
 
 - 是否保持 software renderer feature 不变。
 - 是否在 `.slint` 修改真相来源，而非生成代码。

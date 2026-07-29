@@ -22,11 +22,12 @@
 职责：
 
 - GUI composition root 和 Slint callback 注册。
-- 单实例、软件 renderer、字体、原生/无边框窗口装饰切换和窗口图标。
+- 单实例、软件 renderer、字体、永久无边框窗口和窗口图标。
 - 设置加载/保存及 UI 同步。
 - 传统自动、Monitor 自动、手动 Monitor 等句柄生命周期。
 - 驱动模式后台任务、快捷键运行时和托盘。
 - Toast HWND 定位、DPI 尺寸和显示时长。
+- 性能优化的后台查询、应用、失败状态合并和 UI 三层状态同步。
 - 文件夹选择 helper、启动项和外部 URL。
 - 日志格式化与 UI 事件分发。
 
@@ -378,7 +379,7 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 
 职责：AMD ADLX 动态接口，提供 scaling mode、GPU scaling、integer scaling 和 HDCP 的读写。上层通过 `scaling.rs` 访问。
 
-## 9. 设置、灵敏度、i18n 与日志
+## 9. 性能、设置、灵敏度、i18n 与日志
 
 ### `src/sensitivity.rs`
 
@@ -393,6 +394,20 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 - `format_result()`：拒绝非有限值，最多显示三位小数并去掉末尾零。
 
 改动注意：UI 中 `x 0.75`、`x 0.314286`、`x 3.181818` 只是帮助用户理解的标签；实际计算必须继续调用本模块，不能解析或复用这些显示字符串。比例、模式顺序、精度变化要同步单测、Slint 契约测试和用户知识库。
+
+### `src/performance.rs`
+
+职责：查询、应用、复检并精确恢复 Windows 游戏模式、控制器启动 Game Bar、Game DVR/后台捕获和活动电源计划。
+
+主要类型与入口：
+
+- `PerformanceSelection`：用户准备应用的四项组合。
+- `PerformanceStatus`：Windows 实际状态与 `managed_selection`。
+- `query_status()`：读取严格快照和全部系统状态。
+- `query_snapshot_available()`：完整状态读取失败时只确认快照是否存在。
+- `apply()`：首次应用、调整组合或清空组合的统一事务入口。
+
+改动注意：快照不属于 `Settings`；`managed_selection.is_some()` 是成功查询时唯一的快照存在性来源。已有快照时必须先完整写回旧原值；失败时保留快照并提供可执行的重试引导。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
 ### `src/settings.rs`
 
@@ -442,6 +457,7 @@ UI 使用定时器 drain，避免从日志线程直接触碰 Slint。
 
 - 自动/手动主页。
 - 路线选择和高级设置。
+- Windows 性能优化二级页面。
 - 永久无边框的应用内标题栏、拖动区和窗口控制。
 - 三种鼠标灵敏度换算及解释 Tips。
 - 驱动模式管理、排序、快捷键弹窗。
@@ -471,6 +487,7 @@ UI 使用定时器 drain，避免从日志线程直接触碰 Slint。
 | 改 AMD 模式创建 | `amd_adl.rs` | `display_target.rs`、`driver_modes.rs` |
 | 改缩放设置 | `scaling.rs` | `amd_adlx.rs`、`main.rs` UI 回滚、settings |
 | 改灵敏度换算 | `sensitivity.rs` | `main.rs` callback、`app-window.slint`、模块单测、用户知识库 |
+| 改性能优化 | `performance.rs` | `main.rs`、`app-window.slint`、UI 契约、性能专题文档 |
 | 改开机自启动 | `main.rs` | HKCU Run、StartupApproved、AppCompatFlags、i18n、用户排障 |
 | 新增设置 | `settings.rs` | `main.rs`、Slint、i18n、测试 |
 | 改 UI | `.slint` | `main.rs` callback、`lib.rs` 契约测试 |

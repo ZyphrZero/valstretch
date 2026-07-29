@@ -15,9 +15,10 @@ It automatically applies and restores stretched-resolution settings when the gam
 - NVIDIA / AMD driver-mode management, common 4:3 presets, and custom resolutions.
 - Enabling auto stretch automatically checks and repairs every detected game config; there is no separate config-fix step.
 - Per-resolution global hotkeys in the Manual view of the disable-monitor route.
-- 16:9-to-4:3 mouse sensitivity conversion.
+- 16:9-to-4:3 conversion and bidirectional CS2 / VALORANT mouse-sensitivity conversion.
 - On-screen notifications, system tray, start-on-boot, and minimize-to-tray.
 - Separate config paths for CN (Tencent) and Global (Riot) servers.
+- A Windows performance page for Game Mode, controller-launched Game Bar, background capture, and the High Performance power plan.
 
 ## Download & Run
 
@@ -51,6 +52,14 @@ If ValStretch reports that the `[/Script/ShooterGame.ShooterGameUserSettings]` s
 In the Manual view, you can disable or enable the Monitor devices, apply a registered resolution, and explicitly restore the original resolution. If you enable auto stretch while a manual disable-monitor transaction is still active, ValStretch first tries to restore it. If recovery fails, return to Manual, click "Enable Monitor", confirm recovery succeeds, and try again.
 
 The legacy config-file route remains available under Advanced Settings, but the disable-monitor route is the default and recommended workflow. The two routes have independent transaction and recovery behavior.
+
+The main window always uses the same application-drawn borderless title bar on Windows 10 and Windows 11. Drag the blank title-bar area to move the window; minimize and close remain available, and close still follows the "Minimize panel to tray on close" setting.
+
+### Performance Optimization
+
+Open the performance page from the title bar to read four current Windows states and select which optimizations to manage. ValStretch changes only the current user's Game Mode settings, the controller entry for Game Bar, Game DVR/background capture, and the active power plan. "Disable controller-launched Game Bar" does not uninstall Game Bar or block `Win+G`.
+
+The switches are a pending selection. Toggling one does not change the status text or color until "Apply selected" succeeds. Before the first application, ValStretch saves the exact original values in `%APPDATA%\valstretch\performance-optimization.json`. To adjust a managed combination, it restores the old snapshot first and then creates a new transaction. To remove every managed optimization, clear all four switches and click "Apply selected"; there is no separate restore button. If writeback fails, keep the snapshot file, resolve the reported registry, policy, security-software, or power-plan issue, and retry from the same button.
 
 ### Disable-monitor Route Hotkeys
 

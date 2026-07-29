@@ -29,8 +29,6 @@ pub struct Settings {
     pub config_region: i32,
     /// 主页手动模式当前操作区服：0=国服 1=国际服。
     pub manual_config_region: i32,
-    /// 旧版 Monitor 自动区服记录。字段保留在严格设置 schema 中，运行时不再使用。
-    pub monitor_auto_region: i32,
     /// 禁用 Monitor 自动模式最终目标的稳定驱动模式 ID。
     pub monitor_auto_target_mode_id: String,
     /// 1280x882 被游戏窗口稳定采用后，到切换目标模式前的停留时间（毫秒）。
@@ -91,7 +89,6 @@ pub enum SettingsValidationError {
     Language { value: i32 },
     ConfigRegion { value: i32 },
     ManualConfigRegion { value: i32 },
-    MonitorAutoRegion { value: i32 },
     MonitorAutoGuideDelay { value: u32 },
     NotifyPosition { value: i32 },
     NotifyDuration { value: u32 },
@@ -115,7 +112,6 @@ impl SettingsValidationError {
             Self::Language { .. } => "validation.language",
             Self::ConfigRegion { .. } => "validation.config_region",
             Self::ManualConfigRegion { .. } => "validation.manual_config_region",
-            Self::MonitorAutoRegion { .. } => "validation.monitor_auto_region",
             Self::MonitorAutoGuideDelay { .. } => "validation.monitor_auto_guide_delay",
             Self::NotifyPosition { .. } => "validation.notify_position",
             Self::NotifyDuration { .. } => "validation.notify_duration",
@@ -143,7 +139,6 @@ impl SettingsValidationError {
             | Self::Language { value }
             | Self::ConfigRegion { value }
             | Self::ManualConfigRegion { value }
-            | Self::MonitorAutoRegion { value }
             | Self::NotifyPosition { value }
             | Self::ScalingMethod { value }
             | Self::ScalingDevice { value }
@@ -181,7 +176,6 @@ impl Default for Settings {
             config_root_intl: String::new(),
             config_region: 0,
             manual_config_region: 0,
-            monitor_auto_region: 0,
             // 首次升级必须由用户明确选择，不能按旧宽高猜测某个同尺寸模式。
             monitor_auto_target_mode_id: String::new(),
             monitor_auto_guide_delay_ms: DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS,
@@ -244,12 +238,15 @@ impl Settings {
         let obj = value
             .as_object_mut()
             .with_context(|| format!("设置文件必须是 JSON 对象: {}", p.display()))?;
-        let removed_borderless_window = obj.remove("borderless_window").is_some();
+        let removed_fields = ["borderless_window", "monitor_auto_region"]
+            .into_iter()
+            .filter(|field| obj.remove(*field).is_some())
+            .collect::<Vec<_>>();
         reject_unknown_fields(obj)?;
 
-        let mut repaired = removed_borderless_window;
-        if removed_borderless_window {
-            log::info!("已从设置文件删除废弃的 borderless_window 字段，主窗口现固定使用无边框模式");
+        let mut repaired = !removed_fields.is_empty();
+        if !removed_fields.is_empty() {
+            log::info!("已从设置文件删除废弃字段: {}", removed_fields.join(", "));
         }
         let mut settings = Settings {
             config_root: load_field(obj, "config_root", String::new(), &mut repaired)?,
@@ -257,7 +254,6 @@ impl Settings {
             config_root_intl: load_field(obj, "config_root_intl", String::new(), &mut repaired)?,
             config_region: load_field(obj, "config_region", 0, &mut repaired)?,
             manual_config_region: load_field(obj, "manual_config_region", 0, &mut repaired)?,
-            monitor_auto_region: load_field(obj, "monitor_auto_region", 0, &mut repaired)?,
             monitor_auto_target_mode_id: load_field(
                 obj,
                 "monitor_auto_target_mode_id",
@@ -387,13 +383,6 @@ impl Settings {
             .into());
         }
 
-        if self.monitor_auto_region != 0 && self.monitor_auto_region != 1 {
-            return Err(SettingsValidationError::MonitorAutoRegion {
-                value: self.monitor_auto_region,
-            }
-            .into());
-        }
-
         if !(MIN_MONITOR_AUTO_GUIDE_DELAY_MS..=MAX_MONITOR_AUTO_GUIDE_DELAY_MS)
             .contains(&self.monitor_auto_guide_delay_ms)
         {
@@ -490,7 +479,6 @@ fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Re
         "config_root_intl",
         "config_region",
         "manual_config_region",
-        "monitor_auto_region",
         "monitor_auto_target_mode_id",
         "monitor_auto_guide_delay_ms",
         "width",
@@ -662,7 +650,6 @@ mod tests {
         assert_eq!(settings.config_root_intl, "");
         assert_eq!(settings.config_region, 0);
         assert_eq!(settings.manual_config_region, 0);
-        assert_eq!(settings.monitor_auto_region, 0);
         assert_eq!(settings.monitor_auto_target_mode_id, "");
         assert_eq!(
             settings.monitor_auto_guide_delay_ms,
@@ -688,15 +675,14 @@ mod tests {
     }
 
     #[test]
-    fn removed_borderless_setting_is_deleted_during_load() {
-        let dir = temp_settings_dir("removed-borderless");
+    fn removed_settings_are_deleted_during_load() {
+        let dir = temp_settings_dir("removed-settings");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         let mut value = serde_json::to_value(Settings::default()).unwrap();
-        value
-            .as_object_mut()
-            .unwrap()
-            .insert("borderless_window".into(), false.into());
+        let obj = value.as_object_mut().unwrap();
+        obj.insert("borderless_window".into(), false.into());
+        obj.insert("monitor_auto_region".into(), 1.into());
         std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
 
         let settings = Settings::load_from_path(&path).unwrap();
@@ -708,6 +694,10 @@ mod tests {
             .as_object()
             .unwrap()
             .contains_key("borderless_window"));
+        assert!(!rewritten
+            .as_object()
+            .unwrap()
+            .contains_key("monitor_auto_region"));
     }
 
     #[test]
@@ -884,12 +874,6 @@ mod tests {
         .validate()
         .is_err());
         assert!(Settings {
-            monitor_auto_region: 2,
-            ..Settings::default()
-        }
-        .validate()
-        .is_err());
-        assert!(Settings {
             monitor_auto_guide_delay_ms: MIN_MONITOR_AUTO_GUIDE_DELAY_MS - 1,
             ..Settings::default()
         }
@@ -1002,7 +986,6 @@ mod tests {
             mode: 0,
             auto_mode: true,
             config_root_intl: absolute.clone(),
-            monitor_auto_region: 0,
             monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
             ..Settings::default()
         }
@@ -1028,7 +1011,6 @@ mod tests {
         let settings = Settings {
             resolution_route: 1,
             mode: 0,
-            monitor_auto_region: 1,
             monitor_auto_target_mode_id: "existing-fedcba9876543210".to_string(),
             monitor_auto_guide_delay_ms: 2300,
             ..Settings::default()
@@ -1036,7 +1018,6 @@ mod tests {
         settings.save_to_path(&path).unwrap();
 
         let loaded = Settings::load_from_path(&path).unwrap();
-        assert_eq!(loaded.monitor_auto_region, 1);
         assert_eq!(
             loaded.monitor_auto_target_mode_id,
             "existing-fedcba9876543210"
@@ -1054,7 +1035,6 @@ mod tests {
             resolution_route: 1,
             auto_mode: true,
             mode: 0,
-            monitor_auto_region: 0,
             monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
             ..Settings::default()
         })

@@ -1,4 +1,4 @@
-# 禁用 Monitor 路线自动模式实施契约
+# Monitor 自动模式现行合同
 
 > 状态：代码已实现，Windows 游戏与 Monitor 硬件流程待实机验收
 >
@@ -6,7 +6,7 @@
 >
 > 实现模块：`src/monitor_disable_auto.rs`
 
-本文档记录禁用 Monitor 路线自动模式的现行行为、事务边界、恢复顺序和验收标准。手动路线仍以 [`monitor-disable-route-plan.md`](monitor-disable-route-plan.md) 为历史实施记录；共享实现细节见 [`technical.md`](technical.md)。
+本文档记录禁用 Monitor 路线自动模式的现行行为、事务边界、恢复顺序和验收标准。共享实现细节见 [`../technical.md`](../technical.md)，模块和数据导航见本目录的[模块参考](04-module-reference.md)与[数据和配置](05-data-and-configuration.md)。
 
 ## 1. 固定运行顺序
 
@@ -91,7 +91,7 @@ monitor_auto_target_mode_id
 - 创建前先精确解析用户目标，目标不存在时不创建引导模式。
 - 创建后再次解析目标，目标身份发生变化时拒绝启动。
 - 引导与目标必须属于同一个 GDI 显示源。
-- custom mode 必须发布到 Windows 模式目录，并通过精确模式验证。
+- 驱动自定义模式必须发布到 Windows 模式目录，并通过精确模式验证。
 - 已存在的 Windows 模式通过 ValStretch registry 登记后复用。
 - 引导模式与其他模式一起显示，不重复创建，也不在关闭自动模式时删除。
 
@@ -108,7 +108,7 @@ monitor_auto_guide_delay_ms  # 引导模式稳定后的停留时间，默认 300
 
 `monitor_auto_guide_delay_ms` 允许 `100..=30000ms`，自动页使用 `100ms` 步进器调整。自动模式开启后该控件与其他模式管理操作一起锁定，避免运行中的事务时序被改变。
 
-旧版本的 `monitor_auto_region` 字段仅保留在严格设置 schema 中。加载器仍接受并校验历史值，但不再传入 Slint；UI、门禁和运行时选路均不读取，下一次正常 UI 设置持久化时统一写回 `0`。首次升级不会根据旧 `width`、`height` 或现有 `1440x1080` 猜测目标。旧设置若保存了路线 1 `auto_mode=true`，但缺少至少一个区服路径、自动视图或目标 ID，加载时会关闭自动模式并回写设置。
+旧版本的 `monitor_auto_region` 字段已经从当前严格 schema 删除。加载器只在未知字段检查前识别、移除并回写这一废弃字段；UI、门禁、运行时选路和后续保存均不再包含它。首次升级不会根据旧 `width`、`height` 或现有 `1440x1080` 猜测目标。旧设置若保存了路线 1 `auto_mode=true`，但缺少至少一个区服路径、自动视图或目标 ID，加载时会关闭自动模式并回写设置。
 
 应用启动时若保存了自动开启状态，必须重新执行完整预检。任一条件失败时关闭并保存自动模式状态，在 UI 显示具体原因；不会保持后台等待，也不会选择替代模式。
 
@@ -238,7 +238,7 @@ journal 使用同目录临时文件、flush 和原子替换更新。Windows 安�
 
 自动模式从开启到游戏周期恢复完成期间，以下操作全部锁定：创建、删除、立即应用、恢复手动原模式、目标重选、拖动排序、模式快捷键、目录修改、路线和自动/手动视图切换、手动 Monitor 操作。列表和运行状态仍实时显示。
 
-Monitor 自动流程不调用 NVIDIA scaling API，不读写 advanced scaling `0x66`，也不读写覆盖 setting `0x67`。custom mode 长期保留，只能由用户在自动模式关闭后显式删除。
+Monitor 自动流程不调用 NVIDIA scaling API，不读写 advanced scaling `0x66`，也不读写覆盖 setting `0x67`。驱动自定义模式长期保留，只能由用户在自动模式关闭后显式删除。
 
 ## 10. 验证状态
 

@@ -13,6 +13,7 @@ flowchart TB
     CORE --> MODE[display / driver_modes / manual_display_state]
     CORE --> DEV[monitor_device / monitor_disable_route]
     CORE --> SCALE[scaling]
+    CORE --> PERF[performance]
     MODE --> WIN[Win32 GDI / CCD / SetupAPI]
     DEV --> WIN
     SCALE --> DRIVER[NVAPI / NVIDIA App CT / AMD ADL/ADLX]
@@ -47,6 +48,7 @@ monitor
 monitor_device
 monitor_disable_auto
 monitor_disable_route
+performance
 process
 runtime_log
 scaling
@@ -64,6 +66,7 @@ settings
 - 驱动模式应用、删除、排序、跨滚动区域拖拽和当前状态按钮符合约定。
 - 灵敏度换算三种模式、固定控件宽度和 callback 桥接保持可用。
 - 软件 renderer 下图标按钮颜色和渲染结构不退化。
+- 性能页草稿、已应用组合和 Windows 实际状态保持分离。
 
 这些测试不是视觉快照，但会阻止关键 UI 架构被不经意改回已知有问题的实现。
 
@@ -76,7 +79,7 @@ settings
 - 注册 UI callback。
 - 创建后台线程并管理句柄生命周期。
 - 把后台事件通过 `upgrade_in_event_loop` 送回 UI 线程。
-- 管理托盘、全局快捷键、winit 原生/无边框窗口装饰与事件、Toast HWND 和启动项。
+- 管理托盘、全局快捷键、永久无边框 winit 窗口事件、Toast HWND 和启动项。
 - 在退出时停止自动监控、恢复活动 Monitor 事务、注销快捷键并保存设置。
 
 它很大，但其职责是“编排和桥接”；可独立测试的规则应下沉到 library 模块，而不应继续堆在 callback 闭包里。
@@ -118,7 +121,7 @@ Slint 输入/模式索引
 flowchart LR
     PROBE[display_target\n活动显示身份] --> CATALOG[driver_modes\n统一目录]
     WINMODES[display\nWindows 模式目录] --> CATALOG
-    NVIDIA[custom_resolution\nNVIDIA custom mode] --> CATALOG
+    NVIDIA[custom_resolution\nNVIDIA 驱动模式] --> CATALOG
     AMD[amd_adl\nAMD timing override] --> CATALOG
     CATALOG --> MANUAL[manual_display_state\n手动切换/恢复]
     CATALOG --> AUTO[monitor_disable_auto\n自动精确切换]
@@ -150,6 +153,22 @@ monitor_disable_auto            自动事务，恢复 Monitor + 桌面模式
 - AMD：ADLX scaling mode、GPU scaling、integer scaling 和 HDCP。
 - 自动应用仅更新应由该流程拥有的设置；不会顺带切换独立 override。
 
+### 性能优化子系统
+
+`performance.rs` 管理 Windows 游戏模式、控制器启动 Game Bar、后台录制和活动电源计划。它使用独立快照事务保存所选项目的精确原值，注册表值会区分“不存在”和具体 DWORD。
+
+```text
+Slint selected 草稿
+        -> main.rs 后台线程
+        -> performance::apply
+        -> 保存/恢复 performance-optimization.json
+        -> 写入并复检 Windows 状态
+        -> PerformanceStatus { active, managed_selection }
+        -> event loop 同步 applied / active / selected
+```
+
+已有组合的重配置必须先完整恢复旧快照，再建立新事务。空组合结束事务并返回 `managed_selection=None`。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
+
 ## 4. 线程与事件模型
 
 ### UI 主线程
@@ -171,6 +190,8 @@ weak.upgrade_in_event_loop(move |ui| {
 | 托盘线程 | `WinTray` | Win32 消息退出与 `Drop` | 图标、菜单、`WM_HOTKEY` |
 | Watchdog helper 进程 | Monitor 事务模块 | 父进程退出或事务结束 | 崩溃后恢复外部状态 |
 | 文件夹选择 helper | `main.rs` | helper 自然退出 | 隔离原生对话框生命周期 |
+
+性能状态查询和应用是短生命周期后台任务，不进入长生命周期句柄表；它们仍必须通过 weak handle 和 `upgrade_in_event_loop` 返回 UI，并用 `performance-busy` 拒绝并发操作。
 
 后台线程应分段等待，周期检查 stop 信号。传统监控的 `sleep_responsive()` 以短步长睡眠；Monitor 自动在窗口等待、引导延迟和退出等待期间持续检查停止/进程退出条件。
 
@@ -201,6 +222,7 @@ Monitor 自动通过 `MonitorDisableAutoEvent` 报告模式目录、阶段、应
 | 模式排序 | `driver-mode-order.json` | 拖动排序时 | 不自动恢复 |
 | 模式快捷键 | `driver-mode-hotkeys.json` | 保存绑定时 | 删除模式时清除；退出只注销运行时注册 |
 | NVIDIA override | 驱动 `0x67` + `settings.json` 最后已知值 | 用户开关 | 不随游戏或应用退出切换 |
+| 性能优化原值 | `performance-optimization.json` | 用户点击“应用所选”且组合非空 | 用户清空组合或重配前精确写回；失败时保留 |
 
 跨状态域自动恢复通常是 bug。例如手动启用 Monitor 不应顺带恢复桌面模式，应用桌面模式也不应提交 GPU 缩放设置。
 

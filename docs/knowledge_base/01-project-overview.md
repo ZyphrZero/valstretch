@@ -111,6 +111,7 @@ valstretch-code/
 │   ├── custom_resolution.rs   # NVIDIA custom timing
 │   ├── amd_*.rs               # AMD 模式与缩放接口
 │   ├── scaling.rs             # NVIDIA/AMD 缩放统一入口
+│   ├── performance.rs         # Windows 性能优化快照事务
 │   ├── sensitivity.rs         # 纯函数灵敏度换算、输入清理和结果格式化
 │   ├── settings.rs            # 严格设置 schema
 │   ├── i18n.rs                # 运行时翻译查询
@@ -125,7 +126,7 @@ valstretch-code/
 │   ├── fonts/                 # 嵌入字体
 │   ├── logo/                  # ICO/SVG
 │   ├── img/、pay/、svg/       # UI 资源
-├── docs/                      # 技术文档、现行契约、历史分析和本知识库
+├── docs/                      # 技术文档、开发者知识库和用户知识库
 ├── scripts/release.cmd        # Windows 最终构建与打包
 └── .github/workflows/release.yml
 ```
@@ -156,13 +157,13 @@ GUI 主程序启动阶段大致承担以下职责：
 1. 解析内部 helper 参数；watchdog 和文件夹选择 helper 走专用分支，不创建常规主窗口。
 2. 建立单实例约束；第二个常规实例不会继续初始化完整应用。
 3. 初始化日志，将项目日志同步到终端和 UI 缓冲区。
-4. 加载、补齐并严格校验 `settings.json`，在创建 HWND 前确定原生/无边框装饰初值。
-5. 显式选择 winit 软件渲染后端，并配置主窗口装饰及 toast 窗口不激活、不显示任务栏按钮。
+4. 加载、迁移、补齐并严格校验 `settings.json`；废弃字段在未知字段检查前被显式删除并回写。
+5. 显式选择 winit 软件渲染后端，固定主窗口为无边框，并配置 toast 窗口不激活、不显示任务栏按钮。
 6. 注册嵌入字体与 CJK 回落链。
 7. 恢复未完成的 Monitor 手动或自动事务；失败时保留 journal 并向用户报告。
 8. 创建 Slint 主窗口，安装翻译回调并打开 `translations-ready` 屏障。
 9. 将设置同步到 UI，连接所有回调。
-10. 初始化原生托盘、全局快捷键、窗口装饰切换、窗口图标、DPI 和通知能力。
+10. 初始化原生托盘、全局快捷键、窗口图标、DPI 和通知能力。
 11. 根据设置恢复自动模式或最小化到托盘状态。
 
 精确顺序以 [`src/main.rs`](../../src/main.rs) 为准，尤其不要把外部状态恢复移动到可能再次修改显示状态的初始化之后。
@@ -176,6 +177,7 @@ GUI 主程序启动阶段大致承担以下职责：
 - 自动目标来自稳定 `mode_id`，不按宽高选择第一项。
 - 区服来自进程路径或用户显式区服索引，不从任意目录名模糊推断。
 - NVIDIA override 来自独立驱动 setting，不从 advanced scaling method 推断。
+- 性能页已应用组合来自快照的 `managed_selection`，不从当前 Windows 状态或待应用开关推断。
 
 ### 事务先持久化再改外部状态
 
@@ -196,6 +198,6 @@ Monitor 被禁用或显示模式被改变之前，必须先写入可恢复 journ
 
 - 普通用户使用方式：[根 README](../../README.md)。
 - 单篇完整实现说明：[technical.md](../technical.md)。
-- Monitor 自动路线现行合同：[monitor-disable-auto-mode-plan.md](../monitor-disable-auto-mode-plan.md)。
-- Monitor 手动路线实施记录：[monitor-disable-route-plan.md](../monitor-disable-route-plan.md)。
-- 早期方案比较：[monitor-disable-route-analysis.md](../monitor-disable-route-analysis.md)，仅供历史背景。
+- Monitor 自动路线现行合同：[11-monitor-auto-contract.md](11-monitor-auto-contract.md)。
+- Windows 性能优化事务：[12-performance-optimization.md](12-performance-optimization.md)。
+- 面向普通用户的完整指南：[用户知识库](../knowledge_user/README.md)。

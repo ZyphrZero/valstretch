@@ -986,7 +986,8 @@ mod ui_contract_tests {
         assert!(!APP_WINDOW.contains("monitor-auto-region"));
         assert!(!MAIN.contains("set_monitor_auto_region"));
         assert!(!MAIN.contains("get_monitor_auto_region"));
-        assert!(MAIN.contains("monitor_auto_region: 0,"));
+        assert!(!MAIN.contains("monitor_auto_region:"));
+        assert!(!SETTINGS.contains("pub monitor_auto_region"));
 
         assert!(MAIN.contains("config_root_cn: PathBuf::from(&settings.config_root_cn),"));
         assert!(MAIN.contains("config_root_intl: PathBuf::from(&settings.config_root_intl),"));
@@ -1933,9 +1934,9 @@ mod ui_contract_tests {
             .split_once("clicked =>")
             .unwrap()
             .0;
-        assert!(!apply_button.contains("!root.performance-restore-available"));
+        assert!(!apply_button.contains("!root.performance-snapshot-available"));
         assert!(apply_button.contains(
-            "enabled: !root.performance-busy\n                                    && (root.performance-restore-available\n                                        || root.performance-game-mode-selected\n                                        || root.performance-game-bar-selected\n                                        || root.performance-capture-selected\n                                        || root.performance-power-plan-selected);"
+            "enabled: !root.performance-busy\n                                    && (root.performance-snapshot-available\n                                        || root.performance-game-mode-selected\n                                        || root.performance-game-bar-selected\n                                        || root.performance-capture-selected\n                                        || root.performance-power-plan-selected);"
         ));
         assert!(APP_WINDOW.contains("if root.performance-error != \"\": ScrollView"));
 
@@ -1998,7 +1999,7 @@ mod ui_contract_tests {
         assert!(apply_handler.contains("std::thread::spawn(move ||"));
         assert!(apply_handler.contains("upgrade_in_event_loop"));
         assert!(apply_handler.contains("disable_game_bar_controller,"));
-        assert!(MAIN.contains("performance::query_restore_available()"));
+        assert!(MAIN.contains("performance::query_snapshot_available()"));
         let status_setter = MAIN
             .split_once("fn set_performance_status(ui: &AppWindow, status: PerformanceStatus) {")
             .unwrap()
@@ -2026,12 +2027,22 @@ mod ui_contract_tests {
         assert!(!MAIN.contains("ui.on_restore_performance"));
         assert!(!MAIN.contains("performance::restore()"));
         assert!(!PERFORMANCE.contains("pub fn restore()"));
-        assert!(!apply_handler.contains("ui.get_performance_restore_available()"));
+        assert!(!apply_handler.contains("ui.get_performance_snapshot_available()"));
         assert!(apply_handler
             .contains("let message_key = if selection == PerformanceSelection::default() {"));
         assert!(apply_handler.contains("\"runtime.performance_cleared\""));
         assert!(!apply_handler.contains("\"runtime.performance_restored\""));
         assert!(apply_handler.contains("\"runtime.performance_applied\""));
         assert!(MAIN.contains("ui.set_performance_error(message.clone().into());"));
+    }
+
+    #[test]
+    fn performance_snapshot_availability_has_one_explicit_name() {
+        assert!(!PERFORMANCE.contains("restore_available"));
+        assert!(!MAIN.contains("query_restore_available"));
+        assert!(!APP_WINDOW.contains("performance-restore-available"));
+        assert!(PERFORMANCE.contains("query_snapshot_available"));
+        assert!(MAIN.contains("PerformanceFailureState::SnapshotAvailable"));
+        assert!(APP_WINDOW.contains("performance-snapshot-available"));
     }
 }

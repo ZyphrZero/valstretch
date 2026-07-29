@@ -1,6 +1,6 @@
 # ValStretch 技术文档
 
-本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`。禁用 Monitor 手动路线的实施记录见 [`monitor-disable-route-plan.md`](monitor-disable-route-plan.md)；禁用 Monitor 自动模式的现行契约与待完成实机验收见 [`monitor-disable-auto-mode-plan.md`](monitor-disable-auto-mode-plan.md)。
+本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`；Monitor 自动模式的固定流程、事务合同与待完成实机验收见 [`knowledge_base/11-monitor-auto-contract.md`](knowledge_base/11-monitor-auto-contract.md)，性能优化事务的专题说明见 [`knowledge_base/12-performance-optimization.md`](knowledge_base/12-performance-optimization.md)。
 
 ## 项目定位
 
@@ -23,9 +23,13 @@ valstretch/
 │   └── svg/
 ├── docs/
 │   ├── technical.md
-│   ├── monitor-disable-route-plan.md
-│   ├── monitor-disable-auto-mode-plan.md
-│   └── monitor-disable-route-analysis.md
+│   ├── knowledge_base/
+│   │   ├── README.md
+│   │   ├── 11-monitor-auto-contract.md
+│   │   └── 12-performance-optimization.md
+│   └── knowledge_user/
+│       ├── README.md
+│       └── 11-performance-optimization.md
 ├── scripts/
 │   └── release.cmd
 ├── ui/
@@ -45,11 +49,15 @@ valstretch/
     ├── monitor_device.rs
     ├── custom_resolution.rs
     ├── amd_adl.rs
+    ├── amd_adlx.rs
     ├── driver_modes.rs
+    ├── driver_mode_hotkeys.rs
     ├── manual_display_state.rs
     ├── nvapi.rs
+    ├── nvidia_app.rs
     ├── runtime_log.rs
     ├── scaling.rs
+    ├── performance.rs
     ├── sensitivity.rs
     ├── settings.rs
     ├── i18n.rs
@@ -83,7 +91,7 @@ valstretch/
 
 `ui/components.slint::Tips` 只绘制问号触发器，并在悬浮时通过 `absolute-position` 把窗口坐标、标题、正文和卡片尺寸发布到 `TipsOverlayState`。提示卡不在各个页面、布局行或重复列表中就地绘制，因为 Slint 的 `z` 只在当前父级的 stacking context 内生效，局部提高 `z` 仍可能被后声明的兄弟区域覆盖。
 
-`ui/app-window.slint::AppWindow` 在所有页面和 `Dialog` 之后只声明一个 `TipsOverlay`。该组件是 Tips 卡片的唯一绘制面，使用窗口坐标和根级最高层级，因此所有使用点具有一致的覆盖行为。新增 Tips 时只配置触发器的文案、`popup-x`、`popup-width` 和必要的 `popup-height`；禁止复制提示卡、添加页面级局部 `z` 修补或改用原生 `PopupWindow`。不要给 `absolute-position` 添加 `changed` 监听：Slint 1.16 初始化该 change tracker 时会在读取窗口位置与解析 item geometry 之间形成属性递归；触发器应在 hover 开始时读取当前窗口坐标。`src/lib.rs::ui_contract_tests::tips_use_one_window_level_overlay_above_every_sibling` 锁定唯一 overlay、窗口坐标、层级关系和这项运行时约束。
+`ui/app-window.slint::AppWindow` 在所有页面和 `Dialog` 之后只声明一个 `TipsOverlay`。该组件是 Tips 卡片的唯一绘制面，使用窗口坐标和根级最高层级，因此所有使用点具有一致的覆盖行为。新增 Tips 时只配置触发器的文案、`popup-x`、`popup-width` 和必要的 `popup-height`；禁止复制提示卡、添加页面级局部 `z` 修补或改用原生 `PopupWindow`。不要给 `absolute-position` 添加 `changed` 监听：当前已验证的 Slint 路径会在 change tracker 读取窗口位置与解析 item geometry 之间形成属性递归；触发器应在 hover 开始时读取当前窗口坐标。`src/lib.rs::ui_contract_tests::tips_use_one_window_level_overlay_above_every_sibling` 锁定唯一 overlay、窗口坐标、层级关系和这项运行时约束。
 
 Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回后由 Rust 安装，但部分依赖隐式文本尺寸的绑定会在构造期间先求值。`t()` / `ta()` 因此必须依赖初始为 `false` 的 `translations-ready`；`src/main.rs` 安装 `on_translate` handler 后立即把它设为 `true`，统一使全部翻译绑定重新求值。不能删除这道初始化屏障，否则高级设置中的 `AdvancedSectionLabel` / `AdvancedHintText` 等组件可能缓存空文本，只剩控件和分隔线。
 
@@ -103,7 +111,7 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 
 该实现是软件渲染约束下的性能边界：定时器内禁止重新生成、复制或设置 `Image`，只能更新透明度进度。Slint 必须保持 `1.17.1` 或更高的已验证版本；该版本修复了透明窗口 `take_snapshot()` 丢失 alpha 的问题。不得重新用 `make_opaque()` 覆盖快照 alpha，否则无边框四角会在过渡期间变成矩形；也不要改回逐帧 CPU alpha 蒙版，以免 UI 线程持续分配并替换整窗位图。`src/lib.rs::ui_contract_tests::theme_crossfade_reuses_one_snapshot_at_120_fps` 锁定单截图、`8ms` 调度、透明度绘制和动画循环不换图，`src/main.rs::icon_button_software_renderer_tests::software_renderer_animates_spinner_and_preserves_transparent_snapshot_alpha` 则实际验证透明角为 alpha 0、已绘制客户区为 alpha 255。
 
-### 主窗口装饰与 Win10/Win11 兼容
+### 主窗口无边框与 Win10/Win11 兼容
 
 主窗口永久使用无边框模式。Slint 固定 `no-frame: true`，winit 在创建标题为 `ValStretch` 的 HWND 时固定应用 `WindowAttributes::with_decorations(false)` 和 `with_resizable(false)`；设置、UI 和运行时均不存在原生标题栏模式或装饰切换入口。禁止调用 `Window::set_decorations()`、`SetWindowRgn`、DWM 圆角或手工改写 `WS_*`，避免 Win10/Win11 非客户区重算差异破坏 software renderer 的局部重绘缓存。
 
@@ -124,7 +132,7 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 
 首次应用流程为“保存快照 → 写入所选设置 → 逐项复检 → 返回完整状态”。写入或复检失败时立即逆序恢复；回滚也失败则保留快照，并合并报告应用与回滚错误。已有快照时允许用户调整勾选组合，后端必须先按旧快照完整写回并删除旧事务，再为新组合执行一次完整的首次应用；禁止直接覆盖旧快照。旧组合写回失败时停止，不得继续应用新组合；新组合失败时沿用其自身快照和回滚语义。取消全部项目并点击“应用所选”时只写回旧快照并结束事务，不建立新快照。任一项写回失败都保留快照供再次点击“应用所选”重试，全部写回且复检成功后才删除快照。即使读取当前系统状态失败，UI 也会单独验证快照并保持“应用所选”可用。查询和应用必须在 `std::thread::spawn` 中执行，禁止阻塞 Slint 事件线程。
 
-性能页是与高级设置互斥的独立二级页面。外层只有一个页面卡片，四个项目必须使用无背景、无边框的分隔行，禁止嵌套卡片；底部只提供“应用所选”，不得重新增加独立恢复按钮。四个开关的 `selected` 都表示待应用的优化草稿，后端 `managed_selection` 同步到独立的 `applied` 属性表示上一次成功应用的组合，两者不得复用；拨动开关不得在应用成功前改变状态文字、图标或颜色。状态标签只读取实际系统状态，绿色强调仅在 `applied` 包含该项目且实际状态符合优化目标时显示。各行必须使用与对应 Windows 状态一致的专属标签，禁止用“已生效/未生效”暗示该状态一定由 ValStretch 写入。内部写回只精确使用快照原值：若某项原值已符合优化条件，取消该项后状态标签仍应如实显示该系统状态，不得为迎合开关状态而反向写入或伪报未生效。该页面不在启动时修改系统，也不停止服务、不设置进程 affinity、不注入游戏进程。
+性能页是与高级设置互斥的独立二级页面。外层只有一个页面卡片，四个项目必须使用无背景、无边框的分隔行，禁止嵌套卡片；底部只提供“应用所选”，不得重新增加独立恢复按钮。四个开关的 `selected` 都表示待应用的优化草稿，后端 `managed_selection` 同步到独立的 `applied` 属性表示上一次成功应用的组合，两者不得复用；成功查询时快照存在性只由 `managed_selection.is_some()` 派生，系统状态读取失败时才调用 `query_snapshot_available()` 保留重试入口。拨动开关不得在应用成功前改变状态文字、图标或颜色。状态标签只读取实际系统状态，绿色强调仅在 `applied` 包含该项目且实际状态符合优化目标时显示。各行必须使用与对应 Windows 状态一致的专属标签，禁止用“已生效/未生效”暗示该状态一定由 ValStretch 写入。内部写回只精确使用快照原值：若某项原值已符合优化条件，取消该项后状态标签仍应如实显示该系统状态，不得为迎合开关状态而反向写入或伪报未生效。该页面不在启动时修改系统，也不停止服务、不设置进程 affinity、不注入游戏进程。
 
 ## 配置处理
 
@@ -347,11 +355,11 @@ Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `M
 3. **桌面模式**：切换驱动模式前只在第一次保存完整原模式；后续切换不覆盖。Monitor 开启、APP 正常退出或崩溃恢复都不会自动改回桌面分辨率。用户只能点击“恢复原始分辨率”按完整快照恢复并清理记录；应用不提供将当前模式重设为原始模式或直接清除快照的入口。恢复失败必须明确报错，不按分辨率大小或所谓原生模式猜测新的恢复基准。
 4. **全局快捷键**：每个已创建或登记的可应用模式最多绑定一个快捷键，绑定通过稳定模式 ID 跟随模式，不受拖动排序、刷新目录或重启影响。快捷键触发与列表“应用”按钮复用 `manual_display_state::switch_primary_mode(mode_id, active_transaction_id)`，只切换主显示器的分辨率、色深和刷新率并维护原模式快照，不改写 VALORANT ini，也不提交 NVIDIA 缩放设置。存在手动 Monitor journal 时，只有当前进程持有的活动 handle 与 journal 事务 ID 一致且阶段为 `Active` 才允许切换；遗留、错配和阶段异常全部明确拒绝。
 
-`EnumDisplaySettingsW` 返回的 Windows/PC 模式只作为创建时的隐藏查重来源，不会在刷新时全量展示。用户在 ValStretch 中选择预设时，若 Windows 已有相同宽高、色深和刷新率的模式，则验证其精确 `DEVMODEW` 可应用并把这一项登记到驱动模式目录，不再向 NVAPI/ADL 重复提交 custom mode；未被用户选择的其他 PC 模式不进入目录。复用项应用时直接切换已验证的精确 Windows `DEVMODEW`，不进入只适用于 NVIDIA/AMD custom catalog 的发布流程；从 ValStretch 列表移除时只注销引用，不删除驱动中的实际模式。UI 将这些可操作项统一列在“可应用分辨率”下；默认按创建/登记顺序倒序排列，最新模式在顶部，用户拖拽后的顺序写入独立状态文件并跨刷新、重启保留，之后新增模式仍自动插到顶部。当前主显示器的宽高和刷新率与某项一致时，该项显示“使用中”标识，刷新率匹配允许 `0.05Hz` 的驱动上报误差。标记为“使用中”的项会同时禁用应用和删除按钮，删除 API 也会在刷新主显示器状态后拒绝删除或注销当前模式。
+`EnumDisplaySettingsW` 返回的 Windows/PC 模式只作为创建时的隐藏查重来源，不会在刷新时全量展示。用户在 ValStretch 中选择预设时，若 Windows 已有相同宽高、色深和刷新率的模式，则验证其精确 `DEVMODEW` 可应用并把这一项登记到驱动模式目录，不再向 NVAPI/ADL 重复提交驱动自定义 timing；未被用户选择的其他 PC 模式不进入目录。复用项应用时直接切换已验证的精确 Windows `DEVMODEW`，不进入只适用于 NVIDIA/AMD 厂商目录的发布流程；从 ValStretch 列表移除时只注销引用，不删除驱动中的实际模式。UI 将这些可操作项统一列在“可应用分辨率”下；默认按创建/登记顺序倒序排列，最新模式在顶部，用户拖拽后的顺序写入独立状态文件并跨刷新、重启保留，之后新增模式仍自动插到顶部。当前主显示器的宽高和刷新率与某项一致时，该项显示“使用中”标识，刷新率匹配允许 `0.05Hz` 的驱动上报误差。标记为“使用中”的项会同时禁用应用和删除按钮，删除 API 也会在刷新主显示器状态后拒绝删除或注销当前模式。
 
 驱动模式 registry 以 GPU vendor 与 GDI 显示源名作为归属范围；`monitorDevicePath` 只保留为诊断元数据，不参与模式归属判断。禁用 Monitor devnode 时 Windows 会把活动 CCD target 的 `monitorDevicePath` 暂时清空，但 adapter LUID、source ID、target ID、GDI 显示源和驱动模式目录保持不变，因此禁用/开启 Monitor 不得让同一显示源下已登记的模式消失、失去所有权或被重复登记。不同 GDI 显示源的登记项仍严格隔离。
 
-手动 Monitor 事务在正常退出、`Drop` 和 watchdog 中都会尝试开启本次禁用的 Monitor；其桌面快照仍只由用户显式恢复。自动 Monitor 事务则在游戏退出、停止、退出和 watchdog 恢复中先逆序启用 Monitor，再恢复本周期的完整原始桌面模式。两种路线的 custom mode 都长期保留，退出时不删除；删除只能由用户显式触发。删除 ValStretch 未登记所有权的外部模式前，UI 必须再次确认。
+手动 Monitor 事务在正常退出、`Drop` 和 watchdog 中都会尝试开启本次禁用的 Monitor；其桌面快照仍只由用户显式恢复。自动 Monitor 事务则在游戏退出、停止、退出和 watchdog 恢复中先逆序启用 Monitor，再恢复本周期的完整原始桌面模式。两种路线的驱动自定义模式都长期保留，退出时不删除；删除只能由用户显式触发。删除 ValStretch 未登记所有权的外部模式前，UI 必须再次确认。
 
 全局快捷键支持逻辑主键 `A-Z`、主键盘 `0-9`、`F1-F24` 及常用 OEM 标点键（`` ` - = [ ] \ ; ' , . / ``），修饰键可使用 `Ctrl`、`Alt`、`Shift`、`Win`，也允许无修饰键。字母通过 winit 的 `key_without_modifiers()` 按当前键盘布局解析，数字、功能键与标点按主键盘物理位置识别；例如 `{`、`|`、`<`、`>`、`?` 分别规范化为 `Shift + [`、`Shift + \`、`Shift + ,`、`Shift + .`、`Shift + /`，与 Windows `RegisterHotKey` 的 VK 语义保持一致。托盘的 message-only 窗口统一附加 `MOD_NOREPEAT`，在 `WM_HOTKEY` 中按消息携带的修饰键与 VK 匹配当前稳定模式 ID，再发送回 Slint 主线程；因此已排队的旧注册 ID 不会在集合更新后误触发其他模式，主窗口最小化、隐藏到托盘或游戏位于前台时仍能处理。仅当 ValStretch 运行且 `resolution_route = 1` 时注册快捷键，切换到原有路线或退出时全部注销。打开录入弹窗会临时注销本应用的快捷键，取消后恢复原集合；保存采用原子更新，任一新组合注册失败时撤销新集合并恢复旧集合，只有 Windows 注册成功后才更新持久化状态。应用内重复组合或被系统/其他程序占用的组合不会覆盖旧绑定。
 
@@ -543,7 +551,7 @@ monitor_auto_target_mode_id  # 用户明确选择的稳定驱动模式 ID
 monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms，范围 100..=30000ms
 ```
 
-旧版本写入的 `monitor_auto_region` 仍保留在严格设置 schema 中，避免现有设置文件出现未知字段。加载器继续接受并校验历史值，但不会把它传入 Slint；UI、开启门禁和运行时选路均不读取它，下一次正常 UI 设置持久化时统一写回 `0`。目标 ID 首次升级默认为空，不从旧宽高或现有同尺寸模式推断。引导停留时间缺失时补齐为 `3000ms`，UI 以 `100ms` 为步进调整，自动模式运行期间锁定。已保存的路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，加载时会关闭 `auto_mode` 并回写；应用启动恢复自动状态时还会重新执行管理员、配置、模式和事务预检，失败后同样关闭并保存。
+旧开发版写入的 `borderless_window` 和 `monitor_auto_region` 都是已删除字段。加载器在严格未知字段检查前一次性移除它们并原子回写；当前 `Settings`、校验、UI 和 `current_settings()` 均不再包含这两个字段。目标 ID 首次升级默认为空，不从旧宽高或现有同尺寸模式推断。引导停留时间缺失时补齐为 `3000ms`，UI 以 `100ms` 为步进调整，自动模式运行期间锁定。已保存的路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，加载时会关闭 `auto_mode` 并回写；应用启动恢复自动状态时还会重新执行管理员、配置、模式和事务预检，失败后同样关闭并保存。
 
 开机自启动由 `launch_at_startup` 和 `startup_minimized_to_tray` 控制。`src/main.rs::set_launch_at_startup()` 将带引号的当前 exe 完整路径写到 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch`，托盘静默启动时追加 `/silent`。启用时还会删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\ValStretch`，清除用户此前在任务管理器“启动应用”留下的禁用标记；仅重写 Run 项不足以覆盖该标记。
 

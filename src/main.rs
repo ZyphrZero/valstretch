@@ -754,10 +754,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let weak = ui.as_weak();
             std::thread::spawn(move || {
                 let result = performance::query_status();
-                let restore_availability = result
+                let snapshot_availability = result
                     .as_ref()
                     .err()
-                    .map(|_| performance::query_restore_available());
+                    .map(|_| performance::query_snapshot_available());
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_performance_busy(false);
                     match result {
@@ -766,13 +766,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             push_log(&ui, &t(&ui, "runtime.performance_refreshed"));
                         }
                         Err(error) => {
-                            let error = match restore_availability {
+                            let error = match snapshot_availability {
                                 Some(Ok(available)) => {
-                                    ui.set_performance_restore_available(available);
+                                    ui.set_performance_snapshot_available(available);
                                     error
                                 }
                                 Some(Err(availability_error)) => error.context(format!(
-                                    "同时检查性能优化恢复快照失败: {availability_error:#}"
+                                    "同时检查性能优化快照失败: {availability_error:#}"
                                 )),
                                 None => error,
                             };
@@ -3031,11 +3031,12 @@ fn report_driver_mode_error(ui: &AppWindow, key: &str, error: &anyhow::Error) {
 }
 
 fn set_performance_status(ui: &AppWindow, status: PerformanceStatus) {
+    let snapshot_available = status.managed_selection.is_some();
     ui.set_performance_game_mode_active(status.game_mode_enabled);
     ui.set_performance_game_bar_disabled_active(status.game_bar_controller_disabled);
     ui.set_performance_capture_disabled_active(status.capture_disabled);
     ui.set_performance_power_plan_active(status.high_performance_power_plan);
-    ui.set_performance_restore_available(status.restore_available);
+    ui.set_performance_snapshot_available(snapshot_available);
     let applied = status.managed_selection.unwrap_or_default();
     ui.set_performance_game_mode_applied(applied.game_mode);
     ui.set_performance_game_bar_applied(applied.disable_game_bar_controller);
@@ -3050,18 +3051,16 @@ fn set_performance_status(ui: &AppWindow, status: PerformanceStatus) {
 
 enum PerformanceFailureState {
     Status(PerformanceStatus),
-    RestoreAvailable(bool),
+    SnapshotAvailable(bool),
 }
 
 fn query_performance_after_failure() -> anyhow::Result<PerformanceFailureState> {
     match performance::query_status() {
         Ok(status) => Ok(PerformanceFailureState::Status(status)),
-        Err(status_error) => performance::query_restore_available()
-            .map(PerformanceFailureState::RestoreAvailable)
+        Err(status_error) => performance::query_snapshot_available()
+            .map(PerformanceFailureState::SnapshotAvailable)
             .map_err(|availability_error| {
-                status_error.context(format!(
-                    "同时检查性能优化恢复快照失败: {availability_error:#}"
-                ))
+                status_error.context(format!("同时检查性能优化快照失败: {availability_error:#}"))
             }),
     }
 }
@@ -3076,12 +3075,12 @@ fn merge_performance_failure_state(
             set_performance_status(ui, status);
             error
         }
-        Some(Ok(PerformanceFailureState::RestoreAvailable(available))) => {
-            ui.set_performance_restore_available(available);
+        Some(Ok(PerformanceFailureState::SnapshotAvailable(available))) => {
+            ui.set_performance_snapshot_available(available);
             error
         }
         Some(Err(refresh_error)) => error.context(format!(
-            "操作失败后重新读取系统状态与恢复快照也失败: {refresh_error:#}"
+            "操作失败后重新读取系统状态与性能优化快照也失败: {refresh_error:#}"
         )),
         None => error,
     }
@@ -4638,7 +4637,6 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         config_root_intl: ui.get_config_root_intl().to_string(),
         config_region: ui.get_config_region(),
         manual_config_region: ui.get_manual_config_region(),
-        monitor_auto_region: 0,
         monitor_auto_target_mode_id: ui.get_monitor_auto_target_mode_id().to_string(),
         monitor_auto_guide_delay_ms: ui.get_monitor_auto_guide_delay_ms() as u32,
         width: ui.get_target_width() as u32,
