@@ -778,9 +778,9 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn theme_crossfade_reuses_one_snapshot_at_120_fps() {
+    fn theme_crossfade_is_brief_and_reuses_one_snapshot_at_120_fps() {
         assert!(
-            MAIN.contains("const THEME_CROSSFADE_DURATION: Duration = Duration::from_millis(280);")
+            MAIN.contains("const THEME_CROSSFADE_DURATION: Duration = Duration::from_millis(160);")
         );
         assert!(MAIN.contains("const THEME_CROSSFADE_FRAME: Duration = Duration::from_millis(8);"));
         assert!(APP_WINDOW.contains("in-out property <float> theme-transition-progress: 0.0;"));
