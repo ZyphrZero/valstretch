@@ -78,6 +78,110 @@ component AdvancedHintText inherits Text {
     wrap: word-wrap;
 }
 
+component PerformanceOptionRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <string> active-label;
+    in property <string> inactive-label;
+    in property <bool> active: false;
+    in-out property <bool> selected: true;
+    in property <bool> enabled: true;
+
+    height: 68px;
+    background: transparent;
+    opacity: root.enabled ? 1.0 : 0.62;
+    animate opacity { duration: Theme.motion-120; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-top: 5px;
+        padding-bottom: 5px;
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 10px;
+
+        Rectangle {
+            width: 28px;
+            height: 28px;
+            border-radius: 14px;
+            background: root.active ? Theme.success-bg : Theme.control-inset;
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.active ? "\u{E73E}" : "\u{E946}";
+                color: root.active ? Theme.success : Theme.text-muted;
+                font-family: Theme.icon-font;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            Text {
+                height: 18px;
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: Theme.fs-body;
+                font-weight: 700;
+                font-family: Theme.font-family;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.description;
+                color: Theme.text-muted;
+                font-size: Theme.fs-tiny;
+                font-family: Theme.font-family;
+                wrap: word-wrap;
+                height: 28px;
+            }
+        }
+
+        VerticalLayout {
+            width: 66px;
+            alignment: center;
+            spacing: 5px;
+            ToggleSwitch {
+                track-width: 38px;
+                track-height: 20px;
+                checked <=> root.selected;
+                enabled: root.enabled;
+            }
+            Rectangle {
+                width: 66px;
+                height: 18px;
+                border-radius: 9px;
+                background: root.active ? Theme.success-bg : Theme.control-inset;
+
+                Text {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    height: 100%;
+                    text: root.active ? root.active-label : root.inactive-label;
+                    color: root.active ? Theme.success : Theme.text-muted;
+                    font-size: Theme.fs-tiny;
+                    font-weight: 700;
+                    font-family: Theme.font-family;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
 component DragHandleDot inherits Rectangle {
     in property <color> dot-color;
 
@@ -195,8 +299,9 @@ export component AppWindow inherits Window {
 
     // 小面板：固定窄宽；主页保持紧凑，进入「高级设置」二级页面 / 弹窗时切到稍高的紧凑尺寸（非长条）。
     // 注意：Window 的 height 绑定无法驱动 OS 窗口缩放，实际缩放由 Rust 经 resize-panel 回调 set_size 完成。
-    property <bool> driver-manager-visible: !root.advanced-page && root.resolution-route == 1;
-    property <bool> expanded: root.advanced-page || root.about-visible || root.disclaimer-visible || root.driver-manager-visible;
+    property <bool> secondary-page: root.advanced-page || root.performance-page;
+    property <bool> driver-manager-visible: !root.secondary-page && root.resolution-route == 1;
+    property <bool> expanded: root.secondary-page || root.about-visible || root.disclaimer-visible || root.driver-manager-visible;
     preferred-width: 400px;
     min-width: 400px;
     max-width: 400px;
@@ -421,6 +526,20 @@ export component AppWindow inherits Window {
 
     // ---- 二级页面：是否处于「高级设置」页（内部） ----
     property <bool> advanced-page: false;
+    // ---- 二级页面：Windows 性能优化 ----
+    property <bool> performance-page: false;
+    in-out property <bool> performance-busy: false;
+    in-out property <bool> performance-game-mode-active: false;
+    in-out property <bool> performance-capture-disabled-active: false;
+    in-out property <bool> performance-power-plan-active: false;
+    in-out property <bool> performance-restore-available: false;
+    in-out property <string> performance-error: "";
+    property <bool> performance-game-mode-selected: true;
+    property <bool> performance-capture-selected: true;
+    property <bool> performance-power-plan-selected: true;
+    callback refresh-performance();
+    callback apply-performance(bool, bool, bool);
+    callback restore-performance();
     // ---- 主页视图：0=自动 1=手动（仅切换显示哪组控件，手动操作藏在「手动」标签后） ----
     in-out property <int> mode: 0;
     // ---- 主题设置（同步到 Theme 全局，供 Rust 持久化） ----
@@ -453,6 +572,8 @@ export component AppWindow inherits Window {
     // 内容若再水平侧滑会方向冲突，故移除 main-x/settings-x 横向位移，只保留 opacity 淡入。
     property <float> settings-opacity: root.advanced-page ? 1.0 : 0.0;
     animate settings-opacity { duration: Theme.motion-200; easing: ease-out; }
+    property <float> performance-opacity: root.performance-page ? 1.0 : 0.0;
+    animate performance-opacity { duration: Theme.motion-200; easing: ease-out; }
     // ---- 运行日志显示开关（默认关闭，不显示日志窗口） ----
     in-out property <bool> show-log: false;
     // ---- 启动 / 托盘设置 ----
@@ -617,12 +738,19 @@ export component AppWindow inherits Window {
     }
     changed advanced-page => {
         if (root.advanced-page) {
+            root.performance-page = false;
             if (root.scaling-vendor == 1) {
                 root.sync-scaling-settings();
                 root.sync-scaling-override();
             } else if (root.scaling-vendor == 2) {
                 root.sync-amd-scaling-settings();
             }
+        }
+    }
+    changed performance-page => {
+        if (root.performance-page) {
+            root.advanced-page = false;
+            root.refresh-performance();
         }
     }
     changed disclaimer-seen => { root.persist-settings(); }
@@ -765,20 +893,26 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 0;
                         alignment: center;
                         // 主页显示 VALORANT 品牌红 Logo（SVG 着色 #ff4655）。
-                        if !root.advanced-page: Image {
+                        if !root.secondary-page: Image {
                             width: 16px;
                             height: 16px;
                             image-fit: contain;
                             source: @image-url("../assets/logo/valorant.svg");
                         }
-                        if root.advanced-page: IconButton {
+                        if root.secondary-page: IconButton {
                             icon: "\u{E72B}";
-                            clicked => { root.advanced-page = false; }
+                            label: root.t("performance.back");
+                            clicked => {
+                                root.advanced-page = false;
+                                root.performance-page = false;
+                            }
                         }
                     }
                     // 标题（二级页显示该页页名）
                     Text {
-                        text: root.advanced-page ? root.t("title.advanced_settings") : "ValStretch";
+                        text: root.advanced-page
+                            ? root.t("title.advanced_settings")
+                            : (root.performance-page ? root.t("performance.title") : "ValStretch");
                         color: Theme.text-primary;
                         font-size: Theme.fs-body;
                         font-weight: 600;
@@ -807,11 +941,26 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if !root.advanced-page: VerticalLayout {
+                        if !root.secondary-page: VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: "\u{E945}";
+                                label: root.t("performance.title");
+                                clicked => {
+                                    root.advanced-page = false;
+                                    root.performance-page = true;
+                                }
+                            }
+                        }
+                        if !root.secondary-page: VerticalLayout {
                             alignment: center;
                             IconButton {
                                 icon: "\u{E713}";
-                                clicked => { root.advanced-page = true; }
+                                label: root.t("title.advanced_settings");
+                                clicked => {
+                                    root.performance-page = false;
+                                    root.advanced-page = true;
+                                }
                             }
                         }
                         VerticalLayout {
@@ -860,7 +1009,7 @@ export component AppWindow inherits Window {
                     spacing: 12px;
 
                 // —— 自动 / 手动 视图切换（仅主页显示；手动操作藏在「手动」后） ——
-                if !root.advanced-page: SegmentedTabs {
+                if !root.secondary-page: SegmentedTabs {
                     options: root.mode-options;
                     current: root.mode;
                     disabled-index: root.monitor-auto-locked ? 1 : -1;
@@ -868,7 +1017,7 @@ export component AppWindow inherits Window {
                 }
 
                 // —— 区服配置状态（自动页只读展示；手动页可切换当前操作区服） ——
-                if !root.advanced-page && root.resolution-route == 0: RegionStatusSwitch {
+                if !root.secondary-page && root.resolution-route == 0: RegionStatusSwitch {
                     current: root.manual-config-region;
                     selectable: root.mode == 1;
                     options: root.config-region-options;
@@ -880,7 +1029,7 @@ export component AppWindow inherits Window {
                 }
 
                 // —— 目标分辨率（标签 + 预设，仅主页显示） ——
-                if !root.advanced-page && root.resolution-route == 0: VerticalLayout {
+                if !root.secondary-page && root.resolution-route == 0: VerticalLayout {
                     spacing: 8px;
                     FieldLabel { text: root.t("home.target_resolution"); }
                     HorizontalLayout {
@@ -895,7 +1044,7 @@ export component AppWindow inherits Window {
                 }
 
                 // —— 显示分辨率（标签 + 状态卡：当前 → 目标，仅主页显示） ——
-                if !root.advanced-page && root.resolution-route == 0: VerticalLayout {
+                if !root.secondary-page && root.resolution-route == 0: VerticalLayout {
                     spacing: 8px;
                     FieldLabel { text: root.t("home.display_resolution"); }
                     Rectangle {
@@ -975,16 +1124,16 @@ export component AppWindow inherits Window {
                                             font-weight: 700;
                                             font-family: Theme.font-family;
                                             vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
+                }
+            }
+        }
+    }
+}
                 }
 
                 // —— 自动视图：自动拉伸状态卡（保留标题 / 状态层级，仅压缩外部留白） ——
-                if !root.advanced-page && root.resolution-route == 0 && root.mode == 0: Rectangle {
+                if !root.secondary-page && root.resolution-route == 0 && root.mode == 0: Rectangle {
                     height: 58px;
                     border-radius: Theme.radius-lg;
                     background: root.auto-mode
@@ -1056,7 +1205,7 @@ export component AppWindow inherits Window {
 
                 // —— 手动视图：大号「手动应用」+ 方形「恢复」（仅主页显示） ——
                 // 手动按钮保持紧凑高度，减少上下留白。
-                if !root.advanced-page && root.resolution-route == 0 && root.mode == 1: Rectangle {
+                if !root.secondary-page && root.resolution-route == 0 && root.mode == 1: Rectangle {
                     height: 52px;
 
                     HorizontalLayout {
@@ -1919,7 +2068,7 @@ export component AppWindow inherits Window {
                 }
 
                     // 主页底部弹性留白，使内容顶部对齐（随主页 if 一起出现/移除）。
-                    if !root.advanced-page && !root.driver-manager-visible: Rectangle { vertical-stretch: 1; }
+                    if !root.secondary-page && !root.driver-manager-visible: Rectangle { vertical-stretch: 1; }
                 }
                 // ===== 「高级设置」二级页面（overlay：绝对铺满内容区，覆盖主页之上） =====
                 // 进入时先立即可见，让 opacity 有机会从 0 淡入；退出时等淡出接近完成再移除，
@@ -2580,6 +2729,158 @@ export component AppWindow inherits Window {
                                 if root.show-log: SelectableLogView {
                                     height: 130px;
                                     text: root.log-text;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ===== Windows 性能优化二级页面 =====
+                // 外层是页面唯一卡片；各优化项使用无背景、无边框的行，避免卡片嵌套。
+                Rectangle {
+                    x: 14px;
+                    y: 14px;
+                    width: parent.width - 28px;
+                    height: parent.height - 28px;
+                    visible: root.performance-page || root.performance-opacity > 0.01;
+                    opacity: root.performance-opacity;
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface-inset;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            height: 42px;
+                            spacing: 10px;
+
+                            Rectangle {
+                                width: 30px;
+                                height: 30px;
+                                border-radius: 15px;
+                                background: root.performance-busy ? Theme.accent-soft : Theme.success-bg;
+
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: root.performance-busy ? "\u{E895}" : "\u{E9D9}";
+                                    color: root.performance-busy ? Theme.accent : Theme.success;
+                                    font-family: Theme.icon-font;
+                                    font-size: 14px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: root.performance-busy
+                                        ? root.t("performance.busy")
+                                        : (root.performance-restore-available
+                                            ? root.t("performance.status_restore_available")
+                                            : root.t("performance.status_ready"));
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-body;
+                                    font-weight: 700;
+                                    font-family: Theme.font-family;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: root.t("performance.status_hint");
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-tiny;
+                                    font-family: Theme.font-family;
+                                    overflow: elide;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                RefreshIconButton {
+                                    busy: root.performance-busy;
+                                    label: root.t("performance.refresh");
+                                    clicked => { root.refresh-performance(); }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border; }
+
+                        PerformanceOptionRow {
+                            title: root.t("performance.game_mode");
+                            description: root.t("performance.game_mode_hint");
+                            active-label: root.t("performance.active");
+                            inactive-label: root.t("performance.inactive");
+                            active: root.performance-game-mode-active;
+                            selected <=> root.performance-game-mode-selected;
+                            enabled: !root.performance-busy && !root.performance-restore-available;
+                        }
+                        PerformanceOptionRow {
+                            title: root.t("performance.capture");
+                            description: root.t("performance.capture_hint");
+                            active-label: root.t("performance.active");
+                            inactive-label: root.t("performance.inactive");
+                            active: root.performance-capture-disabled-active;
+                            selected <=> root.performance-capture-selected;
+                            enabled: !root.performance-busy && !root.performance-restore-available;
+                        }
+                        PerformanceOptionRow {
+                            title: root.t("performance.power_plan");
+                            description: root.t("performance.power_plan_hint");
+                            active-label: root.t("performance.active");
+                            inactive-label: root.t("performance.inactive");
+                            active: root.performance-power-plan-active;
+                            selected <=> root.performance-power-plan-selected;
+                            enabled: !root.performance-busy && !root.performance-restore-available;
+                        }
+
+                        if root.performance-error != "": ScrollView {
+                            height: 62px;
+                            viewport-width: self.visible-width;
+                            Text {
+                                width: parent.width;
+                                text: root.performance-error;
+                                color: Theme.danger;
+                                font-size: Theme.fs-tiny;
+                                font-family: Theme.font-family;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Rectangle { vertical-stretch: 1; }
+
+                        HorizontalLayout {
+                            height: 34px;
+                            spacing: 8px;
+                            ActionButton {
+                                width: 144px;
+                                text: root.t("performance.restore");
+                                icon: "\u{E777}";
+                                enabled: root.performance-restore-available && !root.performance-busy;
+                                clicked => { root.restore-performance(); }
+                            }
+                            ActionButton {
+                                horizontal-stretch: 1;
+                                kind: "primary";
+                                text: root.t("performance.apply");
+                                icon: "\u{E73E}";
+                                enabled: !root.performance-busy
+                                    && !root.performance-restore-available
+                                    && (root.performance-game-mode-selected
+                                        || root.performance-capture-selected
+                                        || root.performance-power-plan-selected);
+                                clicked => {
+                                    root.apply-performance(
+                                        root.performance-game-mode-selected,
+                                        root.performance-capture-selected,
+                                        root.performance-power-plan-selected,
+                                    );
                                 }
                             }
                         }

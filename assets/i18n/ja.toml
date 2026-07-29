@@ -165,6 +165,25 @@ amd_hdcp_tip = "Controls HDCP for protected video content; changing it requires 
 amd_scaling_settings_hint = "Synced with AMD Software; applying stretch selects Full panel / GPU scaling; HDCP changes require a Windows restart"
 scaling_settings_unavailable = "GPU scaling settings are currently unavailable"
 
+[performance]
+title = "パフォーマンス最適化"
+back = "ホームに戻る"
+game_mode = "Windows ゲーム モード"
+game_mode_hint = "ゲームを優先し、バックグラウンド処理の影響を減らします"
+capture = "バックグラウンド録画を無効化"
+capture_hint = "Game DVR とバックグラウンド録画の負荷を無効にします"
+power_plan = "高パフォーマンス電源プラン"
+power_plan_hint = "省電力ポリシーによるパフォーマンス制限を防ぎます"
+active = "有効"
+inactive = "無効"
+refresh = "状態を更新"
+apply = "選択項目を適用"
+restore = "元の設定に戻す"
+status_ready = "最適化項目を選択"
+status_restore_available = "元の設定を保存済み"
+status_hint = "スイッチは適用項目、右のラベルは現在の状態です"
+busy = "システム設定を更新中…"
+
 [about]
 version_prefix = "バージョン v"
 description = "VALORANT で真のストレッチ解像度を設定するための小さなツールです。ゲーム設定を更新し、ゲームの起動/終了時に自動的にデスクトップ解像度を切り替えます。"
@@ -321,6 +340,13 @@ driver_hotkey_register_failed = "グローバルホットキー登録の更新�
 driver_hotkey_remove_failed = "解像度ホットキーの削除に失敗しました: {0}"
 original_display_restored = "元のデスクトップモード {0}x{1} を復元しました。"
 original_display_restore_failed = "元のデスクトップモードの復元に失敗しました: {0}"
+
+performance_refreshed = "Windows パフォーマンス最適化の状態を更新しました。"
+performance_refresh_failed = "パフォーマンス最適化の状態更新に失敗しました: {0}"
+performance_applied = "選択した最適化を適用し、復元用に元の設定を保存しました。"
+performance_apply_failed = "パフォーマンス最適化の適用に失敗しました: {0}"
+performance_restored = "最適化前の Windows 設定に戻しました。"
+performance_restore_failed = "元のパフォーマンス設定の復元に失敗しました: {0}"
 
 [monitor]
 started = "自動モニターが開始されました。目標解像度: {0}x{1}。{2}ms ごとにプロセス {3} を確認しています。"

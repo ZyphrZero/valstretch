@@ -33,6 +33,7 @@ use vs::monitor_disable_auto::{
     MonitorDisableAutoPhase,
 };
 use vs::monitor_disable_route::{self, ActiveMonitorDisableRoute};
+use vs::performance::{self, PerformanceSelection, PerformanceStatus};
 use vs::runtime_log::{self, RuntimeLogBuffer, RuntimeLogEntry, UI_MIRROR_TARGET};
 use vs::scaling::{
     self, AmdScalingMethod, AmdScalingSettings, NvidiaScalingSettings, ScalingDevice,
@@ -694,6 +695,138 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     push_log(&ui, &t(&ui, startup_key));
     drain_runtime_logs(&ui, &runtime_logs);
     let _runtime_log_timer = start_runtime_log_timer(&ui, runtime_logs);
+
+    // ---- Windows 性能优化：查询、应用与恢复均在后台线程执行 ----
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_refresh_performance(move || {
+            let ui = ui_weak.unwrap();
+            if ui.get_performance_busy() {
+                return;
+            }
+            ui.set_performance_busy(true);
+            ui.set_performance_error("".into());
+            let weak = ui.as_weak();
+            std::thread::spawn(move || {
+                let result = performance::query_status();
+                let restore_availability = result
+                    .as_ref()
+                    .err()
+                    .map(|_| performance::query_restore_available());
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_performance_busy(false);
+                    match result {
+                        Ok(status) => {
+                            set_performance_status(&ui, status);
+                            push_log(&ui, &t(&ui, "runtime.performance_refreshed"));
+                        }
+                        Err(error) => {
+                            let error = match restore_availability {
+                                Some(Ok(available)) => {
+                                    ui.set_performance_restore_available(available);
+                                    error
+                                }
+                                Some(Err(availability_error)) => error.context(format!(
+                                    "同时检查性能优化恢复快照失败: {availability_error:#}"
+                                )),
+                                None => error,
+                            };
+                            report_performance_error(
+                                &ui,
+                                "runtime.performance_refresh_failed",
+                                error,
+                            );
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_apply_performance(move |game_mode, disable_capture, power_plan| {
+            let ui = ui_weak.unwrap();
+            if ui.get_performance_busy() || ui.get_performance_restore_available() {
+                return;
+            }
+            ui.set_performance_busy(true);
+            ui.set_performance_error("".into());
+            let selection = PerformanceSelection {
+                game_mode,
+                disable_capture,
+                high_performance_power_plan: power_plan,
+            };
+            let weak = ui.as_weak();
+            std::thread::spawn(move || {
+                let result = performance::apply(selection);
+                let refreshed_after_error = result
+                    .as_ref()
+                    .err()
+                    .map(|_| query_performance_after_failure());
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_performance_busy(false);
+                    match result {
+                        Ok(status) => {
+                            set_performance_status(&ui, status);
+                            let message = t(&ui, "runtime.performance_applied");
+                            push_log(&ui, &message);
+                            set_status(&ui, &message, ToastKind::Success);
+                        }
+                        Err(error) => {
+                            let error =
+                                merge_performance_failure_state(&ui, error, refreshed_after_error);
+                            report_performance_error(
+                                &ui,
+                                "runtime.performance_apply_failed",
+                                error,
+                            );
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_restore_performance(move || {
+            let ui = ui_weak.unwrap();
+            if ui.get_performance_busy() || !ui.get_performance_restore_available() {
+                return;
+            }
+            ui.set_performance_busy(true);
+            ui.set_performance_error("".into());
+            let weak = ui.as_weak();
+            std::thread::spawn(move || {
+                let result = performance::restore();
+                let refreshed_after_error = result
+                    .as_ref()
+                    .err()
+                    .map(|_| query_performance_after_failure());
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_performance_busy(false);
+                    match result {
+                        Ok(status) => {
+                            set_performance_status(&ui, status);
+                            let message = t(&ui, "runtime.performance_restored");
+                            push_log(&ui, &message);
+                            set_status(&ui, &message, ToastKind::Success);
+                        }
+                        Err(error) => {
+                            let error =
+                                merge_performance_failure_state(&ui, error, refreshed_after_error);
+                            report_performance_error(
+                                &ui,
+                                "runtime.performance_restore_failed",
+                                error,
+                            );
+                        }
+                    }
+                });
+            });
+        });
+    }
 
     // ---- 浏览文件夹 ----
     {
@@ -2922,6 +3055,60 @@ fn apply_saved_original(
 
 fn report_driver_mode_error(ui: &AppWindow, key: &str, error: &anyhow::Error) {
     let message = tr(ui, key, [format!("{error:#}")]);
+    push_log(ui, &format_error_line(ui, &message));
+    set_status(ui, &message, ToastKind::Error);
+}
+
+fn set_performance_status(ui: &AppWindow, status: PerformanceStatus) {
+    ui.set_performance_game_mode_active(status.game_mode_enabled);
+    ui.set_performance_capture_disabled_active(status.capture_disabled);
+    ui.set_performance_power_plan_active(status.high_performance_power_plan);
+    ui.set_performance_restore_available(status.restore_available);
+    ui.set_performance_error("".into());
+}
+
+enum PerformanceFailureState {
+    Status(PerformanceStatus),
+    RestoreAvailable(bool),
+}
+
+fn query_performance_after_failure() -> anyhow::Result<PerformanceFailureState> {
+    match performance::query_status() {
+        Ok(status) => Ok(PerformanceFailureState::Status(status)),
+        Err(status_error) => performance::query_restore_available()
+            .map(PerformanceFailureState::RestoreAvailable)
+            .map_err(|availability_error| {
+                status_error.context(format!(
+                    "同时检查性能优化恢复快照失败: {availability_error:#}"
+                ))
+            }),
+    }
+}
+
+fn merge_performance_failure_state(
+    ui: &AppWindow,
+    error: anyhow::Error,
+    refreshed: Option<anyhow::Result<PerformanceFailureState>>,
+) -> anyhow::Error {
+    match refreshed {
+        Some(Ok(PerformanceFailureState::Status(status))) => {
+            set_performance_status(ui, status);
+            error
+        }
+        Some(Ok(PerformanceFailureState::RestoreAvailable(available))) => {
+            ui.set_performance_restore_available(available);
+            error
+        }
+        Some(Err(refresh_error)) => error.context(format!(
+            "操作失败后重新读取系统状态与恢复快照也失败: {refresh_error:#}"
+        )),
+        None => error,
+    }
+}
+
+fn report_performance_error(ui: &AppWindow, key: &str, error: anyhow::Error) {
+    let message = tr(ui, key, [format!("{error:#}")]);
+    ui.set_performance_error(message.clone().into());
     push_log(ui, &format_error_line(ui, &message));
     set_status(ui, &message, ToastKind::Error);
 }

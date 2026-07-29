@@ -72,6 +72,7 @@ valstretch/
 - `src/manual_display_state.rs`：保存首次手动切换前的完整桌面模式，并仅在用户显式操作时恢复。
 - `src/runtime_log.rs`：保留 `env_logger` 终端输出，并把本项目日志同步到应用内运行日志。
 - `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式、缩放设备与覆盖状态。
+- `src/performance.rs`：查询、应用与恢复 Windows 游戏模式、Game DVR / 后台捕获和活动电源计划，并管理性能优化原值快照。
 - `src/sensitivity.rs`：提供 16:9 → 4:3 参考换算，以及同 DPI、同 `cm/360` 口径下基于视角旋转系数的 CS2 / VALORANT 双向灵敏度换算与结果格式化。
 - `src/settings.rs`：设置文件读写、默认值补齐和校验。
 - `src/i18n.rs`：编译期嵌入并加载简体中文、英文、繁体中文（台湾/香港）、日语、韩语和俄语文案资源，按稳定语言索引提供查找与插值。
@@ -101,6 +102,20 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 主窗口明暗切换使用整页交叉淡化。Rust 在切换前只截取一次旧主题画面并将其 alpha 统一为不透明，随后立即同步新主题；Slint 把旧主题截图覆盖在新界面上，Rust 以 `8ms` 间隔更新一个 `theme-transition-progress` 数值，并用 smoothstep 曲线在 `280ms` 内将旧截图淡出。动画期间主题按钮保持不可重复触发，结束后释放截图并恢复控件自身的常规主题动画。
 
 该实现是软件渲染约束下的性能边界：定时器内禁止重新生成、复制或设置 `Image`，只能更新透明度进度。Slint 1.16.1 的 software renderer 在 `combine_clip()` 中忽略圆角参数，因此 `Rectangle { border-radius: ...; clip: true; }` 对子图像实际仍是矩形裁剪；不要用它恢复圆形揭示，也不要改回逐帧 CPU alpha 蒙版。前者会显示方块，后者会在 UI 线程持续分配并替换整窗位图。`src/lib.rs::ui_contract_tests::theme_crossfade_reuses_one_snapshot_at_120_fps` 锁定单截图、`8ms` 调度、透明度绘制和动画循环不换图。
+
+### Windows 性能优化
+
+`src/performance.rs` 只管理三组可明确查询和恢复的 Windows 用户设置：
+
+- 游戏模式：`HKCU\Software\Microsoft\GameBar` 下的 `AllowAutoGameMode=1` 与 `AutoGameModeEnabled=1`。
+- 后台录制：`HKCU\System\GameConfigStore\GameDVR_Enabled=0` 与 `HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR\AppCaptureEnabled=0`。
+- 电源计划：用 `PowerGetActiveScheme` 读取原计划，并用 `PowerSetActiveScheme` 切换到 Windows 内置高性能计划 `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c`。
+
+首次应用前把所选项目的精确原值写入 `%APPDATA%\valstretch\performance-optimization.json`。注册表快照同时记录值是否原本存在，恢复时不存在的值会被删除而不是写入猜测的默认值；未选择的项目不进入快照，也不会被修改。快照使用严格的 version 1 schema，先写独占临时文件、`sync_all`，再原子改名。已有有效快照时拒绝开始新事务，必须先恢复原设置。
+
+应用流程为“保存快照 → 写入所选设置 → 逐项复检 → 返回完整状态”。写入或复检失败时立即逆序恢复；回滚也失败则保留快照，并合并报告应用与恢复错误。显式恢复同样尽力处理全部项目，任一项失败都保留快照供重试，全部写回且复检成功后才删除快照。即使读取当前系统状态失败，UI 也会单独验证快照并保持恢复按钮可用。查询、应用和恢复都必须在 `std::thread::spawn` 中执行，禁止阻塞 Slint 事件线程。
+
+性能页是与高级设置互斥的独立二级页面。外层只有一个页面卡片，三个项目必须使用无背景、无边框的分隔行，禁止嵌套卡片；开关表示“本次纳入应用”，状态标签表示实际系统状态，二者不得混用。该页面不在启动时修改系统，也不停止服务、不设置进程 affinity、不注入游戏进程。
 
 ## 配置处理
 

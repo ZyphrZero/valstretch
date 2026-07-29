@@ -165,6 +165,25 @@ amd_hdcp_tip = "Controls HDCP for protected video content; changing it requires 
 amd_scaling_settings_hint = "Synced with AMD Software; applying stretch selects Full panel / GPU scaling; HDCP changes require a Windows restart"
 scaling_settings_unavailable = "GPU scaling settings are currently unavailable"
 
+[performance]
+title = "效能最佳化"
+back = "返回主頁"
+game_mode = "Windows 遊戲模式"
+game_mode_hint = "讓 Windows 優先排程遊戲程序，減少背景干擾"
+capture = "關閉背景遊戲錄影"
+capture_hint = "關閉 Game DVR 與背景擷取，減少錄影資源佔用"
+power_plan = "高效能電源計劃"
+power_plan_hint = "切換 Windows 電源計劃，避免節能策略限制效能"
+active = "已生效"
+inactive = "未生效"
+refresh = "重新整理狀態"
+apply = "套用所選"
+restore = "還原原始設定"
+status_ready = "可選擇最佳化項目"
+status_restore_available = "已儲存原始設定"
+status_hint = "開關代表本次要套用的項目；右側標籤顯示目前狀態"
+busy = "正在處理系統設定…"
+
 [about]
 version_prefix = "版本 v"
 description = "為 VALORANT 設定真實拉伸解析度的小工具。自動更新遊戲設定檔，並在遊戲啟動／退出時自動切換桌面解析度，提供更集中的遊戲視野。"
@@ -321,6 +340,13 @@ driver_hotkey_register_failed = "更新全域快捷鍵註冊失敗：{0}"
 driver_hotkey_remove_failed = "移除解析度快捷鍵失敗：{0}"
 original_display_restored = "已還原原始桌面模式 {0}x{1}。"
 original_display_restore_failed = "還原原始桌面模式失敗：{0}"
+
+performance_refreshed = "已重新整理 Windows 效能最佳化狀態。"
+performance_refresh_failed = "重新整理效能最佳化狀態失敗：{0}"
+performance_applied = "已套用所選效能最佳化，並儲存原始設定供還原。"
+performance_apply_failed = "套用效能最佳化失敗：{0}"
+performance_restored = "已還原套用效能最佳化前的原始 Windows 設定。"
+performance_restore_failed = "還原原始效能設定失敗：{0}"
 
 [monitor]
 started = "自動監控已啟動。目標解析度：{0}x{1}。每 {2}ms 檢查一次處理程序 {3}。"

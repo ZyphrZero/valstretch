@@ -23,6 +23,7 @@ pub mod monitor_device;
 pub mod monitor_disable_auto;
 pub mod monitor_disable_route;
 mod nvidia_app;
+pub mod performance;
 pub mod process;
 pub mod runtime_log;
 pub mod scaling;
@@ -1286,18 +1287,28 @@ mod ui_contract_tests {
         assert!(region_status.contains("detecting: root.auto-configuring;"));
         assert!(region_status.contains("detecting-label: root.t(\"advanced.detecting\");"));
 
-        assert_eq!(APP_WINDOW.matches("RefreshIconButton {").count(), 1);
-        let refresh_button = APP_WINDOW
+        assert_eq!(APP_WINDOW.matches("RefreshIconButton {").count(), 2);
+        let driver_refresh_button = APP_WINDOW
             .split_once("RefreshIconButton {")
             .unwrap()
             .1
             .split_once("\n                        }")
             .unwrap()
             .0;
-        assert!(refresh_button.contains("busy: root.driver-mode-busy\n                                || (root.mode == 0 && root.auto-configuring);"));
-        assert!(refresh_button.contains("if root.mode == 0 {"));
-        assert!(refresh_button.contains("root.refresh-monitor-auto-config();"));
-        assert!(refresh_button.contains("root.refresh-driver-modes();"));
+        assert!(driver_refresh_button.contains("busy: root.driver-mode-busy\n                                || (root.mode == 0 && root.auto-configuring);"));
+        assert!(driver_refresh_button.contains("if root.mode == 0 {"));
+        assert!(driver_refresh_button.contains("root.refresh-monitor-auto-config();"));
+        assert!(driver_refresh_button.contains("root.refresh-driver-modes();"));
+
+        let performance_refresh_button = APP_WINDOW
+            .rsplit_once("RefreshIconButton {")
+            .unwrap()
+            .1
+            .split_once("\n                                }")
+            .unwrap()
+            .0;
+        assert!(performance_refresh_button.contains("busy: root.performance-busy;"));
+        assert!(performance_refresh_button.contains("root.refresh-performance();"));
 
         let guide_row = APP_WINDOW
             .split_once("text: root.t(root.monitor-auto-guide-status-key);")
@@ -1717,5 +1728,45 @@ mod ui_contract_tests {
         ] {
             assert!(APP_WINDOW.contains(required), "missing {required}");
         }
+    }
+
+    #[test]
+    fn performance_optimization_is_a_recoverable_secondary_page() {
+        assert!(APP_WINDOW.contains(
+            "property <bool> secondary-page: root.advanced-page || root.performance-page;"
+        ));
+        assert!(APP_WINDOW.contains("property <bool> performance-page: false;"));
+        assert!(APP_WINDOW.contains("root.performance-page = true;"));
+        assert!(APP_WINDOW.contains(
+            "root.advanced-page = false;\n                                root.performance-page = false;"
+        ));
+        assert_eq!(APP_WINDOW.matches("PerformanceOptionRow {").count(), 3);
+        assert!(APP_WINDOW
+            .contains("enabled: !root.performance-busy && !root.performance-restore-available;"));
+        assert!(APP_WINDOW
+            .contains("enabled: root.performance-restore-available && !root.performance-busy;"));
+        assert!(APP_WINDOW.contains("if root.performance-error != \"\": ScrollView"));
+
+        let option_row = APP_WINDOW
+            .split_once("component PerformanceOptionRow inherits Rectangle")
+            .unwrap()
+            .1
+            .split_once("component DragHandleDot inherits Rectangle")
+            .unwrap()
+            .0;
+        assert!(option_row.contains("background: transparent;"));
+        assert!(!APP_WINDOW.contains("PerformanceOptionCard"));
+
+        for callback in [
+            "ui.on_refresh_performance(move ||",
+            "ui.on_apply_performance(move |game_mode, disable_capture, power_plan|",
+            "ui.on_restore_performance(move ||",
+        ] {
+            let handler = MAIN.split_once(callback).unwrap().1;
+            assert!(handler.contains("std::thread::spawn(move ||"));
+            assert!(handler.contains("upgrade_in_event_loop"));
+        }
+        assert!(MAIN.contains("performance::query_restore_available()"));
+        assert!(MAIN.contains("ui.set_performance_error(message.clone().into());"));
     }
 }

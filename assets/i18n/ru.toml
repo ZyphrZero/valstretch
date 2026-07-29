@@ -165,6 +165,25 @@ amd_hdcp_tip = "Controls HDCP for protected video content; changing it requires 
 amd_scaling_settings_hint = "Synced with AMD Software; applying stretch selects Full panel / GPU scaling; HDCP changes require a Windows restart"
 scaling_settings_unavailable = "GPU scaling settings are currently unavailable"
 
+[performance]
+title = "Оптимизация производительности"
+back = "На главную"
+game_mode = "Игровой режим Windows"
+game_mode_hint = "Приоритет играм и меньше влияния фоновых задач"
+capture = "Отключить фоновую запись"
+capture_hint = "Отключает нагрузку Game DVR и фоновой записи"
+power_plan = "Высокая производительность"
+power_plan_hint = "Не дает энергосбережению ограничивать производительность"
+active = "Активно"
+inactive = "Неактивно"
+refresh = "Обновить состояние"
+apply = "Применить выбранное"
+restore = "Вернуть настройки"
+status_ready = "Выберите оптимизации"
+status_restore_available = "Исходные настройки сохранены"
+status_hint = "Переключатели задают выбор, метки показывают текущее состояние"
+busy = "Изменение системных настроек…"
+
 [about]
 version_prefix = "Версия v"
 description = "Небольшая утилита для настройки настоящего растянутого разрешения в VALORANT. Обновляет конфигурацию игры и автоматически переключает разрешение рабочего стола при запуске и выходе из игры."
@@ -321,6 +340,13 @@ driver_hotkey_register_failed = "Не удалось обновить регис
 driver_hotkey_remove_failed = "Не удалось удалить сочетание разрешения: {0}"
 original_display_restored = "Исходный режим рабочего стола {0}x{1} восстановлен."
 original_display_restore_failed = "Не удалось восстановить исходный режим рабочего стола: {0}"
+
+performance_refreshed = "Состояние оптимизации производительности Windows обновлено."
+performance_refresh_failed = "Не удалось обновить состояние оптимизации: {0}"
+performance_applied = "Выбранные оптимизации применены, исходные настройки сохранены для восстановления."
+performance_apply_failed = "Не удалось применить оптимизации производительности: {0}"
+performance_restored = "Исходные настройки Windows до оптимизации восстановлены."
+performance_restore_failed = "Не удалось восстановить исходные настройки производительности: {0}"
 
 [monitor]
 started = "Автомонитор запущен. Целевое разрешение: {0}x{1}. Проверка процесса {3} каждые {2} мс."
