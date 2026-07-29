@@ -13,28 +13,35 @@ const HIGH_PERFORMANCE_SCHEME_GUID: &str = "8c5e7fdae8bf4a969a85a6e23a8c635c";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PerformanceSelection {
     pub game_mode: bool,
+    pub disable_game_bar_controller: bool,
     pub disable_capture: bool,
     pub high_performance_power_plan: bool,
 }
 
 impl PerformanceSelection {
     fn any(self) -> bool {
-        self.game_mode || self.disable_capture || self.high_performance_power_plan
+        self.game_mode
+            || self.disable_game_bar_controller
+            || self.disable_capture
+            || self.high_performance_power_plan
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PerformanceStatus {
     pub game_mode_enabled: bool,
+    pub game_bar_controller_enabled: bool,
     pub capture_disabled: bool,
     pub high_performance_power_plan: bool,
     pub restore_available: bool,
+    pub managed_selection: Option<PerformanceSelection>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum DwordSetting {
     AllowAutoGameMode,
     AutoGameModeEnabled,
+    GameBarControllerEnabled,
     GameDvrEnabled,
     AppCaptureEnabled,
 }
@@ -44,6 +51,7 @@ impl DwordSetting {
         match self {
             Self::AllowAutoGameMode => "Windows 游戏模式许可",
             Self::AutoGameModeEnabled => "Windows 游戏模式",
+            Self::GameBarControllerEnabled => "控制器启动 Game Bar",
             Self::GameDvrEnabled => "Game DVR",
             Self::AppCaptureEnabled => "后台游戏录制",
         }
@@ -54,6 +62,9 @@ impl DwordSetting {
         match self {
             Self::AllowAutoGameMode => ("Software\\Microsoft\\GameBar", "AllowAutoGameMode"),
             Self::AutoGameModeEnabled => ("Software\\Microsoft\\GameBar", "AutoGameModeEnabled"),
+            Self::GameBarControllerEnabled => {
+                ("Software\\Microsoft\\GameBar", "UseNexusForGameBarEnabled")
+            }
             Self::GameDvrEnabled => ("System\\GameConfigStore", "GameDVR_Enabled"),
             Self::AppCaptureEnabled => (
                 "Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
@@ -91,9 +102,21 @@ struct PerformanceSnapshot {
     schema_version: u32,
     allow_auto_game_mode: Option<DwordSnapshot>,
     auto_game_mode_enabled: Option<DwordSnapshot>,
+    game_bar_controller_enabled: Option<DwordSnapshot>,
     game_dvr_enabled: Option<DwordSnapshot>,
     app_capture_enabled: Option<DwordSnapshot>,
     active_power_scheme: Option<String>,
+}
+
+impl PerformanceSnapshot {
+    fn selection(&self) -> PerformanceSelection {
+        PerformanceSelection {
+            game_mode: self.allow_auto_game_mode.is_some(),
+            disable_game_bar_controller: self.game_bar_controller_enabled.is_some(),
+            disable_capture: self.game_dvr_enabled.is_some(),
+            high_performance_power_plan: self.active_power_scheme.is_some(),
+        }
+    }
 }
 
 trait PerformanceOps {
@@ -106,11 +129,11 @@ trait PerformanceOps {
 
 pub fn query_status() -> Result<PerformanceStatus> {
     let path = snapshot_path()?;
-    if path.exists() {
-        load_snapshot_from_path(&path)?;
-    }
+    let snapshot = load_snapshot_from_path(&path)?;
     let mut ops = SystemPerformanceOps;
-    query_status_with_ops(&mut ops, path.exists())
+    let mut status = query_status_with_ops(&mut ops, snapshot.is_some())?;
+    status.managed_selection = snapshot.as_ref().map(PerformanceSnapshot::selection);
+    Ok(status)
 }
 
 pub fn query_restore_available() -> Result<bool> {
@@ -120,11 +143,6 @@ pub fn query_restore_available() -> Result<bool> {
 pub fn apply(selection: PerformanceSelection) -> Result<PerformanceStatus> {
     let mut ops = SystemPerformanceOps;
     apply_with_ops(&mut ops, &snapshot_path()?, selection)
-}
-
-pub fn restore() -> Result<PerformanceStatus> {
-    let mut ops = SystemPerformanceOps;
-    restore_with_ops(&mut ops, &snapshot_path()?)
 }
 
 fn query_status_with_ops(
@@ -137,6 +155,9 @@ fn query_status_with_ops(
     let game_mode = ops
         .read_dword(DwordSetting::AutoGameModeEnabled)
         .context("读取 Windows 游戏模式状态失败")?;
+    let game_bar_controller = ops
+        .read_dword(DwordSetting::GameBarControllerEnabled)
+        .context("读取控制器启动 Game Bar 状态失败；请确认当前 Windows 用户可以读取 HKCU\\Software\\Microsoft\\GameBar，处理注册表权限或安全软件限制后点击刷新重试")?;
     let game_dvr = ops
         .read_dword(DwordSetting::GameDvrEnabled)
         .context("读取 Game DVR 状态失败")?;
@@ -147,10 +168,12 @@ fn query_status_with_ops(
 
     Ok(PerformanceStatus {
         game_mode_enabled: allow_game_mode == Some(1) && game_mode == Some(1),
+        game_bar_controller_enabled: game_bar_controller != Some(0),
         capture_disabled: game_dvr == Some(0) && app_capture == Some(0),
         high_performance_power_plan: normalize_guid(&active_power_scheme)?
             == HIGH_PERFORMANCE_SCHEME_GUID,
         restore_available,
+        managed_selection: None,
     })
 }
 
@@ -159,17 +182,31 @@ fn apply_with_ops(
     path: &Path,
     selection: PerformanceSelection,
 ) -> Result<PerformanceStatus> {
+    if path.exists() {
+        load_snapshot_from_path(path)?;
+        restore_with_ops(ops, path).context(
+            "无法调整性能优化组合；写回当前组合的原始设置失败。请按详细原因处理后再次点击“应用所选”",
+        )?;
+        if !selection.any() {
+            let mut status = query_status_with_ops(ops, false)?;
+            status.managed_selection = Some(PerformanceSelection::default());
+            return Ok(status);
+        }
+        return apply_fresh_with_ops(ops, path, selection)
+            .context("旧性能优化组合已恢复，但应用新的优化组合失败");
+    }
     if !selection.any() {
         bail!("未选择任何性能优化项；请至少选择一项后重试");
     }
-    if path.exists() {
-        load_snapshot_from_path(path)?;
-        bail!(
-            "已有尚未恢复的性能优化快照: {}。请先点击“恢复原始设置”，成功后再应用新的优化组合",
-            path.display()
-        );
-    }
 
+    apply_fresh_with_ops(ops, path, selection)
+}
+
+fn apply_fresh_with_ops(
+    ops: &mut impl PerformanceOps,
+    path: &Path,
+    selection: PerformanceSelection,
+) -> Result<PerformanceStatus> {
     let snapshot = capture_snapshot(ops, selection)?;
     save_snapshot_to_path(path, &snapshot)?;
 
@@ -177,7 +214,10 @@ fn apply_with_ops(
         .and_then(|()| verify_selection(ops, selection))
         .and_then(|()| query_status_with_ops(ops, true))
     {
-        Ok(status) => Ok(status),
+        Ok(mut status) => {
+            status.managed_selection = Some(selection);
+            Ok(status)
+        }
         Err(apply_error) => rollback_failed_apply(ops, path, &snapshot, apply_error),
     }
 }
@@ -185,7 +225,7 @@ fn apply_with_ops(
 fn restore_with_ops(ops: &mut impl PerformanceOps, path: &Path) -> Result<PerformanceStatus> {
     let snapshot = load_snapshot_from_path(path)?.with_context(|| {
         format!(
-            "没有可恢复的性能优化快照: {}。请先应用性能优化，或点击刷新重新读取状态",
+            "性能优化快照不存在: {}。请点击刷新重新读取状态；需要调整设置时请重新选择项目并点击“应用所选”",
             path.display()
         )
     })?;
@@ -195,18 +235,20 @@ fn restore_with_ops(ops: &mut impl PerformanceOps, path: &Path) -> Result<Perfor
     }
     if !errors.is_empty() {
         bail!(
-            "恢复原始性能设置失败；快照已保留在 {}，请按以下原因处理后再次点击“恢复原始设置”:\n{}",
+            "写回原始性能设置失败；快照已保留在 {}，请按以下原因处理后再次点击“应用所选”:\n{}",
             path.display(),
             errors.join("\n")
         );
     }
 
-    let status = query_status_with_ops(ops, true)
-        .context("原始设置已写回，但复检系统状态失败；快照仍保留，请处理读取错误后再次恢复")?;
+    let status = query_status_with_ops(ops, true).context(
+        "原始设置已写回，但复检系统状态失败；快照仍保留，请处理读取错误后再次点击“应用所选”",
+    )?;
     fs::remove_file(path)
-        .with_context(|| format!("原始设置已恢复，但删除性能优化快照失败: {}", path.display()))?;
+        .with_context(|| format!("原始设置已写回，但删除性能优化快照失败: {}", path.display()))?;
     Ok(PerformanceStatus {
         restore_available: false,
+        managed_selection: Some(PerformanceSelection::default()),
         ..status
     })
 }
@@ -243,6 +285,14 @@ fn capture_snapshot(
     } else {
         (None, None)
     };
+    let game_bar_controller_enabled = selection
+        .disable_game_bar_controller
+        .then(|| {
+            ops.read_dword(DwordSetting::GameBarControllerEnabled)
+                .context("保存控制器启动 Game Bar 原值失败；请确认当前 Windows 用户可以读取 HKCU\\Software\\Microsoft\\GameBar，处理注册表权限或安全软件限制后重试")
+                .map(DwordSnapshot::capture)
+        })
+        .transpose()?;
     let active_power_scheme = selection
         .high_performance_power_plan
         .then(|| ops.active_power_scheme())
@@ -255,6 +305,7 @@ fn capture_snapshot(
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         allow_auto_game_mode,
         auto_game_mode_enabled,
+        game_bar_controller_enabled,
         game_dvr_enabled,
         app_capture_enabled,
         active_power_scheme,
@@ -273,6 +324,10 @@ fn apply_external_state(
         ops.write_dword(DwordSetting::AutoGameModeEnabled, 1)
             .context("启用 Windows 游戏模式失败")?;
     }
+    if snapshot.game_bar_controller_enabled.is_some() {
+        ops.write_dword(DwordSetting::GameBarControllerEnabled, 0)
+            .context("关闭控制器启动 Game Bar 失败；请在 Windows 设置的“游戏 > Game Bar”中手动关闭“允许控制器打开 Game Bar”，然后重试")?;
+    }
     if snapshot.game_dvr_enabled.is_some() {
         ops.write_dword(DwordSetting::GameDvrEnabled, 0)
             .context("关闭 Game DVR 失败")?;
@@ -290,6 +345,9 @@ fn verify_selection(ops: &mut impl PerformanceOps, selection: PerformanceSelecti
     let status = query_status_with_ops(ops, true)?;
     if selection.game_mode && !status.game_mode_enabled {
         bail!("Windows 游戏模式写入后复检未生效；请在 Windows 设置中确认游戏模式可用，然后重试");
+    }
+    if selection.disable_game_bar_controller && status.game_bar_controller_enabled {
+        bail!("控制器启动 Game Bar 写入后复检未关闭；请在 Windows 设置的“游戏 > Game Bar”中手动关闭“允许控制器打开 Game Bar”，检查组织策略或安全软件限制后重试");
     }
     if selection.disable_capture && !status.capture_disabled {
         bail!("后台游戏录制写入后复检未生效；请在 Windows 设置中关闭录制策略或解除组织策略限制，然后重试");
@@ -312,7 +370,7 @@ fn rollback_failed_apply(
     }
     if !restore_errors.is_empty() {
         bail!(
-            "性能优化应用失败: {apply_error:#}\n随后恢复原始设置也失败；快照已保留在 {}。请按以下原因处理后点击“恢复原始设置”:\n{}",
+            "性能优化应用失败: {apply_error:#}\n随后写回原始设置也失败；快照已保留在 {}。请按以下原因处理后再次点击“应用所选”:\n{}",
             path.display(),
             restore_errors.join("\n")
         );
@@ -344,6 +402,10 @@ fn restore_external_state(
             &snapshot.app_capture_enabled,
         ),
         (DwordSetting::GameDvrEnabled, &snapshot.game_dvr_enabled),
+        (
+            DwordSetting::GameBarControllerEnabled,
+            &snapshot.game_bar_controller_enabled,
+        ),
         (
             DwordSetting::AutoGameModeEnabled,
             &snapshot.auto_game_mode_enabled,
@@ -381,6 +443,10 @@ fn verify_snapshot_restored(
             DwordSetting::AutoGameModeEnabled,
             &snapshot.auto_game_mode_enabled,
         ),
+        (
+            DwordSetting::GameBarControllerEnabled,
+            &snapshot.game_bar_controller_enabled,
+        ),
         (DwordSetting::GameDvrEnabled, &snapshot.game_dvr_enabled),
         (
             DwordSetting::AppCaptureEnabled,
@@ -396,7 +462,7 @@ fn verify_snapshot_restored(
             .with_context(|| format!("复检{}原值失败", setting.label()))?;
         if actual != expected {
             bail!(
-                "{}恢复后状态不一致（期望 {}，实际 {}）；请确认 Windows 组策略或安全软件没有覆盖该设置，处理后再次点击“恢复原始设置”",
+                "{}写回后状态不一致（期望 {}，实际 {}）；请确认 Windows 组策略或安全软件没有覆盖该设置，处理后再次点击“应用所选”",
                 setting.label(),
                 format_optional_dword(expected),
                 format_optional_dword(actual),
@@ -408,7 +474,7 @@ fn verify_snapshot_restored(
         let actual = normalize_guid(&ops.active_power_scheme().context("复检原始电源计划失败")?)?;
         if &actual != expected {
             bail!(
-                "原始电源计划恢复后状态不一致（期望 {expected}，实际 {actual}）；请在控制面板“电源选项”中解除策略限制，处理后再次点击“恢复原始设置”"
+                "原始电源计划写回后状态不一致（期望 {expected}，实际 {actual}）；请在控制面板“电源选项”中解除策略限制，处理后再次点击“应用所选”"
             );
         }
     }
@@ -448,6 +514,7 @@ fn validate_snapshot(snapshot: &PerformanceSnapshot) -> Result<()> {
         bail!("性能优化快照中的后台录制原值不完整；请保留快照文件并反馈");
     }
     if snapshot.allow_auto_game_mode.is_none()
+        && snapshot.game_bar_controller_enabled.is_none()
         && snapshot.game_dvr_enabled.is_none()
         && snapshot.active_power_scheme.is_none()
     {
@@ -456,6 +523,7 @@ fn validate_snapshot(snapshot: &PerformanceSnapshot) -> Result<()> {
     for original in [
         snapshot.allow_auto_game_mode.as_ref(),
         snapshot.auto_game_mode_enabled.as_ref(),
+        snapshot.game_bar_controller_enabled.as_ref(),
         snapshot.game_dvr_enabled.as_ref(),
         snapshot.app_capture_enabled.as_ref(),
     ]
@@ -836,6 +904,7 @@ mod tests {
         MockOps {
             dwords: HashMap::from([
                 (DwordSetting::AllowAutoGameMode, 0),
+                (DwordSetting::GameBarControllerEnabled, 1),
                 (DwordSetting::GameDvrEnabled, 1),
             ]),
             power_scheme: BALANCED_SCHEME.to_string(),
@@ -855,6 +924,7 @@ mod tests {
             &path,
             PerformanceSelection {
                 game_mode: true,
+                disable_game_bar_controller: true,
                 disable_capture: true,
                 high_performance_power_plan: true,
             },
@@ -862,6 +932,7 @@ mod tests {
         .unwrap();
 
         assert!(applied.game_mode_enabled);
+        assert!(!applied.game_bar_controller_enabled);
         assert!(applied.capture_disabled);
         assert!(applied.high_performance_power_plan);
         assert!(applied.restore_available);
@@ -870,7 +941,52 @@ mod tests {
         let restored = restore_with_ops(&mut ops, &path).unwrap();
         assert_eq!(ops.dwords, original);
         assert_eq!(ops.power_scheme, BALANCED_SCHEME);
+        assert!(restored.game_bar_controller_enabled);
         assert!(!restored.restore_available);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn game_bar_controller_entry_is_snapshotted_applied_and_restored() {
+        let path = temp_snapshot("game-bar-controller");
+        let mut ops = original_ops();
+        ops.dwords.remove(&DwordSetting::GameBarControllerEnabled);
+        assert!(!ops
+            .dwords
+            .contains_key(&DwordSetting::GameBarControllerEnabled));
+        assert!(
+            query_status_with_ops(&mut ops, false)
+                .unwrap()
+                .game_bar_controller_enabled
+        );
+
+        let selection = PerformanceSelection {
+            disable_game_bar_controller: true,
+            ..PerformanceSelection::default()
+        };
+        let applied = apply_with_ops(&mut ops, &path, selection).unwrap();
+
+        assert!(!applied.game_bar_controller_enabled);
+        assert_eq!(
+            ops.dwords.get(&DwordSetting::GameBarControllerEnabled),
+            Some(&0)
+        );
+        assert_eq!(applied.managed_selection, Some(selection));
+
+        let snapshot = load_snapshot_from_path(&path).unwrap().unwrap();
+        assert_eq!(
+            snapshot.game_bar_controller_enabled,
+            Some(DwordSnapshot {
+                existed: false,
+                value: 0,
+            })
+        );
+
+        let restored = restore_with_ops(&mut ops, &path).unwrap();
+        assert!(restored.game_bar_controller_enabled);
+        assert!(!ops
+            .dwords
+            .contains_key(&DwordSetting::GameBarControllerEnabled));
         assert!(!path.exists());
     }
 
@@ -886,6 +1002,7 @@ mod tests {
             &path,
             PerformanceSelection {
                 game_mode: true,
+                disable_game_bar_controller: true,
                 disable_capture: true,
                 high_performance_power_plan: true,
             },
@@ -899,8 +1016,122 @@ mod tests {
     }
 
     #[test]
-    fn restore_noop_is_detected_and_preserves_snapshot_for_retry() {
-        let path = temp_snapshot("restore-noop");
+    fn existing_snapshot_can_be_reconfigured_to_a_smaller_selection() {
+        let path = temp_snapshot("reconfigure");
+        let mut ops = original_ops();
+        let original = ops.dwords.clone();
+
+        apply_with_ops(
+            &mut ops,
+            &path,
+            PerformanceSelection {
+                game_mode: true,
+                disable_game_bar_controller: true,
+                disable_capture: true,
+                high_performance_power_plan: true,
+            },
+        )
+        .unwrap();
+
+        let status = apply_with_ops(
+            &mut ops,
+            &path,
+            PerformanceSelection {
+                game_mode: false,
+                disable_game_bar_controller: false,
+                disable_capture: true,
+                high_performance_power_plan: false,
+            },
+        )
+        .unwrap();
+
+        assert!(!status.game_mode_enabled);
+        assert!(status.capture_disabled);
+        assert!(!status.high_performance_power_plan);
+        assert_eq!(
+            status.managed_selection,
+            Some(PerformanceSelection {
+                game_mode: false,
+                disable_game_bar_controller: false,
+                disable_capture: true,
+                high_performance_power_plan: false,
+            })
+        );
+        assert_eq!(ops.dwords.get(&DwordSetting::AllowAutoGameMode), Some(&0));
+        assert!(!ops.dwords.contains_key(&DwordSetting::AutoGameModeEnabled));
+        assert_eq!(ops.power_scheme, BALANCED_SCHEME);
+
+        restore_with_ops(&mut ops, &path).unwrap();
+        assert_eq!(ops.dwords, original);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn existing_snapshot_with_empty_selection_restores_original_settings() {
+        let path = temp_snapshot("empty-reconfigure");
+        let mut ops = original_ops();
+        let original = ops.dwords.clone();
+
+        apply_with_ops(
+            &mut ops,
+            &path,
+            PerformanceSelection {
+                game_mode: true,
+                disable_game_bar_controller: true,
+                disable_capture: true,
+                high_performance_power_plan: true,
+            },
+        )
+        .unwrap();
+
+        let status = apply_with_ops(&mut ops, &path, PerformanceSelection::default()).unwrap();
+
+        assert!(!status.game_mode_enabled);
+        assert!(!status.capture_disabled);
+        assert!(!status.high_performance_power_plan);
+        assert!(!status.restore_available);
+        assert_eq!(
+            status.managed_selection,
+            Some(PerformanceSelection::default())
+        );
+        assert_eq!(ops.dwords, original);
+        assert_eq!(ops.power_scheme, BALANCED_SCHEME);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn restore_preserves_an_original_state_that_already_matches_the_optimization() {
+        let path = temp_snapshot("preoptimized-capture");
+        let mut ops = original_ops();
+        ops.dwords.insert(DwordSetting::GameDvrEnabled, 0);
+        ops.dwords.insert(DwordSetting::AppCaptureEnabled, 0);
+        let original = ops.dwords.clone();
+
+        apply_with_ops(
+            &mut ops,
+            &path,
+            PerformanceSelection {
+                disable_capture: true,
+                ..PerformanceSelection::default()
+            },
+        )
+        .unwrap();
+
+        let status = apply_with_ops(&mut ops, &path, PerformanceSelection::default()).unwrap();
+
+        assert!(status.capture_disabled);
+        assert!(!status.restore_available);
+        assert_eq!(
+            status.managed_selection,
+            Some(PerformanceSelection::default())
+        );
+        assert_eq!(ops.dwords, original);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn writeback_noop_is_detected_and_preserves_snapshot_for_retry() {
+        let path = temp_snapshot("writeback-noop");
         let mut ops = original_ops();
 
         apply_with_ops(
@@ -908,6 +1139,7 @@ mod tests {
             &path,
             PerformanceSelection {
                 game_mode: false,
+                disable_game_bar_controller: false,
                 disable_capture: true,
                 high_performance_power_plan: false,
             },
@@ -917,7 +1149,7 @@ mod tests {
 
         let error = restore_with_ops(&mut ops, &path).unwrap_err();
 
-        assert!(format!("{error:#}").contains("恢复后状态不一致"));
+        assert!(format!("{error:#}").contains("写回后状态不一致"));
         assert!(path.exists());
         fs::remove_file(path).unwrap();
     }
@@ -939,6 +1171,7 @@ mod tests {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
             allow_auto_game_mode: Some(DwordSnapshot::capture(Some(1))),
             auto_game_mode_enabled: None,
+            game_bar_controller_enabled: None,
             game_dvr_enabled: None,
             app_capture_enabled: None,
             active_power_scheme: None,

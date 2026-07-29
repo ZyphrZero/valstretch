@@ -79,13 +79,16 @@ component AdvancedHintText inherits Text {
 }
 
 component PerformanceOptionRow inherits Rectangle {
+    in property <string> icon;
     in property <string> title;
     in property <string> description;
     in property <string> active-label;
     in property <string> inactive-label;
     in property <bool> active: false;
-    in-out property <bool> selected: true;
+    in property <bool> applied: false;
+    in-out property <bool> selected: false;
     in property <bool> enabled: true;
+    property <bool> emphasized-active: root.applied && root.active;
 
     height: 68px;
     background: transparent;
@@ -103,13 +106,13 @@ component PerformanceOptionRow inherits Rectangle {
             width: 28px;
             height: 28px;
             border-radius: 14px;
-            background: root.active ? Theme.success-bg : Theme.control-inset;
+            background: root.emphasized-active ? Theme.success-bg : Theme.control-inset;
 
             Text {
                 width: 100%;
                 height: 100%;
-                text: root.active ? "\u{E73E}" : "\u{E946}";
-                color: root.active ? Theme.success : Theme.text-muted;
+                text: root.icon;
+                color: root.emphasized-active ? Theme.success : Theme.text-muted;
                 font-family: Theme.icon-font;
                 font-size: 13px;
                 horizontal-alignment: center;
@@ -155,14 +158,14 @@ component PerformanceOptionRow inherits Rectangle {
                 width: 66px;
                 height: 18px;
                 border-radius: 9px;
-                background: root.active ? Theme.success-bg : Theme.control-inset;
+                background: root.emphasized-active ? Theme.success-bg : Theme.control-inset;
 
                 Text {
                     x: 4px;
                     width: parent.width - 8px;
                     height: 100%;
                     text: root.active ? root.active-label : root.inactive-label;
-                    color: root.active ? Theme.success : Theme.text-muted;
+                    color: root.emphasized-active ? Theme.success : Theme.text-muted;
                     font-size: Theme.fs-tiny;
                     font-weight: 700;
                     font-family: Theme.font-family;
@@ -530,16 +533,20 @@ export component AppWindow inherits Window {
     property <bool> performance-page: false;
     in-out property <bool> performance-busy: false;
     in-out property <bool> performance-game-mode-active: false;
+    in-out property <bool> performance-game-bar-enabled-active: false;
     in-out property <bool> performance-capture-disabled-active: false;
     in-out property <bool> performance-power-plan-active: false;
     in-out property <bool> performance-restore-available: false;
     in-out property <string> performance-error: "";
-    property <bool> performance-game-mode-selected: true;
-    property <bool> performance-capture-selected: true;
-    property <bool> performance-power-plan-selected: true;
+    in-out property <bool> performance-game-mode-selected: false;
+    in-out property <bool> performance-game-bar-enabled-selected: false;
+    in-out property <bool> performance-capture-selected: false;
+    in-out property <bool> performance-power-plan-selected: false;
+    in-out property <bool> performance-game-mode-applied: false;
+    in-out property <bool> performance-capture-applied: false;
+    in-out property <bool> performance-power-plan-applied: false;
     callback refresh-performance();
-    callback apply-performance(bool, bool, bool);
-    callback restore-performance();
+    callback apply-performance(bool, bool, bool, bool);
     // ---- 主页视图：0=自动 1=手动（仅切换显示哪组控件，手动操作藏在「手动」标签后） ----
     in-out property <int> mode: 0;
     // ---- 主题设置（同步到 Theme 全局，供 Rust 持久化） ----
@@ -928,6 +935,14 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 0;
                         alignment: end;
                         spacing: 2px;
+                        if root.performance-page: VerticalLayout {
+                            alignment: center;
+                            RefreshIconButton {
+                                busy: root.performance-busy;
+                                label: root.t("performance.refresh");
+                                clicked => { root.refresh-performance(); }
+                            }
+                        }
                         VerticalLayout {
                             alignment: center;
                             theme-button := IconButton {
@@ -2754,90 +2769,49 @@ export component AppWindow inherits Window {
                         padding: 12px;
                         spacing: 8px;
 
-                        HorizontalLayout {
-                            height: 42px;
-                            spacing: 10px;
-
-                            Rectangle {
-                                width: 30px;
-                                height: 30px;
-                                border-radius: 15px;
-                                background: root.performance-busy ? Theme.accent-soft : Theme.success-bg;
-
-                                Text {
-                                    width: 100%;
-                                    height: 100%;
-                                    text: root.performance-busy ? "\u{E895}" : "\u{E9D9}";
-                                    color: root.performance-busy ? Theme.accent : Theme.success;
-                                    font-family: Theme.icon-font;
-                                    font-size: 14px;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 2px;
-                                Text {
-                                    text: root.performance-busy
-                                        ? root.t("performance.busy")
-                                        : (root.performance-restore-available
-                                            ? root.t("performance.status_restore_available")
-                                            : root.t("performance.status_ready"));
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-body;
-                                    font-weight: 700;
-                                    font-family: Theme.font-family;
-                                    overflow: elide;
-                                }
-                                Text {
-                                    text: root.t("performance.status_hint");
-                                    color: Theme.text-muted;
-                                    font-size: Theme.fs-tiny;
-                                    font-family: Theme.font-family;
-                                    overflow: elide;
-                                }
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                RefreshIconButton {
-                                    busy: root.performance-busy;
-                                    label: root.t("performance.refresh");
-                                    clicked => { root.refresh-performance(); }
-                                }
-                            }
-                        }
-
-                        Rectangle { height: 1px; background: Theme.border; }
-
                         PerformanceOptionRow {
+                            icon: "\u{E945}";
                             title: root.t("performance.game_mode");
                             description: root.t("performance.game_mode_hint");
-                            active-label: root.t("performance.active");
-                            inactive-label: root.t("performance.inactive");
+                            active-label: root.t("performance.game_mode_enabled");
+                            inactive-label: root.t("performance.game_mode_not_enabled");
                             active: root.performance-game-mode-active;
+                            applied: root.performance-game-mode-applied;
                             selected <=> root.performance-game-mode-selected;
-                            enabled: !root.performance-busy && !root.performance-restore-available;
+                            enabled: !root.performance-busy;
                         }
                         PerformanceOptionRow {
+                            icon: "\u{E7FC}";
+                            title: root.t("performance.game_bar");
+                            description: root.t("performance.game_bar_hint");
+                            active-label: root.t("performance.game_bar_enabled");
+                            inactive-label: root.t("performance.game_bar_disabled");
+                            active: root.performance-game-bar-enabled-active;
+                            applied: true;
+                            selected <=> root.performance-game-bar-enabled-selected;
+                            enabled: !root.performance-busy;
+                        }
+                        PerformanceOptionRow {
+                            icon: "\u{E714}";
                             title: root.t("performance.capture");
                             description: root.t("performance.capture_hint");
-                            active-label: root.t("performance.active");
-                            inactive-label: root.t("performance.inactive");
+                            active-label: root.t("performance.capture_disabled");
+                            inactive-label: root.t("performance.capture_not_disabled");
                             active: root.performance-capture-disabled-active;
+                            applied: root.performance-capture-applied;
                             selected <=> root.performance-capture-selected;
-                            enabled: !root.performance-busy && !root.performance-restore-available;
+                            enabled: !root.performance-busy;
                         }
                         PerformanceOptionRow {
+                            icon: "\u{E7E8}";
                             title: root.t("performance.power_plan");
                             description: root.t("performance.power_plan_hint");
-                            active-label: root.t("performance.active");
-                            inactive-label: root.t("performance.inactive");
+                            active-label: root.t("performance.power_plan_enabled");
+                            inactive-label: root.t("performance.power_plan_not_enabled");
                             active: root.performance-power-plan-active;
+                            applied: root.performance-power-plan-applied;
                             selected <=> root.performance-power-plan-selected;
-                            enabled: !root.performance-busy && !root.performance-restore-available;
+                            enabled: !root.performance-busy;
                         }
 
                         if root.performance-error != "": ScrollView {
@@ -2857,27 +2831,21 @@ export component AppWindow inherits Window {
 
                         HorizontalLayout {
                             height: 34px;
-                            spacing: 8px;
-                            ActionButton {
-                                width: 144px;
-                                text: root.t("performance.restore");
-                                icon: "\u{E777}";
-                                enabled: root.performance-restore-available && !root.performance-busy;
-                                clicked => { root.restore-performance(); }
-                            }
                             ActionButton {
                                 horizontal-stretch: 1;
                                 kind: "primary";
                                 text: root.t("performance.apply");
                                 icon: "\u{E73E}";
                                 enabled: !root.performance-busy
-                                    && !root.performance-restore-available
-                                    && (root.performance-game-mode-selected
+                                    && (root.performance-restore-available
+                                        || root.performance-game-mode-selected
+                                        || !root.performance-game-bar-enabled-selected
                                         || root.performance-capture-selected
                                         || root.performance-power-plan-selected);
                                 clicked => {
                                     root.apply-performance(
                                         root.performance-game-mode-selected,
+                                        root.performance-game-bar-enabled-selected,
                                         root.performance-capture-selected,
                                         root.performance-power-plan-selected,
                                     );

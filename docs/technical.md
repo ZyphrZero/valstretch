@@ -72,7 +72,7 @@ valstretch/
 - `src/manual_display_state.rs`：保存首次手动切换前的完整桌面模式，并仅在用户显式操作时恢复。
 - `src/runtime_log.rs`：保留 `env_logger` 终端输出，并把本项目日志同步到应用内运行日志。
 - `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式、缩放设备与覆盖状态。
-- `src/performance.rs`：查询、应用与恢复 Windows 游戏模式、Game DVR / 后台捕获和活动电源计划，并管理性能优化原值快照。
+- `src/performance.rs`：查询和调整 Windows 游戏模式、控制器启动 Game Bar、Game DVR / 后台捕获和活动电源计划，并管理性能优化原值快照与内部回滚。
 - `src/sensitivity.rs`：提供 16:9 → 4:3 参考换算，以及同 DPI、同 `cm/360` 口径下基于视角旋转系数的 CS2 / VALORANT 双向灵敏度换算与结果格式化。
 - `src/settings.rs`：设置文件读写、默认值补齐和校验。
 - `src/i18n.rs`：编译期嵌入并加载简体中文、英文、繁体中文（台湾/香港）、日语、韩语和俄语文案资源，按稳定语言索引提供查找与插值。
@@ -105,17 +105,18 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 
 ### Windows 性能优化
 
-`src/performance.rs` 只管理三组可明确查询和恢复的 Windows 用户设置：
+`src/performance.rs` 只管理四组可明确查询和安全调整的 Windows 用户设置：
 
 - 游戏模式：`HKCU\Software\Microsoft\GameBar` 下的 `AllowAutoGameMode=1` 与 `AutoGameModeEnabled=1`。
+- 控制器启动 Game Bar：UI 开关正向镜像 Windows 的“允许控制器打开 Game Bar”；注册表值缺失或非 `0` 时视为开启。用户关闭开关并应用后写入 `HKCU\Software\Microsoft\GameBar\UseNexusForGameBarEnabled=0`；不卸载 Game Bar，也不屏蔽 `Win+G`。
 - 后台录制：`HKCU\System\GameConfigStore\GameDVR_Enabled=0` 与 `HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR\AppCaptureEnabled=0`。
 - 电源计划：用 `PowerGetActiveScheme` 读取原计划，并用 `PowerSetActiveScheme` 切换到 Windows 内置高性能计划 `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c`。
 
-首次应用前把所选项目的精确原值写入 `%APPDATA%\valstretch\performance-optimization.json`。注册表快照同时记录值是否原本存在，恢复时不存在的值会被删除而不是写入猜测的默认值；未选择的项目不进入快照，也不会被修改。快照使用严格的 version 1 schema，先写独占临时文件、`sync_all`，再原子改名。已有有效快照时拒绝开始新事务，必须先恢复原设置。
+首次应用前把所选项目的精确原值写入 `%APPDATA%\valstretch\performance-optimization.json`。注册表快照同时记录值是否原本存在，恢复时不存在的值会被删除而不是写入猜测的默认值；未选择的项目不进入快照，也不会被修改。快照使用严格的 version 1 schema，先写独占临时文件、`sync_all`，再原子改名。快照中哪些原值字段存在也是真实选中组合的持久化来源，页面重新打开或程序重启后必须据此同步四个选择开关。
 
-应用流程为“保存快照 → 写入所选设置 → 逐项复检 → 返回完整状态”。写入或复检失败时立即逆序恢复；回滚也失败则保留快照，并合并报告应用与恢复错误。显式恢复同样尽力处理全部项目，任一项失败都保留快照供重试，全部写回且复检成功后才删除快照。即使读取当前系统状态失败，UI 也会单独验证快照并保持恢复按钮可用。查询、应用和恢复都必须在 `std::thread::spawn` 中执行，禁止阻塞 Slint 事件线程。
+首次应用流程为“保存快照 → 写入所选设置 → 逐项复检 → 返回完整状态”。写入或复检失败时立即逆序恢复；回滚也失败则保留快照，并合并报告应用与回滚错误。已有快照时允许用户调整勾选组合，后端必须先按旧快照完整写回并删除旧事务，再为新组合执行一次完整的首次应用；禁止直接覆盖旧快照。旧组合写回失败时停止，不得继续应用新组合；新组合失败时沿用其自身快照和回滚语义。取消全部项目并点击“应用所选”时只写回旧快照并结束事务，不建立新快照。任一项写回失败都保留快照供再次点击“应用所选”重试，全部写回且复检成功后才删除快照。即使读取当前系统状态失败，UI 也会单独验证快照并保持“应用所选”可用。查询和应用必须在 `std::thread::spawn` 中执行，禁止阻塞 Slint 事件线程。
 
-性能页是与高级设置互斥的独立二级页面。外层只有一个页面卡片，三个项目必须使用无背景、无边框的分隔行，禁止嵌套卡片；开关表示“本次纳入应用”，状态标签表示实际系统状态，二者不得混用。该页面不在启动时修改系统，也不停止服务、不设置进程 affinity、不注入游戏进程。
+性能页是与高级设置互斥的独立二级页面。外层只有一个页面卡片，四个项目必须使用无背景、无边框的分隔行，禁止嵌套卡片；底部只提供“应用所选”，不得重新增加独立恢复按钮。开关的 `selected` 表示待应用草稿，游戏模式、后台录制与电源计划由后端 `managed_selection` 同步到独立的 `applied` 属性表示上一次成功应用的组合，两者不得复用；Game Bar 开关则始终正向镜像 Windows 实际状态。拨动开关不得在应用成功前改变状态文字、图标或颜色。状态标签只读取实际系统状态；前三项仅在 `applied` 包含该项目且实际状态符合目标时使用绿色强调，Game Bar 则在 Windows 实际开启时显示绿色、关闭时显示灰色。各行必须使用与对应 Windows 状态一致的专属标签，禁止用“已生效/未生效”暗示该状态一定由 ValStretch 写入。内部写回只精确使用快照原值：若某项原值已符合优化条件，取消该项后状态标签仍应如实显示该系统状态，不得为迎合开关状态而反向写入或伪报未生效。该页面不在启动时修改系统，也不停止服务、不设置进程 affinity、不注入游戏进程。
 
 ## 配置处理
 

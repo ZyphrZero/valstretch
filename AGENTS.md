@@ -46,7 +46,7 @@ cargo check --target x86_64-pc-windows-gnu # Linux/WSL 类型检查（需先 rus
 - **逻辑/UI 解耦**：`src/lib.rs` 下 config / display / monitor / process / scaling / settings / i18n 全部与界面无关，可在任意平台编译测试。`src/main.rs`（~81KB）是 Slint↔logic 桥接层：显式初始化 winit 软件后端、UI 回调、Win32 toast 窗口、DWM 圆角、字体注册、托盘图标、原生文件夹选择对话框（rfd）。
 - **核心流程**：定位 `GameUserSettings.ini` → 备份（`.valbak`）→ 改写为拉伸配置（`ResolutionSize*`、`WindowPos*`、`bShouldLetterbox`、`FullscreenMode=2` 等，**幂等且保留 CRLF**）→ 切换桌面分辨率（`ChangeDisplaySettingsEx`）→ 尝试将 NVIDIA 缩放设为“全屏幕 + GPU”。自动模式下 `monitor.rs` 后台轮询 `VALORANT-Win64-Shipping.exe`，启动即应用、退出即恢复 ini 与桌面分辨率。
 - **`src/scaling.rs`**：两组 NVIDIA 驱动 FFI。`LoadLibraryA("nvapi64.dll")` 的 NVAPI display-config 路径负责所有显示目标的 GPU 全屏缩放；`%ProgramFiles%\NVIDIA Corporation\NVIDIA App\NvCpl\nvcpl.dll` 路径负责 NVIDIA App 主 GPU/主显示器的“全屏幕 + GPU”与缩放模式覆盖。仅限 NVIDIA，所有错误非致命（记录日志/回滚 UI，不中断主流程）。
-- **`src/performance.rs`**：性能优化页只管理 Windows 游戏模式、Game DVR / 后台捕获和高性能电源计划。应用前把所选项目的精确原值保存到 `%APPDATA%\valstretch\performance-optimization.json`，失败时逆序回滚；显式恢复全部成功并复检后才删除快照。已有快照时禁止覆盖，查询/应用/恢复必须在后台线程执行。
+- **`src/performance.rs`**：性能优化页只管理 Windows 游戏模式、控制器启动 Game Bar、Game DVR / 后台捕获和高性能电源计划。控制器项目的 UI 开关正向镜像 Windows 的“允许控制器打开 Game Bar”，注册表值缺失或非 `0` 时视为开启；用户关闭开关并应用后仅写入 `HKCU\Software\Microsoft\GameBar\UseNexusForGameBarEnabled=0`，不得声称会卸载 Game Bar 或屏蔽 `Win+G`。应用前把所选项目的精确原值保存到 `%APPDATA%\valstretch\performance-optimization.json`，失败时逆序回滚。调整已有组合时必须先完整写回旧快照，再为新组合建立新事务，禁止直接覆盖；取消全部项目并应用时写回旧快照并结束事务。页面不提供独立恢复入口，查询/应用必须在后台线程执行。
 
 ## 关键约束与坑
 
@@ -62,5 +62,5 @@ cargo check --target x86_64-pc-windows-gnu # Linux/WSL 类型检查（需先 rus
 - NVIDIA 的 advanced scaling（setting `0x66`：“全屏幕 + GPU”）与 override（setting `0x67`：“覆盖由游戏和程序设置的缩放模式”）是独立状态。手动/自动应用拉伸时会设置 `0x66`，**不会改 `0x67`**；`0x67` 只由高级设置开关直接读写，游戏启动/退出、关闭自动模式、ValStretch 退出都不自动切换它。启动和进入高级设置时以驱动读取值同步 UI；写入失败必须回滚 UI。`nvcpl.dll` 必须以 `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)` 从 NVIDIA App 固定路径加载，地址固定为 `gpu_index=0/display_index=0`，写入后必须执行 commit。
 - ini 改写中，`FullscreenMode` 行插入在 `HDRDisplayOutputNits` 之后。
 - 设置持久化到 `%APPDATA%/valstretch/settings.json`，默认目标分辨率 1440×1080。`scaling_override` 是最后已知的 NVIDIA App 覆盖状态，默认 `false`：启动读驱动成功时驱动值覆盖并回写设置，读取失败时才显示保存值。新增设置字段要同步 `Settings`、`Default`、`load_from_path`、`reject_unknown_fields`、UI 属性与 `current_settings()`。
-- 性能优化快照不是普通设置：不得合并进 `settings.json`，不得在启动/退出时静默应用或恢复。注册表原值必须区分“不存在”和具体 DWORD；恢复失败必须保留快照和恢复按钮，并显示可操作的错误指引。性能页外层只允许一个页面卡片，优化项使用无框分隔行，禁止 card-in-card。
+- 性能优化快照不是普通设置：不得合并进 `settings.json`，不得在启动/退出时静默应用或写回。注册表原值必须区分“不存在”和具体 DWORD；写回失败必须保留快照、保持“应用所选”可重试并显示可操作的错误指引。性能页不得提供独立恢复按钮；开关 `selected` 只是待应用草稿，已应用组合必须由后端 `managed_selection` 单独同步，应用成功前不得因拨动开关改变状态文字、图标或颜色。页面外层只允许一个页面卡片，优化项使用无框分隔行，禁止 card-in-card。
 - 资源图标仅 MSVC 目标通过 `embed-resource` 嵌入（gnu 目标跳过，避免破坏交叉 check）。

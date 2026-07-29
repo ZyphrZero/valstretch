@@ -745,87 +745,58 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let ui_weak = ui.as_weak();
-        ui.on_apply_performance(move |game_mode, disable_capture, power_plan| {
-            let ui = ui_weak.unwrap();
-            if ui.get_performance_busy() || ui.get_performance_restore_available() {
-                return;
-            }
-            ui.set_performance_busy(true);
-            ui.set_performance_error("".into());
-            let selection = PerformanceSelection {
-                game_mode,
-                disable_capture,
-                high_performance_power_plan: power_plan,
-            };
-            let weak = ui.as_weak();
-            std::thread::spawn(move || {
-                let result = performance::apply(selection);
-                let refreshed_after_error = result
-                    .as_ref()
-                    .err()
-                    .map(|_| query_performance_after_failure());
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_performance_busy(false);
-                    match result {
-                        Ok(status) => {
-                            set_performance_status(&ui, status);
-                            let message = t(&ui, "runtime.performance_applied");
-                            push_log(&ui, &message);
-                            set_status(&ui, &message, ToastKind::Success);
+        ui.on_apply_performance(
+            move |game_mode, game_bar_enabled, disable_capture, power_plan| {
+                let ui = ui_weak.unwrap();
+                if ui.get_performance_busy() {
+                    return;
+                }
+                ui.set_performance_busy(true);
+                ui.set_performance_error("".into());
+                let selection = PerformanceSelection {
+                    game_mode,
+                    disable_game_bar_controller: !game_bar_enabled,
+                    disable_capture,
+                    high_performance_power_plan: power_plan,
+                };
+                let weak = ui.as_weak();
+                std::thread::spawn(move || {
+                    let result = performance::apply(selection);
+                    let refreshed_after_error = result
+                        .as_ref()
+                        .err()
+                        .map(|_| query_performance_after_failure());
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        ui.set_performance_busy(false);
+                        match result {
+                            Ok(status) => {
+                                set_performance_status(&ui, status);
+                                let message_key = if selection == PerformanceSelection::default() {
+                                    "runtime.performance_cleared"
+                                } else {
+                                    "runtime.performance_applied"
+                                };
+                                let message = t(&ui, message_key);
+                                push_log(&ui, &message);
+                                set_status(&ui, &message, ToastKind::Success);
+                            }
+                            Err(error) => {
+                                let error = merge_performance_failure_state(
+                                    &ui,
+                                    error,
+                                    refreshed_after_error,
+                                );
+                                report_performance_error(
+                                    &ui,
+                                    "runtime.performance_apply_failed",
+                                    error,
+                                );
+                            }
                         }
-                        Err(error) => {
-                            let error =
-                                merge_performance_failure_state(&ui, error, refreshed_after_error);
-                            report_performance_error(
-                                &ui,
-                                "runtime.performance_apply_failed",
-                                error,
-                            );
-                        }
-                    }
+                    });
                 });
-            });
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        ui.on_restore_performance(move || {
-            let ui = ui_weak.unwrap();
-            if ui.get_performance_busy() || !ui.get_performance_restore_available() {
-                return;
-            }
-            ui.set_performance_busy(true);
-            ui.set_performance_error("".into());
-            let weak = ui.as_weak();
-            std::thread::spawn(move || {
-                let result = performance::restore();
-                let refreshed_after_error = result
-                    .as_ref()
-                    .err()
-                    .map(|_| query_performance_after_failure());
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_performance_busy(false);
-                    match result {
-                        Ok(status) => {
-                            set_performance_status(&ui, status);
-                            let message = t(&ui, "runtime.performance_restored");
-                            push_log(&ui, &message);
-                            set_status(&ui, &message, ToastKind::Success);
-                        }
-                        Err(error) => {
-                            let error =
-                                merge_performance_failure_state(&ui, error, refreshed_after_error);
-                            report_performance_error(
-                                &ui,
-                                "runtime.performance_restore_failed",
-                                error,
-                            );
-                        }
-                    }
-                });
-            });
-        });
+            },
+        );
     }
 
     // ---- 浏览文件夹 ----
@@ -3061,9 +3032,18 @@ fn report_driver_mode_error(ui: &AppWindow, key: &str, error: &anyhow::Error) {
 
 fn set_performance_status(ui: &AppWindow, status: PerformanceStatus) {
     ui.set_performance_game_mode_active(status.game_mode_enabled);
+    ui.set_performance_game_bar_enabled_active(status.game_bar_controller_enabled);
     ui.set_performance_capture_disabled_active(status.capture_disabled);
     ui.set_performance_power_plan_active(status.high_performance_power_plan);
     ui.set_performance_restore_available(status.restore_available);
+    let applied = status.managed_selection.unwrap_or_default();
+    ui.set_performance_game_mode_applied(applied.game_mode);
+    ui.set_performance_capture_applied(applied.disable_capture);
+    ui.set_performance_power_plan_applied(applied.high_performance_power_plan);
+    ui.set_performance_game_mode_selected(applied.game_mode);
+    ui.set_performance_game_bar_enabled_selected(status.game_bar_controller_enabled);
+    ui.set_performance_capture_selected(applied.disable_capture);
+    ui.set_performance_power_plan_selected(applied.high_performance_power_plan);
     ui.set_performance_error("".into());
 }
 
