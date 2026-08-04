@@ -99,7 +99,7 @@
 - 新增设置字段、持久化文件、注册表项或命令行内部参数。
 - 改变性能优化项目、快照 schema、恢复顺序或 UI 状态分层。
 - 改变 `GameUserSettings.ini` 的定位、检查或改写边界。
-- 升级 Slint、Windows API、NVAPI/NVIDIA App CT、ADL/ADLX 集成。
+- 升级 Slint、Windows API、NVAPI/`nvcpl.dll` CT、ADL/ADLX 集成。
 - 修改构建 profile、CI 门禁、发布产物或打包结构。
 
 文档中的命令默认从仓库根目录执行。路径示例使用 Windows 反斜杠；Markdown 链接使用仓库相对路径。

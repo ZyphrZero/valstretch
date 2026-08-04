@@ -40,7 +40,7 @@ ValStretch 的操作对应本地游戏配置、Windows 显示模式和显卡驱�
 
 - Windows 10 或 Windows 11 x64。
 - NVIDIA 或 AMD 显卡驱动已经正确安装。
-- 使用 NVIDIA 时已安装最新版 NVIDIA App。
+- 使用 NVIDIA 时已安装显卡驱动的控制面板组件（NVIDIA 控制面板）或 NVIDIA App，两者之一即可。
 - 使用 AMD 时已安装当前显卡对应的 AMD Software。
 - 显示器和显卡支持你准备使用的分辨率与刷新率。
 - 你知道当前正常桌面分辨率和刷新率，例如 `1920×1080 @ 240Hz`。
@@ -160,7 +160,7 @@ ValStretch 会访问：
 - VALORANT 本地配置目录。
 - Windows 显示设置。
 - Monitor 设备状态。
-- NVIDIA App 或 AMD Software 的本地驱动接口。
+- NVIDIA 控制面板 / NVIDIA App 或 AMD Software 的本地驱动接口。
 
 这些操作可能触发安全软件关注。遇到拦截时：
 
@@ -176,7 +176,7 @@ ValStretch 会访问：
 - [ ] 从官方渠道下载并完整解压。
 - [ ] 已阅读应用内使用须知。
 - [ ] 知道当前正常分辨率和刷新率。
-- [ ] 显卡驱动以及 NVIDIA App / AMD Software 已安装。
+- [ ] 显卡驱动已安装；NVIDIA 至少有控制面板组件（NVIDIA 控制面板）或 NVIDIA App 之一，AMD 已安装 AMD Software。
 - [ ] 笔记本已确认是独显直连，不是核显输出。
 - [ ] NVIDIA 控制面板能够创建自定义分辨率；按钮灰色时已关闭 DSR 因数。
 - [ ] 至少一个区服目录能够检测成功。

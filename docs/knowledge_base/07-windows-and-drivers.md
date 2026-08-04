@@ -116,9 +116,20 @@ present == true && started == true
 | 目的 | 模块 | DLL/接口 |
 |---|---|---|
 | 显示目标枚举和 GPU 全屏缩放 | `nvapi.rs` / `scaling.rs` | `%SystemRoot%\System32\nvapi64.dll` |
-| NVIDIA App 缩放设置和 custom timing | `nvidia_app.rs` / `custom_resolution.rs` | `%ProgramFiles%\NVIDIA Corporation\NVIDIA App\NvCpl\nvcpl.dll` |
+| 控制面板 API 缩放设置和 custom timing | `nvcpl.rs`（定位/加载）+ `scaling.rs` / `custom_resolution.rs`（调用） | `nvcpl.dll`，按下表顺序探测 |
 
-`nvcpl.dll` 必须通过：
+`nvcpl.dll` 不是 NVIDIA App 独有组件：传统 NVIDIA 控制面板同样提供它。`nvcpl.rs` 是唯一的定位/加载/符号绑定入口，按固定顺序探测四处，重复路径只探测一次：
+
+| 顺序 | 来源标签 | 位置 |
+|---:|---|---|
+| 1 | NVIDIA App | `%ProgramFiles%\NVIDIA Corporation\NVIDIA App\NvCpl\nvcpl.dll` |
+| 2 | NVIDIA 控制面板 | `%ProgramFiles%\NVIDIA Corporation\Control Panel Client\nvcpl.dll` |
+| 3 | NVIDIA 驱动注册表登记目录 | `HKLM\SOFTWARE\NVIDIA Corporation\Global\NvCplApi\Path` + `\nvcpl.dll` |
+| 4 | Windows 系统目录 | `%SystemRoot%\System32\nvcpl.dll` |
+
+第 3 项是 NVIDIA 控制面板 API 官方文档记录的定位方式；新驱动不再写入该键属于正常情况，缺键只表示继续探测下一处，不算失败。因此只安装了驱动 + 控制面板、没有 NVIDIA App 的机器同样可用。
+
+加载仍必须经 `NvCplLibrary::load()` 走：
 
 ```text
 LoadLibraryExW(
@@ -126,9 +137,14 @@ LoadLibraryExW(
 )
 ```
 
-这样依赖 DLL 从固定目录和系统目录解析，避免当前工作目录或 PATH 注入。
+这样依赖 DLL 从固定目录和系统目录解析，避免当前工作目录或 PATH 注入。不要在业务模块里另写硬编码路径或绕过该加载器。
 
-如果 NVIDIA App 路径缺失或依赖 DLL 缺失，错误应保留完整路径和 Windows 错误，并引导：从 NVIDIA 官网安装最新版 NVIDIA App；已安装则修复/重装；完成后重启 ValStretch。不能把所有加载错误粗略显示为“未安装”。
+错误分类是显式的：每个候选位置的存在性与加载错误都保留，全部失败时把所有候选路径和原因合并上报，不做静默降级。引导按两类分流：
+
+- **全部候选都属于“文件不存在 / `0x8007007E`（MOD_NOT_FOUND）/ `0x80070485`（DLL_NOT_FOUND）”**：才给安装引导——重新安装 NVIDIA 显卡驱动并保留控制面板组件，或从 NVIDIA 官网安装 NVIDIA App，完成后重启 ValStretch。
+- **存在任何其他失败（例如 `0x80070005` 拒绝访问）**：引导修复/更新 NVIDIA 驱动与控制面板组件并检查安全软件，**不得**声称未安装 NVIDIA App。
+
+两种特殊情况：连一个候选位置都无法探测（`ProgramFiles`、注册表项与 `SystemRoot` 都不可读）时，错误直接说明没有可探测的安装位置，并要求恢复 `ProgramFiles` 后重新登录 Windows；已加载的 `nvcpl.dll` 缺少某个导出时，错误必须点明实际加载来源标签与路径，判定为组件版本过旧并指向更新驱动/控制面板组件或安装最新版 NVIDIA App，不能让用户去修一个并不相关的组件。
 
 ### NVIDIA 缩放设置
 
@@ -146,14 +162,15 @@ LoadLibraryExW(
 - 游戏启动、退出、关闭自动模式和 ValStretch 退出不自动切换 `0x67`。
 - 高级设置开关直接读写 `0x67`，写入失败必须回滚 UI。
 - 启动和进入高级设置时优先以驱动读取值同步 UI。
-- nvcpl 写入后必须执行 commit。
+- `nvcpl.dll` 只能经 `nvcpl.rs` 的加载器取得，写入后必须执行 commit。
 - 固定 `gpu_index=0`、`display_index=0` 是当前实现合同，不自行改成猜测的索引。
+- 启动读取失败的提示指向 NVIDIA 驱动与控制面板组件（NVIDIA 控制面板或 NVIDIA App），并复用底层错误已给出的处理步骤，不叠加可能与根因冲突的安装引导。
 
 传统自动路线的缩放失败是非致命的，但 UI 必须说明可能仍有黑边，并引导用户手动检查显卡/显示器缩放。Monitor 自动模式的核心显示事务失败则按状态机恢复，不可用缩放失败消息掩盖 Monitor/模式失败。
 
 ## 6. NVIDIA 驱动自定义模式生命周期
 
-创建由 NVIDIA App CT API 计算和保存 timing：
+创建由控制面板 API（`nvcpl.dll`）的 CT API 计算和保存 timing：
 
 ```text
 NvCplApiCTCalc
@@ -163,6 +180,8 @@ NvCplApiCTCalc
   -> RefreshPersistedUnsupportedResolutionsCache
   -> NVAPI custom catalog + EnumDisplaySettings/CDS_TEST 验证
 ```
+
+选择 CT 而不是 NVAPI 的 `TryCustomDisplay`/`SaveCustomDisplay` 是有意的：CT 由驱动自己完成 timing 计算与硬件测试、把逻辑分辨率发布到 Windows 模式目录（`AddUnsupportedResolutionToCache` / `Flush...` / `Refresh...`），并支持按精确 timing 删除；NVAPI 侧没有等价能力。不要把这条链路迁移到 NVAPI custom display。
 
 逻辑尺寸和后端 timing 尺寸可能不同，例如逻辑 `1980x1440` 对应后端扫描尺寸 `1984x1440`。缓存始终写逻辑尺寸。AUTO timing policy 拒绝时立即失败，不改用手算公式假装成功。
 

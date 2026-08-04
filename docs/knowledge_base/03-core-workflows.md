@@ -173,7 +173,7 @@ Windows/PC 模式不会被全量展示。只有用户选择创建时发现已有
 2. 解析当前主显示和 vendor backend。
 3. 对每项检查 Windows 是否已有精确可应用模式。
 4. 已有模式通过 `CDS_TEST` 后登记为 reused，不向驱动重复创建。
-5. 不存在时使用 NVIDIA App CT 或 AMD ADL2 创建。
+5. 不存在时使用 NVIDIA 控制面板 API（`nvcpl.dll`）的 CT 接口或 AMD ADL2 创建。
 6. 验证厂商目录与 Windows 模式目录都出现预期模式。
 7. 将本次新建模式写入所有权 registry。
 8. 任一项失败时逆序删除本批已创建项；不删除操作前存在或复用的模式。

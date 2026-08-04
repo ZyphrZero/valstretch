@@ -600,7 +600,8 @@ pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<CreateMode
 /// 确保所选 custom mode 已发布到 Windows 显示模式目录。
 ///
 /// 旧版本可能只保存了 NVIDIA custom timing；这种模式会出现在 ValStretch 列表中，
-/// 但 `EnumDisplaySettingsW` 看不到。应用前通过 NVIDIA App cache 补发一次即可修复。
+/// 但 `EnumDisplaySettingsW` 看不到。应用前通过驱动的 unsupported-resolution cache
+/// 补发一次即可修复。
 pub fn ensure_primary_mode_published(mode_id: &str) -> Result<()> {
     if mode_id.is_empty() {
         bail!("custom mode ID 不能为空");

@@ -30,7 +30,7 @@
 ### 显示环境
 
 - GPU 厂商和驱动版本。
-- NVIDIA App / AMD Software 版本。
+- NVIDIA 控制面板 / NVIDIA App / AMD Software 版本。
 - 主显示器、其他物理显示器和虚拟显示适配器。
 - 原分辨率、刷新率、方向和多显示器排列。
 - 是否在 Windows 设备管理器手动禁用过 Monitor。
@@ -304,20 +304,35 @@ NVIDIA override (`0x67`) 是独立开关。用户可在高级设置显式开启�
 
 解决方向是修复主显示拓扑、驱动安装或虚拟适配器配置。项目不会改用任意次显示器作为 fallback，因为那会在错误物理设备上创建/删除模式。
 
-## 15. NVIDIA App `nvcpl.dll` 加载失败
+## 15. `nvcpl.dll` 加载失败
 
-确认文件：
+`nvcpl.dll` 不是 NVIDIA App 独有组件，传统 NVIDIA 控制面板同样提供。`nvcpl.rs` 按固定顺序探测四处，错误信息会列出全部候选路径和各自原因，先按该列表判断，不要默认“没装 NVIDIA App”。
+
+复现探测顺序：
 
 ```powershell
-$nvCplPath = Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVIDIA App\NvCpl\nvcpl.dll'
-Test-Path -LiteralPath $nvCplPath
+$candidates = @(
+  (Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVIDIA App\NvCpl\nvcpl.dll'),
+  (Join-Path $env:ProgramFiles 'NVIDIA Corporation\Control Panel Client\nvcpl.dll')
+)
+$regDir = try {
+  Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\NVIDIA Corporation\Global\NvCplApi' -Name 'Path' -ErrorAction Stop
+} catch { $null }
+if ($regDir) { $candidates += (Join-Path $regDir 'nvcpl.dll') }
+$candidates += (Join-Path $env:SystemRoot 'System32\nvcpl.dll')
+$candidates | Select-Object -Unique | ForEach-Object {
+  [pscustomobject]@{ Path = $_; Exists = Test-Path -LiteralPath $_ }
+}
 ```
+
+注册表键缺失属于正常情况（新驱动不再写入），只表示跳过第 3 个候选。
 
 处理：
 
-- 路径不存在：从 NVIDIA 官网安装最新版 NVIDIA App。
-- 路径存在但报告依赖 DLL 缺失：修复或重装 NVIDIA App。
-- 访问或签名/加载错误：保留 Windows 错误，检查安装完整性和安全软件。
+- 四处都不存在，或都报告 `0x8007007E` / `0x80070485`（模块或依赖 DLL 缺失）：重新安装 NVIDIA 显卡驱动并保留控制面板组件，或从 NVIDIA 官网安装 NVIDIA App。
+- 文件存在但报告其他错误，例如 `0x80070005` 拒绝访问：这不是“未安装”，应修复/更新 NVIDIA 驱动与控制面板组件，并检查安全软件是否阻止该文件。
+- 错误说明没有可探测的安装位置：`ProgramFiles`、注册表项与 `SystemRoot` 都不可读，先恢复 `ProgramFiles` 环境变量与注册表读取权限并重新登录 Windows。
+- 错误指出已加载的 `nvcpl.dll` 缺少某个接口：按错误里给出的实际加载来源和路径更新对应组件（驱动/控制面板组件，或安装最新版 NVIDIA App），这是版本过旧而不是缺文件。
 - 完成后完全重启 ValStretch，再刷新模式或缩放设置。
 
 不要从互联网单独下载一个 `nvcpl.dll` 放到应用目录，这会破坏依赖解析和版本一致性。
@@ -331,7 +346,7 @@ Test-Path -LiteralPath $nvCplPath
 - NVAPI custom catalog 能枚举到唯一目标。
 - `EnumDisplaySettingsW` 能枚举且 `CDS_TEST` 接受。
 
-任何一层失败都不应登记所有权。按日志确定失败阶段，修复 NVIDIA App/驱动后重试。不要只把 registry 手工添加一项让 UI 显示；那会制造无法应用或误删的所有权状态。
+任何一层失败都不应登记所有权。按日志确定失败阶段，修复 NVIDIA 驱动及其控制面板组件后重试。不要只把 registry 手工添加一项让 UI 显示；那会制造无法应用或误删的所有权状态。
 
 ## 17. AMD 模式或缩放失败
 
@@ -426,7 +441,7 @@ cargo test --no-default-features --lib
 ```text
 ValStretch 版本：
 Windows 版本：
-GPU / 驱动 / NVIDIA App 或 AMD Software：
+GPU / 驱动 / NVIDIA 控制面板或 NVIDIA App / AMD Software：
 主显示与其他显示设备：
 路线（0/1）与视图（自动/手动）：
 区服与启动器：

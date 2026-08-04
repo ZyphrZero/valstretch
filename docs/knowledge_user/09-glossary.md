@@ -90,11 +90,11 @@ Windows 当前显示状态的组合，包括分辨率、刷新率、色深、方
 
 ## 21. NVIDIA 缩放模式覆盖
 
-与 NVIDIA App 同步的独立开关，用来覆盖游戏或程序自己的缩放选择。它不会在游戏退出时自动关闭。
+与 NVIDIA 驱动同步的独立开关（在 NVIDIA 控制面板或 NVIDIA App 中可见），用来覆盖游戏或程序自己的缩放选择。它不会在游戏退出时自动关闭。
 
-## 22. NVIDIA App
+## 22. NVIDIA 控制面板 API 组件（`nvcpl.dll`）
 
-NVIDIA 官方桌面应用。ValStretch 的 NVIDIA 缩放和自定义分辨率功能需要其中的本地组件。
+NVIDIA 驱动提供的本地接口组件，ValStretch 的 NVIDIA 缩放读写和自定义分辨率功能依赖它。它由传统 NVIDIA 控制面板或 NVIDIA App 一起安装，两者提供其一即可，不必同时安装。程序会在 NVIDIA App 目录、NVIDIA 控制面板目录、驱动注册表登记目录和 Windows 系统目录依次查找。
 
 ## 23. AMD Software
 

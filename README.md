@@ -101,9 +101,9 @@ Get-FileHash .\valstretch.exe -Algorithm SHA256
 
 先确认目标分辨率是显示器和显卡支持的分辨率，例如 `1440x1080`、`1280x960`、`1920x1440`。
 
-如果仍然有黑边，请在 ValStretch「高级设置」中开启「NVIDIA 缩放模式覆盖」。该开关与 NVIDIA App 同步，游戏或 ValStretch 退出时会保持当前状态。
+如果仍然有黑边，请在 ValStretch「高级设置」中开启「NVIDIA 缩放模式覆盖」。该开关直接读写 NVIDIA 驱动设置，与 NVIDIA 控制面板 / NVIDIA App 同步，游戏或 ValStretch 退出时会保持当前状态。
 
-开启覆盖后如果仍有黑边，再检查 NVIDIA App / 显卡控制面板中的缩放方式是否为「全屏 / Full」，以及显示器 OSD 缩放设置。
+开启覆盖后如果仍有黑边，再检查 NVIDIA 控制面板或 NVIDIA App 中的缩放方式是否为「全屏 / Full」，以及显示器 OSD 缩放设置。
 
 ### 自动模式没反应怎么办？
 

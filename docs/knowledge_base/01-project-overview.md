@@ -90,7 +90,7 @@ Windows 输出同一低分辨率模式
 | 错误上下文 | `anyhow` |
 | 日志 | `log`、`env_logger`、应用内镜像缓冲区 |
 | 文件夹选择 | `rfd`，通过 helper 进程隔离 |
-| 驱动接口 | NVAPI、NVIDIA App `nvcpl.dll` CT API、AMD ADL2/ADLX |
+| 驱动接口 | NVAPI、NVIDIA 控制面板 API（`nvcpl.dll`，由 NVIDIA 控制面板或 NVIDIA App 提供）CT API、AMD ADL2/ADLX |
 
 Windows 是唯一真实运行目标。`--no-default-features --lib` 可在非 Windows 环境编译和测试平台无关逻辑；GUI 并不承诺在 Linux 上运行。
 
@@ -189,7 +189,7 @@ Monitor 被禁用或显示模式被改变之前，必须先写入可恢复 journ
 
 - 哪个对象失败，例如配置文件、目录、Monitor instance ID、GDI 设备名、驱动 DLL。
 - 底层原因，例如访问拒绝、文件只读、模式不存在、驱动映射不唯一。
-- 用户下一步，例如退出游戏、解除只读、重新启用 Monitor、安装/修复 NVIDIA App、重启应用。
+- 用户下一步，例如退出游戏、解除只读、重新启用 Monitor、修复 NVIDIA 驱动及其控制面板组件、重启应用。
 - 处理后从哪个操作重试。
 
 不可由用户自行恢复时，必须说明需要的硬件、驱动或外部条件，不能提供虚假的修复步骤。

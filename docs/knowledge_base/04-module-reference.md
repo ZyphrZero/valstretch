@@ -295,7 +295,7 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 - `publish_existing_custom_mode()`
 - `delete_custom_mode()` / `delete_custom_mode_if_present()`
 
-实现使用 NVIDIA App CT 计算/保存 timing，使用 unsupported-resolution cache 发布 Windows 模式，再通过 NVAPI 和 Windows 枚举双重验证。
+实现使用控制面板 API（`nvcpl.dll`，定位见 `nvcpl.rs`）的 CT 接口计算/保存 timing，使用 unsupported-resolution cache 发布 Windows 模式，再通过 NVAPI 和 Windows 枚举双重验证。选择 CT 而不是 NVAPI 的 `TryCustomDisplay`/`SaveCustomDisplay` 是有意的：CT 由驱动完成 timing 计算与硬件测试、把逻辑分辨率发布到 Windows 模式目录，并支持按精确 timing 删除。
 
 ### `src/amd_adl.rs`
 
@@ -307,17 +307,28 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 
 职责：动态加载 `nvapi64.dll`、初始化 NVAPI、查询 interface 并在 `Drop` 中卸载。保持最小 ABI 包装，不承载业务流程。
 
-### `src/nvidia_app.rs`
+### `src/nvcpl.rs`
 
-职责：从固定 NVIDIA App 路径安全加载 `nvcpl.dll`，统一提供业务模块需要的 DLL 生命周期和错误分类。
+职责：`nvcpl.dll`（NVIDIA 控制面板 API）的唯一定位、加载与符号绑定入口，统一提供业务模块需要的 DLL 生命周期和错误分类。`scaling.rs` 与 `custom_resolution.rs` 共用它。
 
-固定路径：
+`nvcpl.dll` 不是 NVIDIA App 独有组件，按固定顺序探测四处，重复路径只探测一次：
 
 ```text
-%ProgramFiles%\NVIDIA Corporation\NVIDIA App\NvCpl\nvcpl.dll
+1. %ProgramFiles%\NVIDIA Corporation\NVIDIA App\NvCpl\nvcpl.dll   (NVIDIA App)
+2. %ProgramFiles%\NVIDIA Corporation\Control Panel Client\nvcpl.dll (NVIDIA 控制面板)
+3. HKLM\SOFTWARE\NVIDIA Corporation\Global\NvCplApi\Path + \nvcpl.dll (驱动注册表登记目录)
+4. %SystemRoot%\System32\nvcpl.dll                                 (Windows 系统目录)
 ```
 
-加载必须使用 `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`。
+第 3 项是 NVIDIA 控制面板 API 官方文档记录的定位方式；键缺失属于正常情况，只表示继续探测下一处。加载必须使用 `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`。
+
+错误合同：
+
+- 每个候选的存在性与加载错误都保留，全部失败时合并上报所有候选路径和原因。
+- 只有全部候选都属于“文件不存在 / `0x8007007E` / `0x80070485`”时才给安装引导（重装驱动并保留控制面板组件，或安装 NVIDIA App）。
+- 其他失败（如 `0x80070005`）引导修复驱动/控制面板组件并检查安全软件，不得声称未安装 NVIDIA App。
+- 一个候选位置都无法探测时，说明没有可探测的安装位置并要求恢复 `ProgramFiles` 后重新登录。
+- 已加载的 DLL 缺少导出时，点明实际加载来源与路径，判定为组件版本过旧。
 
 ## 7. 驱动快捷键与托盘
 
@@ -483,7 +494,7 @@ UI 使用定时器 drain，避免从日志线程直接触碰 Slint。
 | 改区服识别 | `process.rs` | `config.rs`、两种自动状态机测试 |
 | 改显示模式验证 | `display.rs` | `driver_modes.rs`、`manual_display_state.rs`、自动 journal |
 | 改 Monitor 启停 | `monitor_device.rs` | 两个事务模块和 watchdog 测试 |
-| 改 NVIDIA 模式创建 | `custom_resolution.rs` | `nvidia_app.rs`、`nvapi.rs`、`driver_modes.rs` |
+| 改 NVIDIA 模式创建 | `custom_resolution.rs` | `nvcpl.rs`、`nvapi.rs`、`driver_modes.rs` |
 | 改 AMD 模式创建 | `amd_adl.rs` | `display_target.rs`、`driver_modes.rs` |
 | 改缩放设置 | `scaling.rs` | `amd_adlx.rs`、`main.rs` UI 回滚、settings |
 | 改灵敏度换算 | `sensitivity.rs` | `main.rs` callback、`app-window.slint`、模块单测、用户知识库 |

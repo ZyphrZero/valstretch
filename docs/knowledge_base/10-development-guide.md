@@ -162,9 +162,10 @@ git status --short
 
 ## 6. 修改 NVIDIA 集成
 
-- `nvapi64.dll` 与 NVIDIA App `nvcpl.dll` 的职责分开。
-- `nvcpl.dll` 固定绝对路径和 `LoadLibraryExW` flags 不变。
-- DLL 缺失、依赖缺失和其他加载错误分别报告。
+- `nvapi64.dll` 与控制面板 API `nvcpl.dll` 的职责分开。
+- `nvcpl.dll` 的定位/加载只走 `nvcpl.rs::NvCplLibrary::load()`：四个候选位置的固定顺序（NVIDIA App → NVIDIA 控制面板 → 注册表登记目录 → `System32`）、去重和 `LoadLibraryExW` flags 不变，业务模块不得另写硬编码路径。
+- DLL 缺失、依赖缺失和其他加载错误分别报告：保留每个候选的路径与 Windows 错误，只有全部候选都是“不存在 / `0x8007007E` / `0x80070485`”才给安装引导，其他错误引导修复驱动与控制面板组件，不得声称未安装 NVIDIA App。
+- 导出缺失按“组件版本过旧”报告，并带上实际加载来源与路径。
 - Custom timing 使用 CT AUTO policy；拒绝时失败，不手算 fallback。
 - 发布 cache 后同时验证 NVAPI catalog 和 Windows mode directory。
 - 删除清理 timing 与 unsupported-resolution cache。

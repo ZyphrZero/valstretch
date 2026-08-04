@@ -52,7 +52,7 @@
 | 桌面分辨率没有恢复 | [恢复与安全：两种恢复](06-recovery-and-safety.md#3-自动模式和手动模式的恢复区别) |
 | 快捷键不生效 | [分辨率与快捷键](04-resolutions-and-hotkeys.md#12-快捷键不生效时检查什么) |
 | 开机自启动不生效 | [故障排查：开机自启动](07-troubleshooting.md#34-开机自启动未生效) |
-| NVIDIA App 不可用 | [故障排查：NVIDIA](07-troubleshooting.md#13-nvidia-缩放或分辨率创建失败) |
+| NVIDIA 缩放/分辨率不可用 | [故障排查：NVIDIA](07-troubleshooting.md#13-nvidia-缩放或分辨率创建失败) |
 | AMD 显卡如何配置 | [AMD 显卡用户指南](10-amd-guide.md) |
 | AMD 主显示器识别失败 | [AMD 指南：缩放设置不可用](10-amd-guide.md#10-显卡缩放设置当前不可用) |
 | 性能优化无法应用或取消 | [Windows 性能优化](11-performance-optimization.md#7-常见失败怎么处理) |

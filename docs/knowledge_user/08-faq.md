@@ -18,7 +18,7 @@
 
 支持 NVIDIA/AMD 的主显示模式管理和对应缩放设置，但必须安装完整官方驱动软件：
 
-- NVIDIA：建议最新版 NVIDIA App。
+- NVIDIA：安装显卡驱动时保留控制面板组件（NVIDIA 控制面板），或安装 NVIDIA App；两者都提供程序需要的控制面板接口组件。
 - AMD：建议对应显卡的 AMD Software。
 
 虚拟显示器、混合显卡或主显示器不属于目标 GPU 时可能无法精确映射。
@@ -200,7 +200,7 @@ Windows 和显卡驱动正在使用它。先点击「恢复原始分辨率」或
 
 ## 30. NVIDIA 缩放模式覆盖会自动关闭吗
 
-不会。它与 NVIDIA App 同步，是独立的持久设置。游戏退出、关闭自动模式或退出 ValStretch 时保持当前状态。
+不会。它与 NVIDIA 驱动中的同一项设置同步（在 NVIDIA 控制面板或 NVIDIA App 中可见），是独立的持久设置。游戏退出、关闭自动模式或退出 ValStretch 时保持当前状态。
 
 ## 31. AMD HDCP 为什么提示重启
 
@@ -305,11 +305,20 @@ ValStretch 自己的设置和恢复状态通常位于：
 
 正确做法是以管理员身份重启并让程序恢复。详见[恢复与安全](06-recovery-and-safety.md#7-什么是未完成事务文件)。
 
-## 46. 为什么 NVIDIA 用户还需要 NVIDIA App
+## 46. 必须安装 NVIDIA App 吗
 
-ValStretch 的 NVIDIA 缩放读取、覆盖设置和部分驱动分辨率能力需要 NVIDIA App 安装的官方组件。仅有基础显示驱动或旧控制面板不一定包含这些组件。
+不必须。ValStretch 的 NVIDIA 缩放读取、覆盖设置和驱动分辨率创建需要的是 NVIDIA 驱动的控制面板接口组件 `nvcpl.dll`，而它不是 NVIDIA App 独有的：传统 NVIDIA 控制面板同样提供该组件。因此只安装显卡驱动加控制面板、没有 NVIDIA App 的机器也能使用这些功能。
 
-缺少 `nvcpl.dll` 时应从 NVIDIA 官网安装、修复或重装 NVIDIA App；不要从第三方网站单独下载 DLL。
+程序会按固定顺序自动查找四个位置，任一处命中即可：
+
+1. NVIDIA App 的 `NvCpl` 目录。
+2. NVIDIA 控制面板目录（`Control Panel Client`）。
+3. NVIDIA 驱动在注册表中登记的目录。
+4. Windows 系统目录。
+
+新驱动不再写入第 3 项的注册表键属于正常情况，不代表出错。
+
+四个位置都找不到该组件时，重新安装 NVIDIA 显卡驱动并保留控制面板组件，或从 NVIDIA 官网安装 NVIDIA App，完成后完全重启 ValStretch。如果错误提示的是拒绝访问、依赖缺失一类原因，说明组件存在但加载被阻止，应改为修复驱动与控制面板组件并检查安全软件，而不是当成“没装 NVIDIA App”。任何情况下都不要从第三方网站单独下载 `nvcpl.dll`。
 
 ## 47. 日志提示 GPU 全屏缩放失败，但分辨率已经切换，算成功吗
 

@@ -16,7 +16,7 @@ flowchart TB
     CORE --> PERF[performance]
     MODE --> WIN[Win32 GDI / CCD / SetupAPI]
     DEV --> WIN
-    SCALE --> DRIVER[NVAPI / NVIDIA App CT / AMD ADL/ADLX]
+    SCALE --> DRIVER[NVAPI / nvcpl CT / AMD ADL/ADLX]
     MODE --> DRIVER
     MAIN --> TRAY[tray_win / winit / rfd]
 ```
@@ -26,7 +26,7 @@ flowchart TB
 - `.slint` 不直接调用系统 API，只暴露属性和 callback。
 - `main.rs` 负责把 UI 事件转换为核心模块调用，并把事件切回 Slint event loop。
 - 核心业务模块不依赖 Slint。
-- 厂商私有接口被压在 `custom_resolution.rs`、`amd_adl.rs`、`amd_adlx.rs`、`nvapi.rs`、`nvidia_app.rs` 和 `scaling.rs` 边界内。
+- 厂商私有接口被压在 `custom_resolution.rs`、`amd_adl.rs`、`amd_adlx.rs`、`nvapi.rs`、`nvcpl.rs` 和 `scaling.rs` 边界内。
 - 平台无关模块通过 `#[cfg(windows)]` 的 `imp` 实现和非 Windows 显式错误实现维持可测试性，不提供伪成功 fallback。
 
 ## 2. crate 边界
@@ -56,7 +56,7 @@ sensitivity
 settings
 ```
 
-`nvidia_app` 是 crate 内部模块；`amd_adl`、`amd_adlx` 和 `nvapi` 只在 Windows 编译且保持 `pub(crate)`。这避免 UI 或其他模块直接依赖厂商 ABI 细节。
+`nvcpl` 是 crate 内部模块；`amd_adl`、`amd_adlx` 和 `nvapi` 只在 Windows 编译且保持 `pub(crate)`。这避免 UI 或其他模块直接依赖厂商 ABI 细节。
 
 `lib.rs` 还包含大量 UI 契约测试。它们以 `include_str!` 检查 Slint 和 Rust 桥接源码中的结构性不变量，例如：
 

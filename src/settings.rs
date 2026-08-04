@@ -63,11 +63,11 @@ pub struct Settings {
     pub notify_duration_secs: u32,
     /// 自动模式进程轮询间隔（毫秒）。
     pub poll_interval_ms: u32,
-    /// NVIDIA App 缩放模式下拉框序号：0=纵横比 1=无缩放 2=全屏幕 3=整数缩放。
+    /// NVIDIA 驱动缩放模式下拉框序号：0=纵横比 1=无缩放 2=全屏幕 3=整数缩放。
     pub scaling_method: i32,
-    /// NVIDIA App 缩放设备下拉框序号：0=GPU 1=屏幕。
+    /// NVIDIA 驱动缩放设备下拉框序号：0=GPU 1=屏幕。
     pub scaling_device: i32,
-    /// NVIDIA App 的游戏/程序缩放模式覆盖状态。
+    /// NVIDIA 驱动的游戏/程序缩放模式覆盖状态。
     pub scaling_override: bool,
     /// AMD 缩放模式下拉框序号：0=保持纵横比 1=整个面板 2=居中。
     pub amd_scaling_method: i32,

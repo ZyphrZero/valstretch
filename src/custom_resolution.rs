@@ -1,8 +1,13 @@
 //! 禁用监视器路线专用的 NVIDIA custom display 管理。
 //!
-//! 创建和删除沿用 NVIDIA App 自己的 custom timing (CT) API，并通过 NVAPI 重新枚举
-//! 驱动目录。保存时还会发布逻辑分辨率到 unsupported-resolution cache，确保 Windows
-//! 与 NVIDIA App 都能看到该模式；任何一步失败都会用同一 CT API 回滚。
+//! 创建和删除沿用 NVIDIA 控制面板 API（`nvcpl.dll`）的 custom timing (CT) 接口，并通过
+//! NVAPI 重新枚举驱动目录。选择 CT 而不是 NVAPI 的 `TryCustomDisplay`/`SaveCustomDisplay`，
+//! 是因为 CT 由驱动自己完成 timing 计算与硬件测试、把逻辑分辨率发布到 Windows 模式目录，
+//! 并提供精确的按 timing 删除；这三点是本路线的一致性前提，NVAPI 侧没有等价能力。
+//!
+//! `nvcpl.dll` 随 NVIDIA 控制面板或 NVIDIA App 安装，定位见 [`crate::nvcpl`]，因此只装了
+//! 驱动 + 控制面板的机器同样可用。保存时还会发布逻辑分辨率到 unsupported-resolution
+//! cache，确保 Windows 与驱动界面都能看到该模式；任何一步失败都会用同一 CT API 回滚。
 //! 本模块不调用现有 `display::set_resolution`，也不触碰游戏 ini/cfg 路线。
 
 use crate::display_target::RationalRefreshRate;
@@ -170,12 +175,11 @@ fn validate_spec(spec: CustomResolutionSpec) -> Result<()> {
 mod imp {
     use super::{same_requested_mode, CustomModeFingerprint, CustomResolutionSpec};
     use crate::nvapi::{NvApi, OK as NVAPI_OK};
+    use crate::nvcpl::NvCplLibrary;
     use anyhow::{bail, Context, Result};
     use std::ffi::c_void;
 
-    use windows::core::{s, PCSTR};
-    use windows::Win32::Foundation::{FreeLibrary, HMODULE};
-    use windows::Win32::System::LibraryLoader::GetProcAddress;
+    use windows::core::s;
 
     #[cfg(test)]
     const GET_TIMING_ID: u32 = 0x1751_67E9;
@@ -344,18 +348,8 @@ mod imp {
     type NvCplApiCacheOperationFn = unsafe extern "C" fn() -> i32;
     type NvCplApiCloseFn = unsafe extern "C" fn() -> i32;
 
-    struct NvCplModule(HMODULE);
-
-    impl Drop for NvCplModule {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = FreeLibrary(self.0);
-            }
-        }
-    }
-
     struct NvCplSession {
-        _module: NvCplModule,
+        _module: NvCplLibrary,
         calc: NvCplApiCtCalcFn,
         test: NvCplApiCtTestFn,
         delete: NvCplApiCtDeleteFn,
@@ -368,33 +362,29 @@ mod imp {
     impl NvCplSession {
         fn open() -> Result<Self> {
             unsafe {
-                let module = NvCplModule(crate::nvidia_app::load_nvcpl_module()?);
+                let module = NvCplLibrary::load()?;
 
-                let init: NvCplApiInitFn =
-                    load_nvcpl_fn(module.0, s!("NvCplApiInit"), "NvCplApiInit")?;
+                let init: NvCplApiInitFn = module.symbol(s!("NvCplApiInit"), "NvCplApiInit")?;
                 let calc: NvCplApiCtCalcFn =
-                    load_nvcpl_fn(module.0, s!("NvCplApiCTCalc"), "NvCplApiCTCalc")?;
+                    module.symbol(s!("NvCplApiCTCalc"), "NvCplApiCTCalc")?;
                 let test: NvCplApiCtTestFn =
-                    load_nvcpl_fn(module.0, s!("NvCplApiCTTest"), "NvCplApiCTTest")?;
+                    module.symbol(s!("NvCplApiCTTest"), "NvCplApiCTTest")?;
                 let delete: NvCplApiCtDeleteFn =
-                    load_nvcpl_fn(module.0, s!("NvCplApiCTDelete"), "NvCplApiCTDelete")?;
-                let add_unsupported_resolution: NvCplApiAddUnsupportedResolutionFn = load_nvcpl_fn(
-                    module.0,
-                    s!("NvCplApiAddUnsupportedResolutionToCache"),
-                    "NvCplApiAddUnsupportedResolutionToCache",
-                )?;
-                let flush_unsupported_resolutions: NvCplApiCacheOperationFn = load_nvcpl_fn(
-                    module.0,
+                    module.symbol(s!("NvCplApiCTDelete"), "NvCplApiCTDelete")?;
+                let add_unsupported_resolution: NvCplApiAddUnsupportedResolutionFn = module
+                    .symbol(
+                        s!("NvCplApiAddUnsupportedResolutionToCache"),
+                        "NvCplApiAddUnsupportedResolutionToCache",
+                    )?;
+                let flush_unsupported_resolutions: NvCplApiCacheOperationFn = module.symbol(
                     s!("NvCplApiFlushUnsupportedResolutionCacheToStorage"),
                     "NvCplApiFlushUnsupportedResolutionCacheToStorage",
                 )?;
-                let refresh_unsupported_resolutions: NvCplApiCacheOperationFn = load_nvcpl_fn(
-                    module.0,
+                let refresh_unsupported_resolutions: NvCplApiCacheOperationFn = module.symbol(
                     s!("NvCplApiRefreshPersistedUnsupportedResolutionsCache"),
                     "NvCplApiRefreshPersistedUnsupportedResolutionsCache",
                 )?;
-                let close: NvCplApiCloseFn =
-                    load_nvcpl_fn(module.0, s!("NvCplApiClose"), "NvCplApiClose")?;
+                let close: NvCplApiCloseFn = module.symbol(s!("NvCplApiClose"), "NvCplApiClose")?;
 
                 check_nvcpl(init(0, std::ptr::null_mut()), "NvCplApiInit")?;
                 Ok(Self {
@@ -491,12 +481,6 @@ mod imp {
         }
     }
 
-    unsafe fn load_nvcpl_fn<T>(module: HMODULE, name: PCSTR, symbol: &str) -> Result<T> {
-        let proc = GetProcAddress(module, name)
-            .ok_or_else(|| anyhow::anyhow!("nvcpl.dll 缺少 {symbol}"))?;
-        Ok(std::mem::transmute_copy(&proc))
-    }
-
     pub(super) fn enumerate_custom_modes(display_id: u32) -> Result<Vec<CustomModeFingerprint>> {
         unsafe {
             let api = NvApi::load()?;
@@ -538,7 +522,7 @@ mod imp {
             let actual = fingerprint_from_nvcpl(spec, &timing)?;
             if actual != *expected {
                 bail!(
-                    "准备阶段与保存阶段生成的 NVIDIA App custom timing 不一致，拒绝提交（expected={expected:?}, actual={actual:?}）"
+                    "准备阶段与保存阶段生成的 NVIDIA 驱动 custom timing 不一致，拒绝提交（expected={expected:?}, actual={actual:?}）"
                 );
             }
 
@@ -745,29 +729,29 @@ mod imp {
         timing: &NvCplCustomTiming,
     ) -> Result<CustomModeFingerprint> {
         let h_visible = u16::try_from(timing.back_end_x)
-            .context("NVIDIA App custom timing 后端宽度超出 u16")?;
+            .context("NVIDIA 驱动 custom timing 后端宽度超出 u16")?;
         let v_visible = u16::try_from(timing.back_end_y)
-            .context("NVIDIA App custom timing 后端高度超出 u16")?;
+            .context("NVIDIA 驱动 custom timing 后端高度超出 u16")?;
         let h_front_porch = u16::try_from(timing.horizontal_front_porch)
-            .context("NVIDIA App custom timing 水平前沿超出 u16")?;
+            .context("NVIDIA 驱动 custom timing 水平前沿超出 u16")?;
         let h_sync_width = u16::try_from(timing.horizontal_sync_width)
-            .context("NVIDIA App custom timing 水平同步宽度超出 u16")?;
+            .context("NVIDIA 驱动 custom timing 水平同步宽度超出 u16")?;
         let h_total = u16::try_from(timing.horizontal_total)
-            .context("NVIDIA App custom timing 水平总宽度超出 u16")?;
+            .context("NVIDIA 驱动 custom timing 水平总宽度超出 u16")?;
         let v_front_porch = u16::try_from(timing.vertical_front_porch)
-            .context("NVIDIA App custom timing 垂直前沿超出 u16")?;
+            .context("NVIDIA 驱动 custom timing 垂直前沿超出 u16")?;
         let v_sync_width = u16::try_from(timing.vertical_sync_width)
-            .context("NVIDIA App custom timing 垂直同步宽度超出 u16")?;
+            .context("NVIDIA 驱动 custom timing 垂直同步宽度超出 u16")?;
         let v_total = u16::try_from(timing.vertical_total)
-            .context("NVIDIA App custom timing 垂直总高度超出 u16")?;
+            .context("NVIDIA 驱动 custom timing 垂直总高度超出 u16")?;
         let interlaced = u16::try_from(timing.is_interlaced)
-            .context("NVIDIA App custom timing 隔行标记超出 u16")?;
+            .context("NVIDIA 驱动 custom timing 隔行标记超出 u16")?;
         let logical_refresh_hz =
-            u16::try_from(timing.refresh_hz).context("NVIDIA App custom timing 刷新率超出 u16")?;
+            u16::try_from(timing.refresh_hz).context("NVIDIA 驱动 custom timing 刷新率超出 u16")?;
         let h_sync_polarity = u8::try_from(timing.horizontal_negative_polarity)
-            .context("NVIDIA App custom timing 水平同步极性超出 u8")?;
+            .context("NVIDIA 驱动 custom timing 水平同步极性超出 u8")?;
         let v_sync_polarity = u8::try_from(timing.vertical_negative_polarity)
-            .context("NVIDIA App custom timing 垂直同步极性超出 u8")?;
+            .context("NVIDIA 驱动 custom timing 垂直同步极性超出 u8")?;
         let physical_refresh_millihz = (timing.actual_refresh * 1000.0).round() as u32;
         let pixel_clock_10khz = (timing.actual_pixel_clock * 100.0).round() as u32;
 
@@ -1081,7 +1065,7 @@ mod imp {
         }
 
         #[test]
-        fn nvidia_app_custom_timing_abi_matches_installed_api() {
+        fn nvcpl_custom_timing_abi_matches_installed_api() {
             assert_eq!(std::mem::size_of::<NvCplDisplayAddress>(), 8);
             assert_eq!(std::mem::size_of::<NvCplCustomTiming>(), 100);
             assert_eq!(std::mem::offset_of!(NvCplCustomTiming, logical_x), 4);
@@ -1099,7 +1083,7 @@ mod imp {
         }
 
         #[test]
-        fn nvidia_app_timing_request_uses_driver_auto_formula() {
+        fn nvcpl_timing_request_uses_driver_auto_formula() {
             let request = nvcpl_timing_request(spec(1980, 1440)).unwrap();
 
             assert_eq!((request.logical_x, request.logical_y), (1980, 1440));
@@ -1308,16 +1292,10 @@ mod imp {
         }
 
         #[test]
-        #[ignore = "queries NVIDIA App custom timing calculation without creating a mode"]
+        #[ignore = "queries the installed NVIDIA control panel API custom timing calculation without creating a mode"]
         fn primary_1980_nvcpl_timing_read_only_probe() {
             use std::ffi::c_void;
-            use std::os::windows::ffi::OsStrExt;
-            use windows::core::{s, PCWSTR};
-            use windows::Win32::Foundation::FreeLibrary;
-            use windows::Win32::System::LibraryLoader::{
-                GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            };
+            use windows::core::s;
 
             #[repr(C)]
             #[derive(Debug, Default)]
@@ -1362,33 +1340,19 @@ mod imp {
             type CloseFn = unsafe extern "C" fn() -> i32;
 
             assert_eq!(std::mem::size_of::<NvCplCustomTiming>(), 100);
-            let path = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap())
-                .join("NVIDIA Corporation")
-                .join("NVIDIA App")
-                .join("NvCpl")
-                .join("nvcpl.dll");
-            let wide_path = path
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect::<Vec<_>>();
 
             unsafe {
-                let module = LoadLibraryExW(
-                    PCWSTR(wide_path.as_ptr()),
-                    None,
-                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-                )
-                .expect("load nvcpl.dll");
-                let init: InitFn = std::mem::transmute(
-                    GetProcAddress(module, s!("NvCplApiInit")).expect("NvCplApiInit"),
-                );
-                let calc: CalcFn = std::mem::transmute(
-                    GetProcAddress(module, s!("NvCplApiCTCalc")).expect("NvCplApiCTCalc"),
-                );
-                let close: CloseFn = std::mem::transmute(
-                    GetProcAddress(module, s!("NvCplApiClose")).expect("NvCplApiClose"),
-                );
+                // 走生产加载器，因此这个探针在只装了控制面板的机器上同样可用。
+                let module = NvCplLibrary::load().expect("load nvcpl.dll");
+                let init: InitFn = module
+                    .symbol(s!("NvCplApiInit"), "NvCplApiInit")
+                    .expect("NvCplApiInit");
+                let calc: CalcFn = module
+                    .symbol(s!("NvCplApiCTCalc"), "NvCplApiCTCalc")
+                    .expect("NvCplApiCTCalc");
+                let close: CloseFn = module
+                    .symbol(s!("NvCplApiClose"), "NvCplApiClose")
+                    .expect("NvCplApiClose");
 
                 let init_status = init(0, std::ptr::null_mut());
                 let mut address = NvCplDisplayAddress::default();
@@ -1411,7 +1375,7 @@ mod imp {
                 if init_status == 0 {
                     let _ = close();
                 }
-                let _ = FreeLibrary(module);
+                drop(module);
                 assert_eq!(init_status, 0);
                 assert_eq!(calc_status, 0);
             }

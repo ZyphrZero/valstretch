@@ -7,7 +7,7 @@
 - Rust stable。
 - MSVC 工具链和 Windows SDK。
 - Cargo、`tar.exe`、`certutil.exe` 可从 PATH 找到。
-- 需要实机验证时安装对应 NVIDIA App 或 AMD Software，并以管理员权限运行 Monitor 流程。
+- 需要实机验证时安装 NVIDIA 显卡驱动（含控制面板组件，NVIDIA 控制面板或 NVIDIA App 均可提供 `nvcpl.dll`）或对应 AMD Software，并以管理员权限运行 Monitor 流程。
 
 ### Linux/WSL 逻辑开发
 

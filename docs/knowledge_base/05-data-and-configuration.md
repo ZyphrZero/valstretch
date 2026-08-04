@@ -92,7 +92,7 @@ Monitor 自动模式从实际进程路径选区服。`monitor_auto_region` 已�
 |---|---|---|
 | `scaling_method` | `2` | `0` 纵横比、`1` 无缩放、`2` 全屏幕、`3` 整数缩放 |
 | `scaling_device` | `0` | `0` GPU、`1` 屏幕 |
-| `scaling_override` | `false` | NVIDIA App 独立 override 的最后已知值 |
+| `scaling_override` | `false` | NVIDIA 驱动独立 override（setting `0x67`）的最后已知值 |
 
 启动和进入高级设置时优先读取驱动。读取成功时，驱动值覆盖 UI 并回写设置；读取失败时才展示保存值。`scaling_override` 不是驱动真相的替代品，而是读取失败时的最后已知状态。
 

@@ -9,7 +9,7 @@
 - ValStretch 版本。
 - Windows 版本。
 - 台式机还是笔记本；笔记本是否独显直连。
-- NVIDIA/AMD 显卡、驱动及 NVIDIA App / AMD Software 版本。
+- NVIDIA/AMD 显卡、驱动，以及 NVIDIA 控制面板 / NVIDIA App / AMD Software 版本。
 - 显示器型号、数量、主显示器、原分辨率和刷新率。
 - 当前是自动还是手动界面。
 - 路线是否为「禁用监视器方式」。
@@ -208,7 +208,7 @@ C:\Users\当前用户名\AppData\Local\VALORANT
 1. 高级设置「缩放模式」为「全屏幕」。
 2. 「缩放设备」为「GPU」。
 3. 尝试开启「NVIDIA 缩放模式覆盖」。
-4. 在 NVIDIA App 中确认设置一致。
+4. 在 NVIDIA 控制面板或 NVIDIA App 中确认设置一致。
 5. 检查显示器 OSD 的画面比例/缩放，选择 Full/Wide/全屏一类选项。
 
 ### AMD
@@ -227,10 +227,13 @@ C:\Users\当前用户名\AppData\Local\VALORANT
 
 ## 13. NVIDIA 缩放或分辨率创建失败
 
+这些功能需要 NVIDIA 驱动的控制面板接口组件 `nvcpl.dll`。它随 NVIDIA 显卡驱动的控制面板组件或 NVIDIA App 一起安装，**不要求**必须装 NVIDIA App；程序会自动在 NVIDIA App 目录、NVIDIA 控制面板目录、驱动注册表登记目录和 Windows 系统目录依次查找。
+
 常见原因：
 
-- 未安装 NVIDIA App。
-- NVIDIA App 安装损坏或缺少组件。
+- 驱动安装时没有包含控制面板组件，机器上也没有 NVIDIA App，四个位置都找不到该组件。
+- 组件存在但缺少依赖 DLL，或被安全软件、权限问题阻止加载。
+- 驱动或控制面板组件版本过旧，缺少程序需要的接口。
 - 当前主显示器不是 NVIDIA 可识别的显示源。
 - 笔记本不是独显直连，主显示器实际由核显输出；当前不支持核显。
 - 虚拟显示器或其他混合显卡拓扑使映射不唯一。
@@ -243,7 +246,7 @@ C:\Users\当前用户名\AppData\Local\VALORANT
 2. 打开「NVIDIA 控制面板 -> 更改分辨率 -> 自定义」，手动检查能否正常创建目标模式。
 3. 如果「自定义」为灰色，进入「管理 3D 设置 -> 全局设置 -> DSR - 因数」，关闭所有 DSR 因数后重新检查。
 4. NVIDIA 控制面板仍无法创建时，先解决显卡输出或驱动问题；ValStretch 无法绕过驱动限制。
-5. 从 NVIDIA 官网安装最新版 NVIDIA App；已安装时使用安装程序修复或重装。
+5. 错误提示找不到该组件时，重新安装 NVIDIA 显卡驱动并保留控制面板组件，或从 NVIDIA 官网安装 NVIDIA App；错误提示拒绝访问、加载失败一类原因时不要按“未安装”处理，改为修复驱动与控制面板组件并检查安全软件；错误提示版本过旧时更新驱动及其控制面板组件。
 6. 更新兼容的 NVIDIA 驱动。
 7. 重启 Windows，或至少完全重启 ValStretch。
 8. 确认物理 NVIDIA 显示器是 Windows 主显示器。
@@ -445,7 +448,7 @@ C:\Users\当前用户名\AppData\Local\VALORANT
 2. 笔记本确认主屏为独显直连；当前不支持核显输出。
 3. 关闭虚拟显示器、远程桌面和串流软件。
 4. 确认显示器线缆接在要使用的 NVIDIA/AMD 显卡上。
-5. 修复或更新 NVIDIA App + NVIDIA 驱动，或 AMD Software + AMD 驱动。
+5. 修复或更新 NVIDIA 驱动（含控制面板组件）或 NVIDIA App，或 AMD Software + AMD 驱动。
 6. 重启 Windows，再启动 ValStretch 并刷新。
 
 如果错误指出 `%APPDATA%\valstretch` 中某个 registry、排序或快捷键 JSON 无法读取，不要顺手删除整个目录，更不要删除事务文件。保留错误中准确的文件名并提交日志。
@@ -505,12 +508,13 @@ C:\Users\当前用户名\AppData\Local\VALORANT
 
 ### NVIDIA
 
-1. 确认已从 NVIDIA 官网安装最新版 NVIDIA App 和兼容驱动。
-2. 已安装仍提示缺少 `nvcpl.dll` 时，修复或重装 NVIDIA App。
-3. 不要从第三方网站下载 DLL 放进 ValStretch 目录。
-4. 确认物理 NVIDIA 显示器为 Windows 主显示器。
-5. 检查安全软件是否阻止 NVIDIA App 固定目录中的组件。
-6. 处理后完全重启 ValStretch，再打开高级设置。
+1. 确认已安装 NVIDIA 显卡驱动，并且安装时保留了控制面板组件（NVIDIA 控制面板或 NVIDIA App 任一即可）。
+2. 提示找不到 `nvcpl.dll` 时，重新安装驱动并保留控制面板组件，或从 NVIDIA 官网安装 NVIDIA App。
+3. 提示拒绝访问或加载失败时不按“未安装”处理：修复/更新驱动与控制面板组件，并检查安全软件是否阻止该文件。
+4. 提示该组件缺少接口、版本过旧时，更新驱动及其控制面板组件，或安装最新版 NVIDIA App。
+5. 不要从第三方网站下载 DLL 放进 ValStretch 目录。
+6. 确认物理 NVIDIA 显示器为 Windows 主显示器。
+7. 处理后完全重启 ValStretch，再打开高级设置。
 
 ### AMD
 
@@ -575,7 +579,7 @@ Windows 版本：
 台式机/笔记本：
 笔记本是否独显直连：
 显卡型号（是否存在核显）：
-驱动及 NVIDIA App / AMD Software 版本：
+驱动，以及 NVIDIA 控制面板 / NVIDIA App / AMD Software 版本：
 显示器型号、数量和主显示器：
 原分辨率与刷新率：
 使用自动还是手动：

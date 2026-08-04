@@ -582,8 +582,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_scaling_settings_error("".into());
                 }
                 (settings, override_state) => {
+                    // 底层错误已经带有针对具体根因（组件缺失 / 版本过旧 / 权限）的处理步骤，
+                    // 这里只补上"处理完成后如何重试"，不再叠加可能与根因冲突的安装引导。
                     let message = format!(
-                        "读取 NVIDIA App 缩放设置失败（模式/设备: {}；覆盖: {}）。请确认 NVIDIA App 已安装且驱动正常，更新或修复 NVIDIA 驱动并重启 Windows 后重新打开高级设置。",
+                        "读取 NVIDIA 驱动缩放设置失败（模式/设备: {}；覆盖: {}）。请按括号内给出的处理步骤操作后，重新打开高级设置。",
                         settings
                             .err()
                             .map(|error| format!("{error:#}"))
@@ -1862,7 +1864,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ---- NVIDIA 缩放模式 / 设备：高级设置直接读写 NVIDIA App ----
+    // ---- NVIDIA 缩放模式 / 设备：高级设置直接读写 NVIDIA 驱动 ----
     let current_nvidia_scaling_settings = Rc::new(Cell::new(nvidia_scaling_settings));
     let pending_scaling_method = Rc::new(PendingIntUpdate::default());
     let pending_scaling_device = Rc::new(PendingIntUpdate::default());
@@ -1978,7 +1980,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ---- NVIDIA 缩放覆盖：高级设置开关直接读写 NVIDIA App，游戏生命周期不再改动 ----
+    // ---- NVIDIA 缩放覆盖：高级设置开关直接读写 NVIDIA 驱动，游戏生命周期不再改动 ----
     let pending_scaling_override = Rc::new(PendingBoolUpdate::default());
     {
         let ui_weak = ui.as_weak();

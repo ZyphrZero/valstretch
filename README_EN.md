@@ -97,9 +97,9 @@ The project is closed-source for now; whether it goes open-source later is to be
 
 First make sure the target resolution is a mode your monitor and GPU support, e.g. `1440x1080`, `1280x960`, or `1920x1440`.
 
-If black bars still appear, enable the NVIDIA scaling override option under "Advanced settings" in ValStretch. This option is synchronized with NVIDIA App and remains unchanged when the game or ValStretch exits.
+If black bars still appear, enable the NVIDIA scaling override option under "Advanced settings" in ValStretch. This option reads and writes the NVIDIA driver setting directly, so it stays in sync with NVIDIA Control Panel / NVIDIA App, and remains unchanged when the game or ValStretch exits.
 
-If black bars remain after enabling the override, check that the scaling mode in NVIDIA App / your GPU control panel is set to "Full", and also check your monitor's OSD scaling settings.
+If black bars remain after enabling the override, check that the scaling mode in NVIDIA Control Panel or NVIDIA App is set to "Full", and also check your monitor's OSD scaling settings.
 
 ### Auto mode not responding?
 

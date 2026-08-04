@@ -54,7 +54,7 @@ valstretch/
     ├── driver_mode_hotkeys.rs
     ├── manual_display_state.rs
     ├── nvapi.rs
-    ├── nvidia_app.rs
+    ├── nvcpl.rs
     ├── runtime_log.rs
     ├── scaling.rs
     ├── performance.rs
@@ -73,13 +73,14 @@ valstretch/
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
 - `src/monitor_disable_auto.rs`：禁用 Monitor 路线的独立自动状态机、精确引导/目标模式切换、Monitor 与桌面恢复 journal，以及崩溃 watchdog。
 - `src/monitor_disable_route.rs`：禁用全部 present 且 started 的 Monitor devnode，持久化原设备状态，并通过正常退出、`Drop` 与独立 watchdog 尽力恢复本次禁用的设备。
-- `src/monitor_device.rs` / `src/custom_resolution.rs`：管理 Monitor devnode，并通过 NVIDIA App CT API 保存/删除 custom timing、发布逻辑模式，再用 NVAPI 精确枚举驱动目录。
+- `src/monitor_device.rs` / `src/custom_resolution.rs`：管理 Monitor devnode，并通过 NVIDIA 控制面板 API（`nvcpl.dll`）的 CT 接口保存/删除 custom timing、发布逻辑模式，再用 NVAPI 精确枚举驱动目录。
 - `src/amd_adl.rs`：通过官方 ADL2 timing override API 枚举、创建和删除 AMD 自定义模式。
 - `src/driver_modes.rs`：统一 NVIDIA/AMD 主显示模式目录、批量创建回滚、精确删除和 ValStretch 所有权登记。
 - `src/driver_mode_hotkeys.rs`：校验并持久化驱动模式全局快捷键，以稳定模式 ID 关联快捷键和模式目录。
 - `src/manual_display_state.rs`：保存首次手动切换前的完整桌面模式，并仅在用户显式操作时恢复。
+- `src/nvcpl.rs`：`nvcpl.dll`（NVIDIA 控制面板 API）的唯一定位、加载与符号绑定入口，被 `scaling.rs` 与 `custom_resolution.rs` 共用，并负责按候选位置分类加载失败原因。
 - `src/runtime_log.rs`：保留 `env_logger` 终端输出，并把本项目日志同步到应用内运行日志。
-- `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并读写 NVIDIA App 的缩放模式、缩放设备与覆盖状态。
+- `src/scaling.rs`：尝试应用 GPU 全屏缩放设置，并通过 NVIDIA 控制面板 API 读写驱动的缩放模式、缩放设备与覆盖状态。
 - `src/performance.rs`：查询和调整 Windows 游戏模式、控制器启动 Game Bar、Game DVR / 后台捕获和活动电源计划，并管理性能优化原值快照与内部回滚。
 - `src/sensitivity.rs`：提供 16:9 → 4:3 参考换算，以及同 DPI、同 `cm/360` 口径下基于视角旋转系数的 CS2 / VALORANT 双向灵敏度换算与结果格式化。
 - `src/settings.rs`：设置文件读写、默认值补齐和校验。
@@ -365,7 +366,7 @@ Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `M
 
 注册集合只包含当前主显示器模式目录中仍存在的绑定。模式暂时不在目录时保留磁盘绑定且不注册；它再次出现后自动恢复注册。成功删除或注销模式时同时移除绑定并注销对应快捷键。
 
-NVIDIA 创建使用 NVIDIA App `nvcpl.dll` 的 CT 链路：`NvCplApiCTCalc` 按驱动 AUTO timing policy 计算逻辑/后端 timing；NVIDIA 官方 NVAPI 头文件明确说明其他 timing override 当前不支持持久化。缩放设置与 CT 链路复用同一个固定路径加载器；若 `nvcpl.dll` 不存在或 Windows 报告模块/依赖 DLL 缺失，错误会保留完整路径和系统错误，并明确引导用户从 NVIDIA 官网安装最新版 NVIDIA App，已安装时修复或重装，完成后重启 ValStretch。其他加载错误不会误报为未安装。AUTO policy 拒绝某个宽高/刷新率时立即报错，不能把显式公式计算成功误判为可保存。`NvCplApiCTTest(Set/Save)` 保存后，再依次调用 `NvCplApiAddUnsupportedResolutionToCache`、`NvCplApiFlushUnsupportedResolutionCacheToStorage` 和 `NvCplApiRefreshPersistedUnsupportedResolutionsCache` 发布 Windows/PC 模式。逻辑尺寸与后端扫描尺寸允许不同，例如 1980×1440 可对应 1984×1440 timing；cache 始终写逻辑尺寸。保存成功必须同时通过 NVAPI custom catalog 与 `EnumDisplaySettingsW`/`CDS_TEST` 验证；没有枚举到唯一新增项时不取得所有权，也不执行可能误删已有模式的清理。旧版本留下的、只在 custom catalog 中可见的模式会在应用前补发 cache。NVIDIA 删除同样使用 `NvCplApiCTDelete`，避免只删 NVAPI timing 后残留 unsupported-resolution cache。
+NVIDIA 创建使用控制面板 API（`nvcpl.dll`）的 CT 链路：`NvCplApiCTCalc` 按驱动 AUTO timing policy 计算逻辑/后端 timing；NVIDIA 官方 NVAPI 头文件明确说明其他 timing override 当前不支持持久化。选择 CT 而不是 NVAPI 的 `TryCustomDisplay`/`SaveCustomDisplay`，是因为 CT 由驱动自己完成 timing 计算与硬件测试、把逻辑分辨率发布到 Windows 模式目录，并提供精确的按 timing 删除；NVAPI 侧没有等价能力。缩放设置与 CT 链路共用 `src/nvcpl.rs` 的加载器：`nvcpl.dll` 不是 NVIDIA App 独有组件，加载器按固定顺序探测 `%ProgramFiles%\NVIDIA Corporation\NVIDIA App\NvCpl` → `%ProgramFiles%\NVIDIA Corporation\Control Panel Client`（传统 NVIDIA 控制面板）→ `HKLM\SOFTWARE\NVIDIA Corporation\Global\NvCplApi\Path` 登记目录 → `%SystemRoot%\System32` 四处，重复路径只探测一次，因此只安装了驱动 + 控制面板、没有 NVIDIA App 的机器同样可用。加载失败时每个候选的路径、存在性和 Windows 错误都会保留并合并上报；仅当全部候选都属于“文件不存在 / `0x8007007E` / `0x80070485`”才引导重新安装 NVIDIA 显卡驱动并保留控制面板组件，或从 NVIDIA 官网安装 NVIDIA App，其他错误（如 `0x80070005` 拒绝访问）引导修复/更新驱动与控制面板组件并检查安全软件，不得误报为未安装 NVIDIA App。连一个候选位置都无法探测（`ProgramFiles`、注册表项与 `SystemRoot` 都不可读）时，错误直接说明没有可探测的安装位置，并要求恢复 `ProgramFiles` 后重新登录 Windows。已加载的 `nvcpl.dll` 缺少导出时，错误点明实际加载来源与路径，判定为组件版本过旧并指向更新驱动/控制面板组件或安装最新版 NVIDIA App。AUTO policy 拒绝某个宽高/刷新率时立即报错，不能把显式公式计算成功误判为可保存。`NvCplApiCTTest(Set/Save)` 保存后，再依次调用 `NvCplApiAddUnsupportedResolutionToCache`、`NvCplApiFlushUnsupportedResolutionCacheToStorage` 和 `NvCplApiRefreshPersistedUnsupportedResolutionsCache` 发布 Windows/PC 模式。逻辑尺寸与后端扫描尺寸允许不同，例如 1980×1440 可对应 1984×1440 timing；cache 始终写逻辑尺寸。保存成功必须同时通过 NVAPI custom catalog 与 `EnumDisplaySettingsW`/`CDS_TEST` 验证；没有枚举到唯一新增项时不取得所有权，也不执行可能误删已有模式的清理。旧版本留下的、只在 custom catalog 中可见的模式会在应用前补发 cache。NVIDIA 删除同样使用 `NvCplApiCTDelete`，避免只删 NVAPI timing 后残留 unsupported-resolution cache。
 
 AMD 使用 ADL2：先调用 `ADL2_Display_ModeTimingOverrideX3_Get` 让驱动生成完整 timing，再把返回的 `ADLDisplayModeInfoX2` 原样交给 `ADL2_Display_ModeTimingOverrideX2_Set`。现代 AMD 驱动上的 Set/Delete 会立即持久化，而 `ADL2_Flush_Driver_Data` 在该 timing override 路径固定返回错误，因此实现不调用 flush；持久化结果通过销毁 context 后重新创建 context 并重新枚举来验证，不提供成功 fallback。
 
@@ -526,9 +527,9 @@ cargo build --profile dist
 
 若仍有黑边，需要用户在显卡控制面板或显示器 OSD 中把缩放方式设为全屏。
 
-高级设置中的 NVIDIA 缩放模式、缩放设备和缩放模式覆盖直接读取并写入 NVIDIA App 的对应设置。模式使用 NVIDIA App 的原始枚举值（全屏幕 `1`、纵横比 `2`、无缩放 `3`、整数缩放 `4`），设备使用 GPU `1`、屏幕 `2`；UI 序号通过强类型映射转换，不能直接写入驱动。setting `0x66` 同时保存模式与设备，因此修改任一项都必须带上另一项整体提交。启动程序和进入高级设置页时会以驱动状态同步三项 UI；写入失败会回滚对应控件。
+高级设置中的 NVIDIA 缩放模式、缩放设备和缩放模式覆盖通过控制面板 API（`nvcpl.dll`）直接读取并写入 NVIDIA 驱动的对应设置；该组件由 NVIDIA 控制面板或 NVIDIA App 提供，两者任一即可，不要求安装 NVIDIA App。模式使用驱动的原始枚举值（全屏幕 `1`、纵横比 `2`、无缩放 `3`、整数缩放 `4`），设备使用 GPU `1`、屏幕 `2`；UI 序号通过强类型映射转换，不能直接写入驱动。setting `0x66` 同时保存模式与设备，因此修改任一项都必须带上另一项整体提交。启动程序和进入高级设置页时会以驱动状态同步三项 UI；写入失败会回滚对应控件。
 
-缩放模式覆盖 setting `0x67` 始终由用户独立控制，游戏启动、游戏退出和 ValStretch 退出均不自动修改。原有 cfg/ini 路线手动或自动应用拉伸时仍会把 advanced scaling setting `0x66` 设置为“全屏幕 + GPU”；因此高级设置中选择的其他模式或设备会立即同步到 NVIDIA App，但该路线下一次应用拉伸会重新同步为“全屏幕 + GPU”。
+缩放模式覆盖 setting `0x67` 始终由用户独立控制，游戏启动、游戏退出和 ValStretch 退出均不自动修改。原有 cfg/ini 路线手动或自动应用拉伸时仍会把 advanced scaling setting `0x66` 设置为“全屏幕 + GPU”；因此高级设置中选择的其他模式或设备会立即同步到 NVIDIA 驱动，但该路线下一次应用拉伸会重新同步为“全屏幕 + GPU”。
 
 禁用 Monitor 路线的手动与自动流程都不调用 NVIDIA scaling API，不读写 `0x66`，也不读写 `0x67`。Monitor 自动周期只拥有 Monitor devnode 和桌面显示模式，恢复时不提交 NVIDIA 设置。
 
@@ -570,7 +571,7 @@ monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms
 
 `monitor-disable-transaction.json` 只服务手动 Monitor 路线并保存原设备状态。`monitor-disable-auto-transaction.json` 只服务自动周期，保存事务 ID、游戏 PID、阶段、Monitor 状态、完整原始显示快照以及精确引导/目标模式；严格禁止包含任何 VALORANT INI 路径、内容或备份。自动 Monitor journal 与手动 Monitor journal、`manual-display-state.json` 互斥。当前进程正常持有的 `Active` 手动 Monitor journal 可与 `manual-display-state.json` 共存，应用模式时必须核对事务 ID；没有匹配活动 handle 的遗留 journal 会阻止切换。两种 watchdog 复用当前主程序，最多等待 15 秒完成冷启动握手，未就绪时严格中止事务，不会在缺少恢复进程时继续。自动 journal 的独立 watchdog 在 ValStretch 崩溃后按“逆序启用 Monitor，再恢复桌面模式”恢复。
 
-`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v1 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除 NVIDIA App 或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次手动桌面模式切换前的完整快照；只有按完整快照显式恢复成功后才删除。应用不提供把当前桌面模式重设为恢复基准或直接清除快照的入口。
+`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v1 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除显卡驱动或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次手动桌面模式切换前的完整快照；只有按完整快照显式恢复成功后才删除。应用不提供把当前桌面模式重设为恢复基准或直接清除快照的入口。
 
 ## 注意事项
 

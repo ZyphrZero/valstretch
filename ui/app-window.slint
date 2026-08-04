@@ -598,9 +598,9 @@ export component AppWindow inherits Window {
     // 停留时长（秒）
     in-out property <int> notify-duration-secs: 3;
     in-out property <int> poll-interval-ms: 250;
-    // NVIDIA App 缩放模式：0=纵横比 1=无缩放 2=全屏幕 3=整数缩放
+    // NVIDIA 驱动缩放模式：0=纵横比 1=无缩放 2=全屏幕 3=整数缩放
     in-out property <int> scaling-method: 2;
-    // NVIDIA App 缩放设备：0=GPU 1=屏幕
+    // NVIDIA 驱动缩放设备：0=GPU 1=屏幕
     in-out property <int> scaling-device: 0;
     in-out property <bool> scaling-override: false;
     // 显卡缩放后端：0=不可用 1=NVIDIA 2=AMD

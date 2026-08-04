@@ -22,7 +22,7 @@ pub mod monitor;
 pub mod monitor_device;
 pub mod monitor_disable_auto;
 pub mod monitor_disable_route;
-mod nvidia_app;
+mod nvcpl;
 pub mod performance;
 pub mod process;
 pub mod runtime_log;
@@ -64,6 +64,10 @@ mod ui_contract_tests {
         LazyLock::new(|| normalized(include_str!("../assets/i18n/zh-CN.toml")));
     static EN: LazyLock<String> =
         LazyLock::new(|| normalized(include_str!("../assets/i18n/en.toml")));
+    static NVCPL: LazyLock<String> = LazyLock::new(|| normalized(include_str!("nvcpl.rs")));
+    static SCALING: LazyLock<String> = LazyLock::new(|| normalized(include_str!("scaling.rs")));
+    static CUSTOM_RESOLUTION: LazyLock<String> =
+        LazyLock::new(|| normalized(include_str!("custom_resolution.rs")));
 
     #[test]
     fn existing_driver_mode_can_be_applied_and_unregistered() {
@@ -1680,6 +1684,61 @@ mod ui_contract_tests {
         assert!(APP_WINDOW.contains("text: root.t(\"advanced.scaling_method_tip\");"));
         assert!(APP_WINDOW.contains("scaling-device-tips := Tips {"));
         assert!(APP_WINDOW.contains("text: root.t(\"advanced.scaling_device_tip\");"));
+    }
+
+    /// `nvcpl.dll` 不是 NVIDIA App 独有组件，因此加载必须探测控制面板等其他安装位置。
+    #[test]
+    fn nvcpl_is_probed_beyond_the_nvidia_app_directory() {
+        for origin in [
+            "NVIDIA App",
+            "NVIDIA 控制面板",
+            "NVIDIA 驱动注册表登记目录",
+            "Windows 系统目录",
+        ] {
+            assert!(
+                NVCPL.contains(&format!("\"{origin}\"")),
+                "nvcpl.rs 必须探测{origin}"
+            );
+        }
+        assert!(NVCPL.contains(r#"nvidia.join("Control Panel Client").join("nvcpl.dll")"#));
+        assert!(NVCPL.contains(r"SOFTWARE\NVIDIA Corporation\Global\NvCplApi"));
+        assert!(NVCPL.contains("LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32"));
+    }
+
+    /// 两个业务模块都必须复用同一个加载器，否则重构会退回到硬编码 NVIDIA App 路径。
+    #[test]
+    fn nvcpl_consumers_share_one_loader_and_never_hardcode_a_path() {
+        for (module, source) in [
+            ("scaling.rs", &*SCALING),
+            ("custom_resolution.rs", &*CUSTOM_RESOLUTION),
+        ] {
+            assert!(
+                source.contains("use crate::nvcpl::NvCplLibrary;"),
+                "{module} 必须通过 crate::nvcpl 加载 nvcpl.dll"
+            );
+            assert!(
+                source.contains("NvCplLibrary::load()"),
+                "{module} 必须调用统一加载器"
+            );
+            assert!(
+                !source.contains("LoadLibraryExW"),
+                "{module} 不得自行加载 nvcpl.dll"
+            );
+            assert!(
+                !source.contains(r#".join("NVIDIA App")"#),
+                "{module} 不得硬编码 NVIDIA App 安装路径"
+            );
+        }
+    }
+
+    /// 只有"到处都缺失"才允许给安装引导；其他失败原因必须给修复引导。
+    #[test]
+    fn nvcpl_failure_guidance_is_conditional_on_the_actual_cause() {
+        assert!(NVCPL.contains("if attempts.iter().all(is_missing_module) {"));
+        assert!(NVCPL.contains("重新安装 NVIDIA 显卡驱动并保留控制面板组件"));
+        assert!(NVCPL.contains("请更新或修复 NVIDIA 显卡驱动与控制面板组件"));
+        assert!(NVCPL.contains("fn format_missing_symbol("));
+        assert!(!MAIN.contains("请确认 NVIDIA App 已安装"));
     }
 
     #[test]
