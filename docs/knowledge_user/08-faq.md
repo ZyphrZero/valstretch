@@ -307,7 +307,7 @@ ValStretch 自己的设置和恢复状态通常位于：
 
 ## 46. 必须安装 NVIDIA App 吗
 
-不必须。ValStretch 的 NVIDIA 缩放读取、覆盖设置和驱动分辨率创建需要的是 NVIDIA 驱动的控制面板接口组件 `nvcpl.dll`，而它不是 NVIDIA App 独有的：传统 NVIDIA 控制面板同样提供该组件。因此只安装显卡驱动加控制面板、没有 NVIDIA App 的机器也能使用这些功能。
+不必须。NVIDIA 缩放读取、覆盖设置和 CT 自定义 timing 发布使用 NVIDIA 驱动的控制面板接口组件 `nvcpl.dll`，而它不是 NVIDIA App 独有的：传统 NVIDIA 控制面板同样提供该组件。自定义模式在缺少完整 CT 接口时还可以通过公开 NVAPI 保存到驱动 catalog；如果 Windows 模式目录没有显示该模式，需要在 NVIDIA Control Panel 中测试并保存后再刷新 ValStretch。
 
 程序会按固定顺序自动查找四个位置，任一处命中即可：
 

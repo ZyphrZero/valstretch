@@ -94,7 +94,7 @@ Windows 当前显示状态的组合，包括分辨率、刷新率、色深、方
 
 ## 22. NVIDIA 控制面板 API 组件（`nvcpl.dll`）
 
-NVIDIA 驱动提供的本地接口组件，ValStretch 的 NVIDIA 缩放读写和自定义分辨率功能依赖它。它由传统 NVIDIA 控制面板或 NVIDIA App 一起安装，两者提供其一即可，不必同时安装。程序会在 NVIDIA App 目录、NVIDIA 控制面板目录、驱动注册表登记目录和 Windows 系统目录依次查找。
+NVIDIA 驱动提供的本地接口组件，ValStretch 的 NVIDIA 缩放读写和 CT 自定义 timing 发布使用它。它由传统 NVIDIA 控制面板或 NVIDIA App 一起安装，两者提供其一即可，不必同时安装。缺少完整 CT 能力时，公开 NVAPI 仍可保存 custom catalog；程序会在 NVIDIA App 目录、NVIDIA 控制面板目录、驱动注册表登记目录和 Windows 系统目录依次查找。
 
 ## 23. AMD Software
 

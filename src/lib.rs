@@ -1705,7 +1705,8 @@ mod ui_contract_tests {
         assert!(NVCPL.contains("LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32"));
     }
 
-    /// 两个业务模块都必须复用同一个加载器，否则重构会退回到硬编码 NVIDIA App 路径。
+    /// 两个业务模块都必须复用同一个能力加载器，否则重构会退回到首个可加载 DLL
+    /// 或硬编码 NVIDIA App 路径，无法覆盖控制面板-only 环境。
     #[test]
     fn nvcpl_consumers_share_one_loader_and_never_hardcode_a_path() {
         for (module, source) in [
@@ -1717,8 +1718,8 @@ mod ui_contract_tests {
                 "{module} 必须通过 crate::nvcpl 加载 nvcpl.dll"
             );
             assert!(
-                source.contains("NvCplLibrary::load()"),
-                "{module} 必须调用统一加载器"
+                source.contains("NvCplLibrary::load_first_usable("),
+                "{module} 必须声明所需导出并调用统一能力加载器"
             );
             assert!(
                 !source.contains("LoadLibraryExW"),

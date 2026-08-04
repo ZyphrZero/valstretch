@@ -1,8 +1,9 @@
 //! 通过 NVIDIA / AMD 驱动接口读写主显示器缩放设置。
 //!
-//! NVIDIA 使用 NVAPI 与控制面板 API（`nvcpl.dll`，由 NVIDIA 控制面板或 NVIDIA App 提供，
-//! 定位见 [`crate::nvcpl`]）；AMD 使用 ADL2 映射显示器，再通过官方 ADLX 接口读写设置。
-//! 两套驱动的选项语义不同，因此仅在 UI 层按供应商展示，不互相伪映射。
+//! NVIDIA 核心全屏缩放使用 NVAPI；控制面板 API（`nvcpl.dll`，由 NVIDIA 控制面板或
+//! NVIDIA App 提供，定位见 [`crate::nvcpl`]）负责高级设置以及核心成功后的可选状态同步。
+//! AMD 使用 ADL2 映射显示器，再通过官方 ADLX 接口读写设置。两套驱动的选项语义不同，
+//! 因此仅在 UI 层按供应商展示，不互相伪映射。
 //!
 //! 结构体布局严格按 nvapi.h 转录；版本字段 = `sizeof | (ver << 16)`：若大小与驱动不符，
 //! NVAPI 会返回 INCOMPATIBLE_STRUCT_VERSION 而非崩溃。
@@ -160,8 +161,8 @@ pub struct AmdScalingSettings {
 #[cfg(windows)]
 mod imp {
     use super::{
-        AmdScalingMethod, AmdScalingSettings, NvidiaScalingSettings, ScalingDevice, ScalingMethod,
-        ScalingVendor,
+        AmdScalingMethod, AmdScalingSettings, NvidiaScalingSettings, ScalingApplyOutcome,
+        ScalingDevice, ScalingMethod, ScalingVendor,
     };
     use crate::amd_adl::{AmdAdl, AmdDisplayTarget};
     use crate::amd_adlx::AmdAdlx;
@@ -188,6 +189,7 @@ mod imp {
     const NVCPL_SETTING_TIMING_SCALING_OVERRIDE: u32 = 0x67;
     const NVCPL_EXECUTE_COMMIT: u32 = 0x1_0000;
     const NVCPL_OK: i32 = 0;
+    const NVCPL_OPERATION_GUIDANCE: &str = "请在 NVIDIA 控制面板确认缩放设置可用；若仍失败，请更新或修复 NVIDIA 显卡驱动及控制面板组件，完成后重启 ValStretch 再试";
     #[repr(C)]
     struct NvCplDisplayAddress {
         gpu_index: u32,
@@ -218,28 +220,26 @@ mod imp {
 
     impl NvCplSession {
         unsafe fn open() -> Result<Self> {
-            let module = NvCplLibrary::load()?;
+            NvCplLibrary::load_first_usable("NVIDIA 缩放设置", |module| unsafe {
+                // 必须先绑定该能力的全部导出，再调用 Init；任一步失败都会让加载器
+                // 记录当前候选并继续探测控制面板、注册表和 System32 路径。
+                let init: NvCplApiInitFn = module.symbol(s!("NvCplApiInit"), "NvCplApiInit")?;
+                let get_setting: NvCplApiGetSettingFn =
+                    module.symbol(s!("NvCplApiGetSetting"), "NvCplApiGetSetting")?;
+                let set_setting: NvCplApiSetSettingFn =
+                    module.symbol(s!("NvCplApiSetSetting"), "NvCplApiSetSetting")?;
+                let execute: NvCplApiExecuteFn =
+                    module.symbol(s!("NvCplApiExecute"), "NvCplApiExecute")?;
+                let close: NvCplApiCloseFn = module.symbol(s!("NvCplApiClose"), "NvCplApiClose")?;
 
-            let init: NvCplApiInitFn = module.symbol(s!("NvCplApiInit"), "NvCplApiInit")?;
-            let get_setting: NvCplApiGetSettingFn =
-                module.symbol(s!("NvCplApiGetSetting"), "NvCplApiGetSetting")?;
-            let set_setting: NvCplApiSetSettingFn =
-                module.symbol(s!("NvCplApiSetSetting"), "NvCplApiSetSetting")?;
-            let execute: NvCplApiExecuteFn =
-                module.symbol(s!("NvCplApiExecute"), "NvCplApiExecute")?;
-            let close: NvCplApiCloseFn = module.symbol(s!("NvCplApiClose"), "NvCplApiClose")?;
-
-            let status = init(0, std::ptr::null_mut());
-            if status != NVCPL_OK {
-                bail!("NvCplApiInit 返回错误码 {status}");
-            }
-
-            Ok(Self {
-                _module: module,
-                get_setting,
-                set_setting,
-                execute,
-                close,
+                module.check_init(init(0, std::ptr::null_mut()))?;
+                Ok(Self {
+                    _module: module,
+                    get_setting,
+                    set_setting,
+                    execute,
+                    close,
+                })
             })
         }
 
@@ -258,13 +258,17 @@ mod imp {
                     std::mem::size_of::<u8>(),
                 );
                 if status != NVCPL_OK {
-                    bail!("NvCplApiGetSetting({setting_id:#x}) 返回错误码 {status}");
+                    bail!(
+                        "NvCplApiGetSetting({setting_id:#x}) 返回错误码 {status}。{NVCPL_OPERATION_GUIDANCE}"
+                    );
                 }
 
                 match value {
                     0 => Ok(false),
                     1 => Ok(true),
-                    _ => bail!("NvCplApiGetSetting({setting_id:#x}) 返回无效布尔值 {value}"),
+                    _ => bail!(
+                        "NvCplApiGetSetting({setting_id:#x}) 返回无效布尔值 {value}。{NVCPL_OPERATION_GUIDANCE}"
+                    ),
                 }
             }
         }
@@ -288,7 +292,7 @@ mod imp {
                 );
                 if status != NVCPL_OK {
                     bail!(
-                        "NvCplApiGetSetting({NVCPL_SETTING_TIMING_SCALING_ADVANCED:#x}) 返回错误码 {status}"
+                        "NvCplApiGetSetting({NVCPL_SETTING_TIMING_SCALING_ADVANCED:#x}) 返回错误码 {status}。{NVCPL_OPERATION_GUIDANCE}"
                     );
                 }
                 Ok(value)
@@ -309,12 +313,14 @@ mod imp {
                     std::mem::size_of::<T>(),
                 );
                 if status != NVCPL_OK {
-                    bail!("NvCplApiSetSetting({setting_id:#x}) 返回错误码 {status}");
+                    bail!(
+                        "NvCplApiSetSetting({setting_id:#x}) 返回错误码 {status}。{NVCPL_OPERATION_GUIDANCE}"
+                    );
                 }
 
                 let status = (self.execute)(NVCPL_EXECUTE_COMMIT, 0, -1);
                 if status != NVCPL_OK {
-                    bail!("NvCplApiExecute 返回错误码 {status}");
+                    bail!("NvCplApiExecute 返回错误码 {status}。{NVCPL_OPERATION_GUIDANCE}");
                 }
 
                 Ok(())
@@ -552,8 +558,8 @@ mod imp {
     type GetDisplayConfigFn = unsafe extern "C" fn(*mut u32, *mut NvDispcfgPathInfoV2) -> i32;
     type SetDisplayConfigFn = unsafe extern "C" fn(u32, *mut NvDispcfgPathInfoV2, u32) -> i32;
 
-    /// 把所有显示路径的 GPU 缩放设为全屏。返回设置的目标（显示器）数量。
-    pub fn set_fullscreen_scaling() -> Result<usize> {
+    /// 把所有显示路径的 GPU 缩放设为全屏，并返回目标数量与可选高级同步警告。
+    pub fn set_fullscreen_scaling() -> Result<ScalingApplyOutcome> {
         unsafe {
             let lib = LoadLibraryA(s!("nvapi64.dll"))
                 .map_err(|e| anyhow!("加载 nvapi64.dll 失败（可能非 NVIDIA 显卡）: {e}"))?;
@@ -590,7 +596,10 @@ mod imp {
                 bail!("GetDisplayConfig 取数量失败（{st}）");
             }
             if count == 0 {
-                return Ok(0);
+                return Ok(ScalingApplyOutcome {
+                    targets: 0,
+                    warning: None,
+                });
             }
 
             // 路径数组（按数量一次性分配，地址稳定）。
@@ -671,7 +680,10 @@ mod imp {
                 }
             }
             if changed == 0 {
-                return Ok(0);
+                return Ok(ScalingApplyOutcome {
+                    targets: 0,
+                    warning: None,
+                });
             }
 
             // 应用。
@@ -681,10 +693,16 @@ mod imp {
             }
 
             // 驱动把“全屏幕”和“GPU”作为独立的 advanced scaling setting 保存，
-            // NVAPI 的 per-target scaling 不会同步它。
-            set_primary_fullscreen_gpu_scaling()?;
+            // NVAPI 的 per-target scaling 不会同步它。该同步是可选增强：NVAPI 已成功时，
+            // NvCpl 失败只能作为警告，不能掩盖已经完成的核心缩放。
+            let warning = set_primary_fullscreen_gpu_scaling()
+                .err()
+                .map(|error| error.context("NVIDIA 高级缩放设置（0x66）未更新"));
 
-            Ok(changed)
+            Ok(ScalingApplyOutcome {
+                targets: changed,
+                warning,
+            })
         }
     }
 
@@ -710,10 +728,18 @@ mod imp {
         unsafe {
             let session = NvCplSession::open()?;
             let raw = session.primary_scaling_settings()?;
-            let method = ScalingMethod::from_driver_value(raw.scaling_method)
-                .ok_or_else(|| anyhow!("NVIDIA 驱动返回未知缩放模式 {}", raw.scaling_method))?;
-            let device = ScalingDevice::from_driver_value(raw.scaling_mode)
-                .ok_or_else(|| anyhow!("NVIDIA 驱动返回未知缩放设备 {}", raw.scaling_mode))?;
+            let method = ScalingMethod::from_driver_value(raw.scaling_method).ok_or_else(|| {
+                anyhow!(
+                    "NVIDIA 驱动返回未知缩放模式 {}。{NVCPL_OPERATION_GUIDANCE}",
+                    raw.scaling_method
+                )
+            })?;
+            let device = ScalingDevice::from_driver_value(raw.scaling_mode).ok_or_else(|| {
+                anyhow!(
+                    "NVIDIA 驱动返回未知缩放设备 {}。{NVCPL_OPERATION_GUIDANCE}",
+                    raw.scaling_mode
+                )
+            })?;
             Ok(NvidiaScalingSettings { method, device })
         }
     }
@@ -738,11 +764,17 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::{AmdScalingMethod, AmdScalingSettings, NvidiaScalingSettings, ScalingVendor};
+    use super::{
+        AmdScalingMethod, AmdScalingSettings, NvidiaScalingSettings, ScalingApplyOutcome,
+        ScalingVendor,
+    };
     use anyhow::{bail, Result};
 
-    pub fn set_fullscreen_scaling() -> Result<usize> {
-        Ok(0)
+    pub fn set_fullscreen_scaling() -> Result<ScalingApplyOutcome> {
+        Ok(ScalingApplyOutcome {
+            targets: 0,
+            warning: None,
+        })
     }
 
     /// 非 Windows 目标仅用于核心逻辑测试，不执行 NVIDIA 驱动操作。
@@ -798,13 +830,26 @@ pub use imp::{
     set_primary_amd_scaling_method, set_primary_scaling_override, set_primary_scaling_settings,
 };
 
+/// NVIDIA/AMD GPU 全屏缩放调用的底层成功结果。
+#[derive(Debug)]
+pub struct ScalingApplyOutcome {
+    /// NVAPI 或 AMD 后端实际成功设置的显示目标数量。
+    pub targets: usize,
+    /// 核心缩放已成功，但可选的 NVIDIA advanced setting 同步失败时的警告。
+    pub warning: Option<anyhow::Error>,
+}
+
 /// GPU 全屏缩放设置的结果，供调用方各自决定如何上报（日志 / 事件）。
 ///
-/// 把 `Ok(n>0)/Ok(_)/Err` 三分支集中在此，避免 main（手动模式）与 monitor（自动模式）重复书写。
+/// 把成功、成功但有警告、无目标和失败集中在此，避免 main（手动模式）与 monitor
+/// （自动模式）重复书写。
 #[derive(Debug)]
 pub enum ScalingReport {
-    /// 成功把 N 个显示目标的缩放设为全屏。
-    Applied(usize),
+    /// 成功把 N 个显示目标的缩放设为全屏；warning 表示可选的 advanced setting 未同步。
+    Applied {
+        targets: usize,
+        warning: Option<anyhow::Error>,
+    },
     /// 没有可设置的显示目标（调用方可静默跳过）。
     NoTargets,
     /// 设置失败（如非 NVIDIA 显卡 / nvapi64.dll 缺失）。
@@ -820,21 +865,95 @@ impl ScalingReport {
 
 /// 设置 GPU 全屏缩放并归类结果。
 pub fn apply_fullscreen_scaling() -> ScalingReport {
-    let result = match detect_primary_scaling_vendor() {
-        Ok(ScalingVendor::Nvidia) => set_fullscreen_scaling(),
-        Ok(ScalingVendor::Amd) => set_primary_amd_full_panel_gpu_scaling(),
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(n) if n > 0 => ScalingReport::Applied(n),
-        Ok(_) => ScalingReport::NoTargets,
-        Err(e) => ScalingReport::Failed(e),
+    match detect_primary_scaling_vendor() {
+        Ok(ScalingVendor::Nvidia) => match set_fullscreen_scaling() {
+            Ok(outcome) if outcome.targets > 0 => ScalingReport::Applied {
+                targets: outcome.targets,
+                warning: outcome.warning,
+            },
+            Ok(_) => ScalingReport::NoTargets,
+            Err(error) => ScalingReport::Failed(error),
+        },
+        Ok(ScalingVendor::Amd) => match set_primary_amd_full_panel_gpu_scaling() {
+            Ok(targets) if targets > 0 => ScalingReport::Applied {
+                targets,
+                warning: None,
+            },
+            Ok(_) => ScalingReport::NoTargets,
+            Err(error) => ScalingReport::Failed(error),
+        },
+        Err(error) => ScalingReport::Failed(error),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applied_report_keeps_core_success_with_optional_warning() {
+        let report = ScalingReport::Applied {
+            targets: 2,
+            warning: Some(anyhow::anyhow!("0x66 未更新")),
+        };
+
+        match report {
+            ScalingReport::Applied { targets, warning } => {
+                assert_eq!(targets, 2);
+                assert_eq!(
+                    warning.expect("warning should be preserved").to_string(),
+                    "0x66 未更新"
+                );
+            }
+            other => panic!("expected applied report, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn nvidia_core_scaling_downgrades_optional_nvcpl_failure_to_warning() {
+        let source = include_str!("scaling.rs");
+        let core_start = source
+            .find("pub fn set_fullscreen_scaling() -> Result<ScalingApplyOutcome>")
+            .expect("missing NVIDIA core scaling function");
+        let advanced_start = source[core_start..]
+            .find("/// 把主显示器的驱动缩放设置")
+            .map(|offset| core_start + offset)
+            .expect("missing explicit NVIDIA advanced-settings function");
+        let core_source = &source[core_start..advanced_start];
+
+        assert!(core_source.contains("set_config(count, paths.as_mut_ptr(), 0)"));
+        assert!(core_source.contains("let warning = set_primary_fullscreen_gpu_scaling()"));
+        assert!(core_source.contains(".err()"));
+        assert!(core_source.contains("warning,"));
+        assert!(!core_source.contains("set_primary_fullscreen_gpu_scaling()?"));
+    }
+
+    #[test]
+    fn nvcpl_advanced_setting_errors_include_recovery_guidance() {
+        let source = include_str!("scaling.rs");
+        let windows_impl = source
+            .split_once("#[cfg(windows)]")
+            .expect("missing Windows scaling implementation")
+            .1
+            .split_once("#[cfg(not(windows))]")
+            .expect("missing non-Windows scaling implementation")
+            .0;
+
+        assert!(windows_impl.contains("const NVCPL_OPERATION_GUIDANCE: &str"));
+        assert!(windows_impl.contains("module.check_init(init(0, std::ptr::null_mut()))?"));
+        for operation in [
+            "NvCplApiGetSetting",
+            "NvCplApiSetSetting",
+            "NvCplApiExecute 返回错误码",
+        ] {
+            assert!(
+                windows_impl.contains(operation),
+                "missing actionable guidance for {operation}"
+            );
+        }
+        assert!(windows_impl.contains("更新或修复 NVIDIA 显卡驱动及控制面板组件"));
+        assert!(windows_impl.contains("完成后重启 ValStretch 再试"));
+    }
 
     #[test]
     fn amd_scaling_method_ui_values_match_adrenalin_order() {

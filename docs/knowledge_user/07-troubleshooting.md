@@ -227,7 +227,7 @@ C:\Users\当前用户名\AppData\Local\VALORANT
 
 ## 13. NVIDIA 缩放或分辨率创建失败
 
-这些功能需要 NVIDIA 驱动的控制面板接口组件 `nvcpl.dll`。它随 NVIDIA 显卡驱动的控制面板组件或 NVIDIA App 一起安装，**不要求**必须装 NVIDIA App；程序会自动在 NVIDIA App 目录、NVIDIA 控制面板目录、驱动注册表登记目录和 Windows 系统目录依次查找。
+NVIDIA 缩放设置和 CT 自定义 timing 发布需要 NVIDIA 驱动的控制面板接口组件 `nvcpl.dll`。它随 NVIDIA 显卡驱动的控制面板组件或 NVIDIA App 一起安装，**不要求**必须装 NVIDIA App；程序会自动在 NVIDIA App 目录、NVIDIA 控制面板目录、驱动注册表登记目录和 Windows 系统目录依次查找。缺少完整 CT 能力时，ValStretch 仍可通过公开 NVAPI 保存 custom catalog；如果 Windows 模式目录不可见，需在 NVIDIA Control Panel 中测试并保存该模式。
 
 常见原因：
 

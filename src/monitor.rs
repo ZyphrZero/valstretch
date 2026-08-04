@@ -157,10 +157,13 @@ where
                     });
                     // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
                     match scaling::apply_fullscreen_scaling() {
-                        ScalingReport::Applied(n) => cb(MonitorEvent::Log(format_scaling_applied(
-                            monitor_language(&cfg),
-                            n,
-                        ))),
+                        ScalingReport::Applied { targets, warning } => {
+                            let lang = monitor_language(&cfg);
+                            cb(MonitorEvent::Log(format_scaling_applied(lang, targets)));
+                            if let Some(warning) = warning {
+                                cb(MonitorEvent::Log(format_scaling_warning(lang, &warning)));
+                            }
+                        }
                         ScalingReport::NoTargets => {}
                         ScalingReport::Failed(e) => cb(MonitorEvent::Error(format_scaling_failed(
                             monitor_language(&cfg),
@@ -303,6 +306,10 @@ fn format_scaling_applied(lang: Language, targets: usize) -> String {
 
 fn format_scaling_failed(lang: Language, err: &anyhow::Error) -> String {
     i18n::tr(lang, "monitor.scaling_failed", &[err.to_string()])
+}
+
+fn format_scaling_warning(lang: Language, err: &anyhow::Error) -> String {
+    i18n::tr(lang, "monitor.scaling_warning", &[err.to_string()])
 }
 
 fn format_unknown_region(lang: Language) -> String {

@@ -667,7 +667,6 @@ export component AppWindow inherits Window {
     callback scaling-device-changed(int);
     callback scaling-override-changed(bool);
     callback sync-scaling-settings();
-    callback sync-scaling-override();
     callback amd-scaling-method-changed(int);
     callback amd-gpu-scaling-changed(bool);
     callback amd-integer-scaling-changed(bool);
@@ -750,7 +749,6 @@ export component AppWindow inherits Window {
             root.performance-page = false;
             if (root.scaling-vendor == 1) {
                 root.sync-scaling-settings();
-                root.sync-scaling-override();
             } else if (root.scaling-vendor == 2) {
                 root.sync-amd-scaling-settings();
             }

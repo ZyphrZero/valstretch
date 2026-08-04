@@ -173,6 +173,10 @@ fn create_driver_modes_message(
             "runtime.driver_modes_created",
         ),
         (
+            driver_modes::CreateModeOutcome::CreatedWindowsUnpublished,
+            "runtime.driver_modes_created_windows_unpublished",
+        ),
+        (
             driver_modes::CreateModeOutcome::ExistingModeRegistered,
             "runtime.driver_modes_reused",
         ),
@@ -207,6 +211,12 @@ fn delete_driver_mode_message(
 ) -> String {
     let key = match outcome {
         driver_modes::DeleteModeOutcome::DriverCustomModeDeleted => "runtime.driver_mode_deleted",
+        driver_modes::DeleteModeOutcome::LegacyNvidiaCatalogDeleted => {
+            "runtime.driver_mode_legacy_nvidia_deleted"
+        }
+        driver_modes::DeleteModeOutcome::UnknownNvidiaCatalogDeleted => {
+            "runtime.driver_mode_unknown_nvidia_deleted"
+        }
         driver_modes::DeleteModeOutcome::ExistingModeUnregistered => {
             "runtime.driver_existing_mode_unregistered"
         }
@@ -584,17 +594,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (settings, override_state) => {
                     // 底层错误已经带有针对具体根因（组件缺失 / 版本过旧 / 权限）的处理步骤，
                     // 这里只补上"处理完成后如何重试"，不再叠加可能与根因冲突的安装引导。
-                    let message = format!(
-                        "读取 NVIDIA 驱动缩放设置失败（模式/设备: {}；覆盖: {}）。请按括号内给出的处理步骤操作后，重新打开高级设置。",
-                        settings
-                            .err()
-                            .map(|error| format!("{error:#}"))
-                            .unwrap_or_else(|| "成功".to_string()),
-                        override_state
-                            .err()
-                            .map(|error| format!("{error:#}"))
-                            .unwrap_or_else(|| "成功".to_string())
-                    );
+                    let message = format_nvidia_scaling_read_error(&settings, &override_state);
                     log::warn!("{message}");
                     ui.set_scaling_settings_available(false);
                     ui.set_scaling_settings_error(message.into());
@@ -1049,7 +1049,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
             match scaling::apply_fullscreen_scaling() {
-                ScalingReport::Applied(n) => push_log(&ui, &format_scaling_applied(&ui, n)),
+                ScalingReport::Applied { targets, warning } => {
+                    push_log(&ui, &format_scaling_applied(&ui, targets));
+                    if let Some(warning) = warning {
+                        push_log(&ui, &format_scaling_warning(&ui, &warning));
+                    }
+                }
                 ScalingReport::NoTargets => push_log(&ui, &t(&ui, "runtime.scaling_no_targets")),
                 ScalingReport::Failed(e) => push_log(&ui, &format_scaling_failed(&ui, &e)),
             }
@@ -1328,7 +1333,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 apply_driver_catalog(&ui, &result.catalog);
                                 let message =
                                     create_driver_modes_message(ui_language(&ui), &result.modes);
-                                let toast_kind = if result.modes.iter().all(|item| {
+                                let toast_kind = if result.modes.iter().any(|item| {
+                                    item.outcome
+                                        == driver_modes::CreateModeOutcome::CreatedWindowsUnpublished
+                                }) || result.modes.iter().all(|item| {
                                     item.outcome
                                         == driver_modes::CreateModeOutcome::AlreadyRegistered
                                 }) {
@@ -1952,36 +1960,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    {
-        let ui_weak = ui.as_weak();
-        let current = current_nvidia_scaling_settings.clone();
-        let pending_method = pending_scaling_method.clone();
-        let pending_device = pending_scaling_device.clone();
-        ui.on_sync_scaling_settings(move || {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            match scaling::get_primary_scaling_settings() {
-                Ok(settings) => {
-                    current.set(settings);
-                    let method = settings.method.ui_index();
-                    let device = settings.device.ui_index();
-                    if method != ui.get_scaling_method() {
-                        pending_method.mark(method);
-                        ui.set_scaling_method(method);
-                    }
-                    if device != ui.get_scaling_device() {
-                        pending_device.mark(device);
-                        ui.set_scaling_device(device);
-                    }
-                }
-                Err(e) => log::warn!("同步 NVIDIA 缩放模式和设备失败: {e:#}"),
-            }
-        });
-    }
+    let pending_scaling_override = Rc::new(PendingBoolUpdate::default());
 
     // ---- NVIDIA 缩放覆盖：高级设置开关直接读写 NVIDIA 驱动，游戏生命周期不再改动 ----
-    let pending_scaling_override = Rc::new(PendingBoolUpdate::default());
     {
         let ui_weak = ui.as_weak();
         let pending = pending_scaling_override.clone();
@@ -2022,18 +2003,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let ui_weak = ui.as_weak();
+        let current = current_nvidia_scaling_settings.clone();
+        let pending_method = pending_scaling_method.clone();
+        let pending_device = pending_scaling_device.clone();
         let pending = pending_scaling_override.clone();
-        ui.on_sync_scaling_override(move || {
+        ui.on_sync_scaling_settings(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
-            match scaling::get_primary_scaling_override() {
-                Ok(enabled) if enabled != ui.get_scaling_override() => {
-                    pending.mark(enabled);
-                    ui.set_scaling_override(enabled);
+            let settings_result = scaling::get_primary_scaling_settings();
+            let override_result = scaling::get_primary_scaling_override();
+            match (settings_result, override_result) {
+                (Ok(settings), Ok(enabled)) => {
+                    current.set(settings);
+                    let method = settings.method.ui_index();
+                    let device = settings.device.ui_index();
+                    if method != ui.get_scaling_method() {
+                        pending_method.mark(method);
+                        ui.set_scaling_method(method);
+                    }
+                    if device != ui.get_scaling_device() {
+                        pending_device.mark(device);
+                        ui.set_scaling_device(device);
+                    }
+                    if enabled != ui.get_scaling_override() {
+                        pending.mark(enabled);
+                        ui.set_scaling_override(enabled);
+                    }
+                    ui.set_scaling_settings_available(true);
+                    ui.set_scaling_settings_error("".into());
                 }
-                Ok(_) => {}
-                Err(e) => log::warn!("同步 NVIDIA 缩放模式覆盖状态失败: {e:#}"),
+                (settings, override_state) => {
+                    let message = format_nvidia_scaling_read_error(&settings, &override_state);
+                    log::warn!("{message}");
+                    ui.set_scaling_settings_available(false);
+                    ui.set_scaling_settings_error(message.into());
+                }
             }
         });
     }
@@ -4005,6 +4010,24 @@ mod driver_mode_message_tests {
     }
 
     #[test]
+    fn unpublished_nvapi_mode_message_explains_control_panel_step() {
+        let message = create_driver_modes_message(
+            Language::ZhCn,
+            &[item(
+                1440,
+                1080,
+                240,
+                CreateModeOutcome::CreatedWindowsUnpublished,
+            )],
+        );
+
+        assert_eq!(
+            message,
+            "已保存分辨率但 Windows 尚未发布：1440×1080 · 240 Hz。请在 NVIDIA Control Panel 的“更改分辨率 -> 自定义”中测试并保存，然后刷新 ValStretch。"
+        );
+    }
+
+    #[test]
     fn batch_message_names_every_mode_and_its_outcome() {
         let message = create_driver_modes_message(
             Language::ZhCn,
@@ -4043,6 +4066,34 @@ mod driver_mode_message_tests {
         );
         assert!(!deleted.contains("custom mode"));
         assert!(!unregistered.contains("custom mode"));
+    }
+
+    #[test]
+    fn legacy_nvidia_delete_message_warns_about_possible_cache_residue() {
+        let mode = DriverModeDetails::new(1440, 1080, "240 Hz".to_string());
+        let deleted = delete_driver_mode_message(
+            Language::ZhCn,
+            &mode,
+            DeleteModeOutcome::LegacyNvidiaCatalogDeleted,
+        );
+
+        assert!(deleted.contains("1440×1080 · 240 Hz"));
+        assert!(deleted.contains("Windows 缩放缓存可能仍保留"));
+        assert!(deleted.contains("NVIDIA Control Panel"));
+    }
+
+    #[test]
+    fn unknown_external_nvidia_delete_message_does_not_claim_a_legacy_record() {
+        let mode = DriverModeDetails::new(1440, 1080, "240 Hz".to_string());
+        let deleted = delete_driver_mode_message(
+            Language::ZhCn,
+            &mode,
+            DeleteModeOutcome::UnknownNvidiaCatalogDeleted,
+        );
+
+        assert!(deleted.contains("来源未知"));
+        assert!(deleted.contains("Windows 缩放缓存可能仍保留"));
+        assert!(!deleted.contains("旧记录"));
     }
 }
 
@@ -4378,6 +4429,29 @@ fn format_scaling_applied(ui: &AppWindow, targets: usize) -> String {
 
 fn format_scaling_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String {
     tr(ui, "runtime.scaling_failed", [err.to_string()])
+}
+
+fn format_scaling_warning(ui: &AppWindow, err: impl std::fmt::Display) -> String {
+    tr(ui, "runtime.scaling_warning", [err.to_string()])
+}
+
+fn format_nvidia_scaling_read_error(
+    settings: &std::result::Result<NvidiaScalingSettings, anyhow::Error>,
+    override_state: &std::result::Result<bool, anyhow::Error>,
+) -> String {
+    let settings = settings
+        .as_ref()
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_else(|| "成功".to_string());
+    let override_state = override_state
+        .as_ref()
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_else(|| "成功".to_string());
+    format!(
+        "读取 NVIDIA 驱动缩放设置失败（模式/设备: {settings}；覆盖: {override_state}）。请按错误中的处理步骤修复驱动或控制面板组件，然后重新打开高级设置重试。"
+    )
 }
 
 fn format_nvidia_scaling_updated(ui: &AppWindow, settings: NvidiaScalingSettings) -> String {

@@ -1,14 +1,13 @@
 //! 禁用监视器路线专用的 NVIDIA custom display 管理。
 //!
-//! 创建和删除沿用 NVIDIA 控制面板 API（`nvcpl.dll`）的 custom timing (CT) 接口，并通过
-//! NVAPI 重新枚举驱动目录。选择 CT 而不是 NVAPI 的 `TryCustomDisplay`/`SaveCustomDisplay`，
-//! 是因为 CT 由驱动自己完成 timing 计算与硬件测试、把逻辑分辨率发布到 Windows 模式目录，
-//! 并提供精确的按 timing 删除；这三点是本路线的一致性前提，NVAPI 侧没有等价能力。
+//! 驱动 custom mode 目录始终通过公开 NVAPI 枚举。创建时优先使用 NVIDIA 控制面板的
+//! custom timing (CT) 接口；CT 可用时还会把逻辑分辨率发布到 Windows 的
+//! unsupported-resolution cache。缺少 `nvcpl.dll` 或完整 CT 能力时，改用公开 NVAPI 的
+//! `GetTiming` / `TryCustomDisplay` / `SaveCustomDisplay`，因此 NVIDIA App 不是硬依赖。
 //!
-//! `nvcpl.dll` 随 NVIDIA 控制面板或 NVIDIA App 安装，定位见 [`crate::nvcpl`]，因此只装了
-//! 驱动 + 控制面板的机器同样可用。保存时还会发布逻辑分辨率到 unsupported-resolution
-//! cache，确保 Windows 与驱动界面都能看到该模式；任何一步失败都会用同一 CT API 回滚。
-//! 本模块不调用现有 `display::set_resolution`，也不触碰游戏 ini/cfg 路线。
+//! 公开 NVAPI 没有独立的 Windows cache 发布接口。NVAPI catalog 保存成功但 Windows 尚未
+//! 枚举该逻辑模式时，本模块保留驱动 catalog 项并明确引导用户到 NVIDIA Control Panel
+//! 测试、保存；不会把 CT 发布能力伪装成可用，也不会删除已经保存的 NVAPI catalog。
 
 use crate::display_target::RationalRefreshRate;
 use anyhow::Result;
@@ -36,6 +35,30 @@ impl CustomResolutionSpec {
     pub fn validate(self) -> Result<()> {
         validate_spec(self)
     }
+}
+
+/// 创建该模式所使用的驱动后端。
+///
+/// 这是所有权元数据，不属于 timing fingerprint。调用方必须把它单独持久化；旧记录
+/// 无法可靠推断来源时应保持 unknown，删除时只能使用 NVAPI 枚举出的精确 catalog fingerprint，
+/// 并明确提示 CT cache 可能残留。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomModeBackend {
+    NvApi,
+    Ct,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedCustomMode {
+    pub fingerprint: CustomModeFingerprint,
+    pub backend: CustomModeBackend,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedCustomMode {
+    pub fingerprint: CustomModeFingerprint,
+    pub backend: CustomModeBackend,
 }
 
 /// NVAPI custom display 的语义 fingerprint，用于确认所有权并精确删除本次创建项。
@@ -75,6 +98,16 @@ pub struct CustomModeFingerprint {
     pub hw_mode_set_only: bool,
 }
 
+/// 比较驱动目录中的同一 timing。
+///
+/// backend 不属于 fingerprint，因此该比较不会改变历史稳定 ID。
+pub(crate) fn same_catalog_mode(
+    left: &CustomModeFingerprint,
+    right: &CustomModeFingerprint,
+) -> bool {
+    left == right
+}
+
 // NVAPI 会在保存时规范化 timing；语义匹配只确认请求，所有权仍由枚举目录增量确定。
 fn same_requested_mode(expected: &CustomModeFingerprint, actual: &CustomModeFingerprint) -> bool {
     const MAX_REFRESH_DRIFT_MILLIHZ: u32 = 50;
@@ -103,7 +136,7 @@ pub fn enumerate_custom_modes(display_id: u32) -> Result<Vec<CustomModeFingerpri
 pub fn prepare_custom_mode(
     display_id: u32,
     spec: CustomResolutionSpec,
-) -> Result<CustomModeFingerprint> {
+) -> Result<PreparedCustomMode> {
     spec.validate()?;
     imp::prepare_custom_mode(display_id, spec)
 }
@@ -112,7 +145,7 @@ pub fn prepare_custom_mode(
 pub fn create_and_apply_custom_mode(
     display_id: u32,
     spec: CustomResolutionSpec,
-) -> Result<CustomModeFingerprint> {
+) -> Result<CreatedCustomMode> {
     let expected = prepare_custom_mode(display_id, spec)?;
     create_and_apply_prepared_custom_mode(display_id, spec, &expected)
 }
@@ -121,28 +154,36 @@ pub fn create_and_apply_custom_mode(
 pub fn create_and_apply_prepared_custom_mode(
     display_id: u32,
     spec: CustomResolutionSpec,
-    expected: &CustomModeFingerprint,
-) -> Result<CustomModeFingerprint> {
+    expected: &PreparedCustomMode,
+) -> Result<CreatedCustomMode> {
     spec.validate()?;
     imp::create_and_apply_prepared_custom_mode(display_id, spec, expected)
 }
 
 /// 精确删除与 fingerprint 匹配的 custom display。
-pub fn delete_custom_mode(display_id: u32, fingerprint: &CustomModeFingerprint) -> Result<()> {
-    imp::delete_custom_mode(display_id, fingerprint)
+pub fn delete_custom_mode(
+    display_id: u32,
+    fingerprint: &CustomModeFingerprint,
+    backend: CustomModeBackend,
+) -> Result<()> {
+    imp::delete_custom_mode(display_id, fingerprint, backend)
 }
 
 /// 将已存在于 NVIDIA custom timing 目录、但尚未被 Windows 枚举的逻辑模式重新发布。
-pub fn publish_existing_custom_mode(fingerprint: &CustomModeFingerprint) -> Result<()> {
-    imp::publish_existing_custom_mode(fingerprint)
+pub fn publish_existing_custom_mode(
+    fingerprint: &CustomModeFingerprint,
+    backend: CustomModeBackend,
+) -> Result<()> {
+    imp::publish_existing_custom_mode(fingerprint, backend)
 }
 
 /// 若精确模式存在则删除并返回 `true`；不存在返回 `false`；多个匹配项直接报错。
 pub fn delete_custom_mode_if_present(
     display_id: u32,
     fingerprint: &CustomModeFingerprint,
+    backend: CustomModeBackend,
 ) -> Result<bool> {
-    imp::delete_custom_mode_if_present(display_id, fingerprint)
+    imp::delete_custom_mode_if_present(display_id, fingerprint, backend)
 }
 
 fn validate_spec(spec: CustomResolutionSpec) -> Result<()> {
@@ -173,22 +214,24 @@ fn validate_spec(spec: CustomResolutionSpec) -> Result<()> {
 
 #[cfg(windows)]
 mod imp {
-    use super::{same_requested_mode, CustomModeFingerprint, CustomResolutionSpec};
+    use super::{
+        same_catalog_mode, same_requested_mode, CreatedCustomMode, CustomModeBackend,
+        CustomModeFingerprint, CustomResolutionSpec, PreparedCustomMode,
+    };
     use crate::nvapi::{NvApi, OK as NVAPI_OK};
     use crate::nvcpl::NvCplLibrary;
     use anyhow::{bail, Context, Result};
     use std::ffi::c_void;
-
     use windows::core::s;
 
-    #[cfg(test)]
     const GET_TIMING_ID: u32 = 0x1751_67E9;
     const ENUM_CUSTOM_DISPLAY_ID: u32 = 0xA207_2D59;
-
+    const TRY_CUSTOM_DISPLAY_ID: u32 = 0x1F7D_B630;
+    const DELETE_CUSTOM_DISPLAY_ID: u32 = 0x552E_5B9B;
+    const SAVE_CUSTOM_DISPLAY_ID: u32 = 0x4988_2876;
+    const REVERT_CUSTOM_DISPLAY_TRIAL_ID: u32 = 0xCBBD_40F0;
     const NVAPI_END_ENUMERATION: i32 = -7;
-    #[cfg(test)]
     const NV_TIMING_OVERRIDE_AUTO: i32 = 1;
-    #[cfg(test)]
     const NV_SCALING_GPU_SCALING_TO_CLOSEST: u32 = 1;
     const MAX_CUSTOM_MODES: u32 = 4096;
 
@@ -247,8 +290,6 @@ mod imp {
         etc: NvTimingExt,
     }
 
-    // 官方 bitfield、匿名 union、末尾 bitfield 在 MSVC ABI 中各占一个 u32。
-    #[cfg(test)]
     #[repr(C)]
     #[derive(Debug, Clone, Copy, Default)]
     struct NvTimingFlag {
@@ -257,7 +298,6 @@ mod imp {
         scaling: u32,
     }
 
-    #[cfg(test)]
     #[repr(C)]
     #[derive(Debug, Clone, Copy, Default)]
     struct NvTimingInput {
@@ -333,9 +373,13 @@ mod imp {
         flags: u32,
     }
 
-    #[cfg(test)]
     type GetTimingFn = unsafe extern "C" fn(u32, *mut NvTimingInput, *mut NvTiming) -> i32;
     type EnumCustomDisplayFn = unsafe extern "C" fn(u32, u32, *mut NvCustomDisplay) -> i32;
+    type TryCustomDisplayFn = unsafe extern "C" fn(*mut u32, u32, *mut NvCustomDisplay) -> i32;
+    type DeleteCustomDisplayFn = unsafe extern "C" fn(*mut u32, u32, *mut NvCustomDisplay) -> i32;
+    type SaveCustomDisplayFn = unsafe extern "C" fn(*mut u32, u32, u32, u32) -> i32;
+    type RevertCustomDisplayTrialFn = unsafe extern "C" fn(*mut u32, u32) -> i32;
+
     type NvCplApiInitFn = unsafe extern "C" fn(u32, *mut c_void) -> i32;
     type NvCplApiCtCalcFn =
         unsafe extern "C" fn(*mut NvCplDisplayAddress, *mut NvCplCustomTiming) -> i32;
@@ -359,18 +403,21 @@ mod imp {
         close: NvCplApiCloseFn,
     }
 
-    impl NvCplSession {
-        fn open() -> Result<Self> {
-            unsafe {
-                let module = NvCplLibrary::load()?;
+    /// 只绑定 Windows unsupported-resolution cache 所需能力。
+    ///
+    /// 已由 NVAPI 保存的模式不应因为 DLL 缺少 CTCalc/CTTest/CTDelete 而失去 cache 补发能力。
+    struct NvCplCacheSession {
+        _module: NvCplLibrary,
+        add_unsupported_resolution: NvCplApiAddUnsupportedResolutionFn,
+        flush_unsupported_resolutions: NvCplApiCacheOperationFn,
+        refresh_unsupported_resolutions: NvCplApiCacheOperationFn,
+        close: NvCplApiCloseFn,
+    }
 
+    impl NvCplCacheSession {
+        fn open() -> Result<Self> {
+            NvCplLibrary::load_first_usable("NVIDIA Windows 模式缓存发布", |module| unsafe {
                 let init: NvCplApiInitFn = module.symbol(s!("NvCplApiInit"), "NvCplApiInit")?;
-                let calc: NvCplApiCtCalcFn =
-                    module.symbol(s!("NvCplApiCTCalc"), "NvCplApiCTCalc")?;
-                let test: NvCplApiCtTestFn =
-                    module.symbol(s!("NvCplApiCTTest"), "NvCplApiCTTest")?;
-                let delete: NvCplApiCtDeleteFn =
-                    module.symbol(s!("NvCplApiCTDelete"), "NvCplApiCTDelete")?;
                 let add_unsupported_resolution: NvCplApiAddUnsupportedResolutionFn = module
                     .symbol(
                         s!("NvCplApiAddUnsupportedResolutionToCache"),
@@ -386,18 +433,102 @@ mod imp {
                 )?;
                 let close: NvCplApiCloseFn = module.symbol(s!("NvCplApiClose"), "NvCplApiClose")?;
 
-                check_nvcpl(init(0, std::ptr::null_mut()), "NvCplApiInit")?;
+                module.check_init(init(0, std::ptr::null_mut()))?;
                 Ok(Self {
                     _module: module,
-                    calc,
-                    test,
-                    delete,
                     add_unsupported_resolution,
                     flush_unsupported_resolutions,
                     refresh_unsupported_resolutions,
                     close,
                 })
+            })
+        }
+
+        fn publish(&self, resolution: &mut NvCplUnsupportedResolution) -> Result<()> {
+            let mut address = primary_nvcpl_address();
+            unsafe {
+                let add_status = (self.add_unsupported_resolution)(&mut address, resolution);
+                if add_status != NVCPL_OK {
+                    bail!(
+                        "NvCplApiAddUnsupportedResolutionToCache 返回错误码 {add_status}；\
+                         Windows unsupported-resolution cache 未确认写入"
+                    );
+                }
+
+                let flush_status = (self.flush_unsupported_resolutions)();
+                if flush_status != NVCPL_OK {
+                    bail!(
+                        "NvCplApiFlushUnsupportedResolutionCacheToStorage 返回错误码 {flush_status}；\
+                         Add 已成功，Windows cache 可能已残留，未完成持久化刷新。请在 NVIDIA Control Panel \
+                         检查并重新测试保存该模式后重试"
+                    );
+                }
+
+                let refresh_status = (self.refresh_unsupported_resolutions)();
+                if refresh_status != NVCPL_OK {
+                    bail!(
+                        "NvCplApiRefreshPersistedUnsupportedResolutionsCache 返回错误码 {refresh_status}；\
+                         Add/Flush 已成功，Windows cache 可能已残留。请在 NVIDIA Control Panel \
+                         检查并重新测试保存该模式后重试"
+                    );
+                }
+                Ok(())
             }
+        }
+    }
+
+    impl Drop for NvCplCacheSession {
+        fn drop(&mut self) {
+            unsafe {
+                let status = (self.close)();
+                if status != NVCPL_OK {
+                    log::warn!("NvCplApiClose 返回错误码 {status}");
+                }
+            }
+        }
+    }
+
+    impl NvCplSession {
+        fn open() -> Result<Self> {
+            NvCplLibrary::load_first_usable(
+                "NVIDIA custom timing 与 Windows 模式缓存",
+                |module| unsafe {
+                    let init: NvCplApiInitFn = module.symbol(s!("NvCplApiInit"), "NvCplApiInit")?;
+                    let calc: NvCplApiCtCalcFn =
+                        module.symbol(s!("NvCplApiCTCalc"), "NvCplApiCTCalc")?;
+                    let test: NvCplApiCtTestFn =
+                        module.symbol(s!("NvCplApiCTTest"), "NvCplApiCTTest")?;
+                    let delete: NvCplApiCtDeleteFn =
+                        module.symbol(s!("NvCplApiCTDelete"), "NvCplApiCTDelete")?;
+                    let add_unsupported_resolution: NvCplApiAddUnsupportedResolutionFn = module
+                        .symbol(
+                            s!("NvCplApiAddUnsupportedResolutionToCache"),
+                            "NvCplApiAddUnsupportedResolutionToCache",
+                        )?;
+                    let flush_unsupported_resolutions: NvCplApiCacheOperationFn = module.symbol(
+                        s!("NvCplApiFlushUnsupportedResolutionCacheToStorage"),
+                        "NvCplApiFlushUnsupportedResolutionCacheToStorage",
+                    )?;
+                    let refresh_unsupported_resolutions: NvCplApiCacheOperationFn = module.symbol(
+                        s!("NvCplApiRefreshPersistedUnsupportedResolutionsCache"),
+                        "NvCplApiRefreshPersistedUnsupportedResolutionsCache",
+                    )?;
+                    let close: NvCplApiCloseFn =
+                        module.symbol(s!("NvCplApiClose"), "NvCplApiClose")?;
+
+                    module.check_init(init(0, std::ptr::null_mut()))?;
+                    Ok(Self {
+                        _module: module,
+                        calc,
+                        test,
+                        delete,
+                        add_unsupported_resolution,
+                        flush_unsupported_resolutions,
+                        refresh_unsupported_resolutions,
+                        close,
+                    })
+                },
+            )
         }
 
         fn calculate(&self, spec: CustomResolutionSpec) -> Result<NvCplCustomTiming> {
@@ -408,7 +539,8 @@ mod imp {
                 let refresh_hz =
                     spec.refresh_rate.numerator as f64 / spec.refresh_rate.denominator as f64;
                 bail!(
-                    "NvCplApiCTCalc(AUTO, {}x{}@{refresh_hz:.6}Hz) 返回错误码 {status}；NVIDIA 驱动/显示器未接受该刷新率，未写入或修改 custom mode",
+                    "NvCplApiCTCalc(AUTO, {}x{}@{refresh_hz:.6}Hz) 返回错误码 {status}；\
+                     NVIDIA 驱动/显示器未接受该刷新率，未写入或修改 custom mode",
                     spec.width,
                     spec.height
                 );
@@ -433,29 +565,44 @@ mod imp {
                         ))
                     } else {
                         bail!(
-                            "NvCplApiCTTest(Save) 返回错误码 {save_status}；NvCplApiCTTest(Revert) 也返回错误码 {revert_status}"
+                            "NvCplApiCTTest(Save) 返回错误码 {save_status}；\
+                             NvCplApiCTTest(Revert) 也返回错误码 {revert_status}"
                         )
                     };
                 }
+                Ok(())
             }
-            Ok(())
         }
 
         fn publish(&self, resolution: &mut NvCplUnsupportedResolution) -> Result<()> {
             let mut address = primary_nvcpl_address();
             unsafe {
-                check_nvcpl(
-                    (self.add_unsupported_resolution)(&mut address, resolution),
-                    "NvCplApiAddUnsupportedResolutionToCache",
-                )?;
-                check_nvcpl(
-                    (self.flush_unsupported_resolutions)(),
-                    "NvCplApiFlushUnsupportedResolutionCacheToStorage",
-                )?;
-                check_nvcpl(
-                    (self.refresh_unsupported_resolutions)(),
-                    "NvCplApiRefreshPersistedUnsupportedResolutionsCache",
-                )
+                let add_status = (self.add_unsupported_resolution)(&mut address, resolution);
+                if add_status != NVCPL_OK {
+                    bail!(
+                        "NvCplApiAddUnsupportedResolutionToCache 返回错误码 {add_status}；\
+                         Windows unsupported-resolution cache 未确认写入"
+                    );
+                }
+
+                let flush_status = (self.flush_unsupported_resolutions)();
+                if flush_status != NVCPL_OK {
+                    bail!(
+                        "NvCplApiFlushUnsupportedResolutionCacheToStorage 返回错误码 {flush_status}；\
+                         Add 已成功，Windows cache 可能已残留，未完成持久化刷新。请在 NVIDIA Control Panel \
+                         检查并重新测试保存该模式后重试"
+                    );
+                }
+
+                let refresh_status = (self.refresh_unsupported_resolutions)();
+                if refresh_status != NVCPL_OK {
+                    bail!(
+                        "NvCplApiRefreshPersistedUnsupportedResolutionsCache 返回错误码 {refresh_status}；\
+                         Add/Flush 已成功，Windows cache 可能已残留。请在 NVIDIA Control Panel \
+                         检查并重新测试保存该模式后重试"
+                    );
+                }
+                Ok(())
             }
         }
 
@@ -481,118 +628,408 @@ mod imp {
         }
     }
 
+    enum PreparedBackend {
+        NvApi {
+            expected: CustomModeFingerprint,
+            before: Vec<NvCustomDisplay>,
+        },
+        Ct {
+            expected: CustomModeFingerprint,
+            timing: NvCplCustomTiming,
+            before: Vec<NvCustomDisplay>,
+        },
+    }
+
+    impl PreparedBackend {
+        fn expected(&self) -> &CustomModeFingerprint {
+            match self {
+                Self::NvApi { expected, .. } | Self::Ct { expected, .. } => expected,
+            }
+        }
+
+        fn backend(&self) -> CustomModeBackend {
+            match self {
+                Self::NvApi { .. } => CustomModeBackend::NvApi,
+                Self::Ct { .. } => CustomModeBackend::Ct,
+            }
+        }
+
+        fn public(self) -> PreparedCustomMode {
+            PreparedCustomMode {
+                fingerprint: self.expected().clone(),
+                backend: self.backend(),
+            }
+        }
+    }
+
+    struct NvApiSavedModeGuard<'a> {
+        api: &'a NvApi,
+        display_id: u32,
+        mode: *mut NvCustomDisplay,
+        armed: bool,
+    }
+
+    impl<'a> NvApiSavedModeGuard<'a> {
+        fn new(api: &'a NvApi, display_id: u32, mode: &mut NvCustomDisplay) -> Self {
+            Self {
+                api,
+                display_id,
+                mode,
+                armed: true,
+            }
+        }
+
+        fn disarm(&mut self) {
+            self.armed = false;
+        }
+    }
+
+    impl Drop for NvApiSavedModeGuard<'_> {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            let cleanup =
+                unsafe { delete_raw_with_api(self.api, self.display_id, &mut *self.mode) };
+            match cleanup {
+                Ok(()) => log::warn!(
+                    "已清理保存后校验失败的 NVAPI custom mode（display={:#010x}）",
+                    self.display_id
+                ),
+                Err(error) => log::error!(
+                    "保存后校验失败，清理 NVAPI custom mode 也失败（display={:#010x}）: {error:#}；\
+                     请在 NVIDIA Control Panel 检查并删除残留模式",
+                    self.display_id
+                ),
+            }
+        }
+    }
+
+    struct CtSavedModeGuard<'a> {
+        session: &'a NvCplSession,
+        timing: *mut NvCplCustomTiming,
+        armed: bool,
+    }
+
+    impl<'a> CtSavedModeGuard<'a> {
+        fn new(session: &'a NvCplSession, timing: &mut NvCplCustomTiming) -> Self {
+            Self {
+                session,
+                timing,
+                armed: true,
+            }
+        }
+
+        fn disarm(&mut self) {
+            self.armed = false;
+        }
+    }
+
+    impl Drop for CtSavedModeGuard<'_> {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            let cleanup = unsafe { self.session.delete(&mut *self.timing) };
+            match cleanup {
+                Ok(()) => log::warn!(
+                    "已清理保存后校验失败的 CT custom mode；Windows cache 可能仍有残留"
+                ),
+                Err(error) => log::error!(
+                    "保存后校验失败，清理 CT custom mode 也失败: {error:#}；Windows cache 可能残留，\
+                     请在 NVIDIA Control Panel 检查并删除该模式"
+                ),
+            }
+        }
+    }
+
     pub(super) fn enumerate_custom_modes(display_id: u32) -> Result<Vec<CustomModeFingerprint>> {
         unsafe {
             let api = NvApi::load()?;
-            let modes = enumerate_raw(&api, display_id)?;
-            Ok(modes.iter().map(fingerprint).collect())
+            Ok(enumerate_raw(&api, display_id)?
+                .iter()
+                .map(fingerprint)
+                .collect())
         }
     }
 
     pub(super) fn prepare_custom_mode(
         display_id: u32,
         spec: CustomResolutionSpec,
-    ) -> Result<CustomModeFingerprint> {
-        unsafe {
-            let nvcpl = NvCplSession::open()?;
-            let timing = nvcpl.calculate(spec)?;
-            let expected = fingerprint_from_nvcpl(spec, &timing)?;
-            let api = NvApi::load()?;
-            let existing = enumerate_raw(&api, display_id)?;
-            if existing
-                .iter()
-                .any(|mode| same_requested_mode(&expected, &fingerprint(mode)))
-            {
-                bail!(
-                    "NVIDIA display ID {display_id:#010x} 已存在相同分辨率和刷新率的 custom mode，拒绝把用户模式标记为本事务所有"
-                );
-            }
-            Ok(expected)
-        }
+    ) -> Result<PreparedCustomMode> {
+        let api = NvApi::load()?;
+        Ok(prepare_backend(&api, display_id, spec)?.public())
     }
 
     pub(super) fn create_and_apply_prepared_custom_mode(
         display_id: u32,
         spec: CustomResolutionSpec,
-        expected: &CustomModeFingerprint,
-    ) -> Result<CustomModeFingerprint> {
+        expected: &PreparedCustomMode,
+    ) -> Result<CreatedCustomMode> {
         unsafe {
-            let nvcpl = NvCplSession::open()?;
-            let mut timing = nvcpl.calculate(spec)?;
-            let actual = fingerprint_from_nvcpl(spec, &timing)?;
-            if actual != *expected {
+            let api = NvApi::load()?;
+            let plan = prepare_backend(&api, display_id, spec)?;
+            if !same_catalog_mode(plan.expected(), &expected.fingerprint)
+                || plan.backend() != expected.backend
+            {
                 bail!(
-                    "准备阶段与保存阶段生成的 NVIDIA 驱动 custom timing 不一致，拒绝提交（expected={expected:?}, actual={actual:?}）"
+                    "准备阶段与应用阶段的 custom mode backend/timing 不一致（expected={expected:?}, actual={:?}）；\
+                     请刷新驱动模式后重新创建",
+                    plan.expected()
                 );
             }
 
-            let api = NvApi::load()?;
-            let existing = enumerate_raw(&api, display_id)?;
-            if existing
-                .iter()
-                .any(|mode| same_requested_mode(expected, &fingerprint(mode)))
-            {
-                bail!("应用前发现预期 custom mode 已存在，拒绝覆盖或接管用户/并发创建的模式");
-            }
-
-            nvcpl.save(&mut timing)?;
-            let mut resolution = unsupported_resolution_from_timing(&timing);
-            if let Err(error) = nvcpl.publish(&mut resolution) {
-                let cleanup = nvcpl.delete(&mut timing);
-                return match cleanup {
-                    Ok(()) => Err(error)
-                        .context("custom timing 已保存但逻辑分辨率发布失败；保存项已删除"),
-                    Err(cleanup_error) => bail!(
-                        "custom timing 已保存但逻辑分辨率发布失败: {error:#}；删除保存项也失败: {cleanup_error:#}"
-                    ),
-                };
-            }
-
-            let saved_modes = match enumerate_raw(&api, display_id) {
-                Ok(modes) => modes,
-                Err(error) => {
-                    let cleanup = nvcpl.delete(&mut timing);
-                    return match cleanup {
-                        Ok(()) => Err(error)
-                            .context("custom mode 保存后重新枚举失败；保存项已删除"),
-                        Err(cleanup_error) => bail!(
-                            "custom mode 保存后重新枚举失败: {error:#}；清理也失败: {cleanup_error:#}"
-                        ),
-                    };
+            match plan {
+                PreparedBackend::NvApi { expected, before } => {
+                    create_nvapi(&api, display_id, spec, expected, before)
                 }
-            };
-            let added_indices = added_mode_indices(&existing, &saved_modes);
-            let matching_indices = added_indices
-                .iter()
-                .copied()
-                .filter(|index| same_requested_mode(expected, &fingerprint(&saved_modes[*index])))
-                .collect::<Vec<_>>();
-            let saved_index = match matching_indices.as_slice() {
-                [index] => *index,
-                _ => {
-                    bail!(
-                        "custom mode 保存后枚举到 {} 个新增项，其中 {} 个匹配请求；没有取得唯一新增项的所有权，未执行删除",
-                        added_indices.len(),
-                        matching_indices.len()
-                    );
-                }
-            };
-
-            Ok(fingerprint(&saved_modes[saved_index]))
+                PreparedBackend::Ct {
+                    expected,
+                    timing,
+                    before,
+                } => create_ct(&api, display_id, spec, expected, timing, before),
+            }
         }
     }
 
-    pub(super) fn publish_existing_custom_mode(fingerprint: &CustomModeFingerprint) -> Result<()> {
+    fn prepare_backend(
+        api: &NvApi,
+        display_id: u32,
+        spec: CustomResolutionSpec,
+    ) -> Result<PreparedBackend> {
+        unsafe {
+            let before = enumerate_raw(api, display_id)?;
+            match NvCplSession::open() {
+                Ok(ct) => {
+                    let timing = ct.calculate(spec)?;
+                    let expected = fingerprint_from_nvcpl(spec, &timing)?;
+                    ensure_new_request(display_id, &before, &expected)?;
+                    log::debug!(
+                        "NVIDIA custom mode backend=ct display={display_id:#010x} {}x{}",
+                        spec.width,
+                        spec.height
+                    );
+                    Ok(PreparedBackend::Ct {
+                        expected,
+                        timing,
+                        before,
+                    })
+                }
+                Err(error) => {
+                    log::warn!(
+                        "NVIDIA CT backend unavailable for display {display_id:#010x}: {error:#}; \
+                         using public NVAPI custom display backend; Windows cache publication \
+                         remains unavailable until the mode is tested/saved in NVIDIA Control Panel"
+                    );
+                    let custom_display = build_custom_display(api, display_id, spec)?;
+                    let expected = fingerprint(&custom_display);
+                    ensure_new_request(display_id, &before, &expected)?;
+                    log::debug!(
+                        "NVIDIA custom mode backend=nvapi display={display_id:#010x} {}x{}",
+                        spec.width,
+                        spec.height
+                    );
+                    Ok(PreparedBackend::NvApi { expected, before })
+                }
+            }
+        }
+    }
+
+    fn ensure_new_request(
+        display_id: u32,
+        before: &[NvCustomDisplay],
+        expected: &CustomModeFingerprint,
+    ) -> Result<()> {
+        if before
+            .iter()
+            .any(|mode| same_requested_mode(expected, &fingerprint(mode)))
+        {
+            bail!(
+                "NVIDIA display ID {display_id:#010x} 已存在相同分辨率和刷新率的 custom mode，\
+                 拒绝把用户模式标记为本事务所有"
+            );
+        }
+        Ok(())
+    }
+
+    unsafe fn create_nvapi(
+        api: &NvApi,
+        display_id: u32,
+        spec: CustomResolutionSpec,
+        expected: CustomModeFingerprint,
+        before: Vec<NvCustomDisplay>,
+    ) -> Result<CreatedCustomMode> {
+        let mut custom_display = build_custom_display(api, display_id, spec)?;
+        let actual = fingerprint(&custom_display);
+        if !same_catalog_mode(&actual, &expected) {
+            bail!("NVAPI 创建 timing 与准备阶段不一致，拒绝提交");
+        }
+
+        let try_custom: TryCustomDisplayFn = std::mem::transmute(
+            api.query_raw(TRY_CUSTOM_DISPLAY_ID, "NvAPI_DISP_TryCustomDisplay")?,
+        );
+        // Try 成功后不再查询函数地址，确保所有后续失败都能执行 trial 恢复。
+        let save: SaveCustomDisplayFn = std::mem::transmute(
+            api.query_raw(SAVE_CUSTOM_DISPLAY_ID, "NvAPI_DISP_SaveCustomDisplay")?,
+        );
+        let revert: RevertCustomDisplayTrialFn = std::mem::transmute(api.query_raw(
+            REVERT_CUSTOM_DISPLAY_TRIAL_ID,
+            "NvAPI_DISP_RevertCustomDisplayTrial",
+        )?);
+        let mut mutable_display_id = display_id;
+        let try_status = try_custom(&mut mutable_display_id, 1, &mut custom_display);
+        if try_status != NVAPI_OK {
+            bail!(
+                "NvAPI_DISP_TryCustomDisplay(display={display_id:#010x}, {}x{}) 返回错误码 {try_status}；\
+                 请在 NVIDIA Control Panel 中测试该分辨率和刷新率后重试",
+                spec.width,
+                spec.height
+            );
+        }
+
+        let save_status = save(&mut mutable_display_id, 1, 1, 1);
+        let revert_result = revert_trial(&revert, display_id);
+        if save_status != NVAPI_OK {
+            bail!(
+                "NvAPI_DISP_SaveCustomDisplay 返回错误码 {save_status}；trial 恢复结果: {}；\
+                 未自动删除可能已写入的 catalog。请在 NVIDIA Control Panel 检查并删除可能残留的 {}x{} 模式后重试",
+                result_summary(&revert_result),
+                spec.width,
+                spec.height
+            );
+        }
+        let mut saved_mode_guard = NvApiSavedModeGuard::new(api, display_id, &mut custom_display);
+        if let Err(error) = revert_result {
+            bail!(
+                "NvAPI custom mode 已保存，但 NvAPI_DISP_RevertCustomDisplayTrial 失败: {error:#}；\
+                 将尝试删除本次保存项。请恢复桌面原分辨率并检查 NVIDIA Control Panel 中的 {}x{} 模式",
+                spec.width,
+                spec.height
+            );
+        }
+
+        let after = enumerate_raw(api, display_id).with_context(|| {
+            format!(
+                "NVAPI custom mode 已保存且 trial 已恢复，但重新枚举 display {display_id:#010x} 失败；将清理本次保存项，请刷新 NVIDIA Control Panel 后重试"
+            )
+        })?;
+        let added = added_mode_indices(&before, &after);
+        let matches = added
+            .iter()
+            .copied()
+            .filter(|index| same_requested_mode(&expected, &fingerprint(&after[*index])))
+            .collect::<Vec<_>>();
+        let [index] = matches.as_slice() else {
+            bail!(
+                "NVAPI custom mode 已保存且 trial 已恢复，但新增项所有权不唯一（新增 {} 项、匹配 {} 项）；\
+                 已尝试清理本次保存项。请在 NVIDIA Control Panel 检查并删除重复项后刷新",
+                added.len(),
+                matches.len()
+            );
+        };
+        let created = CreatedCustomMode {
+            fingerprint: fingerprint(&after[*index]),
+            backend: CustomModeBackend::NvApi,
+        };
+        saved_mode_guard.disarm();
+        Ok(created)
+    }
+
+    unsafe fn create_ct(
+        api: &NvApi,
+        display_id: u32,
+        spec: CustomResolutionSpec,
+        expected: CustomModeFingerprint,
+        timing: NvCplCustomTiming,
+        before: Vec<NvCustomDisplay>,
+    ) -> Result<CreatedCustomMode> {
         let nvcpl = NvCplSession::open()?;
-        let mut resolution = unsupported_resolution_from_fingerprint(fingerprint)?;
-        nvcpl.publish(&mut resolution)
+        let actual = fingerprint_from_nvcpl(spec, &timing)?;
+        if actual != expected {
+            bail!("CT 创建 timing 与准备阶段不一致，拒绝提交");
+        }
+
+        let mut timing_for_save = timing;
+        if let Err(error) = nvcpl.save(&mut timing_for_save) {
+            return Err(error).context("CT Set/Save 未完成；trial 已由保存失败路径撤销");
+        }
+        let mut resolution = unsupported_resolution_from_timing(&timing_for_save);
+        if let Err(error) = nvcpl.publish(&mut resolution) {
+            let cleanup = nvcpl.delete(&mut timing_for_save);
+            return match cleanup {
+                Ok(()) => Err(error).context(
+                    "CT custom timing 已保存但 Windows cache 发布失败（cache 可能残留）；已删除 CT 保存项。请在 NVIDIA Control Panel 检查并重新测试该模式",
+                ),
+                Err(cleanup_error) => bail!(
+                    "CT custom timing 已保存但 Windows cache 发布失败（cache 可能残留）: {error:#}；\
+                     CT 删除也失败: {cleanup_error:#}。请在 NVIDIA Control Panel 手动检查并删除该模式后重试"
+                ),
+            };
+        }
+        let mut saved_mode_guard = CtSavedModeGuard::new(&nvcpl, &mut timing_for_save);
+
+        let after = enumerate_raw(api, display_id).with_context(|| {
+            format!(
+                "CT custom mode 已保存并发布 Windows cache，但重新枚举 display {display_id:#010x} 失败；将删除 CT 保存项，Windows cache 可能残留，请在 NVIDIA Control Panel 检查后重试"
+            )
+        })?;
+        let added = added_mode_indices(&before, &after);
+        let matches = added
+            .iter()
+            .copied()
+            .filter(|index| same_requested_mode(&expected, &fingerprint(&after[*index])))
+            .collect::<Vec<_>>();
+        let [index] = matches.as_slice() else {
+            bail!(
+                "CT custom mode 保存后新增项所有权不唯一（新增 {} 项、匹配 {} 项）；\
+                 已尝试删除 CT 保存项，Windows cache 可能残留。请在 NVIDIA Control Panel 检查重复项后刷新",
+                added.len(),
+                matches.len()
+            );
+        };
+        let created = CreatedCustomMode {
+            fingerprint: fingerprint(&after[*index]),
+            backend: CustomModeBackend::Ct,
+        };
+        saved_mode_guard.disarm();
+        Ok(created)
+    }
+
+    pub(super) fn publish_existing_custom_mode(
+        mode: &CustomModeFingerprint,
+        backend: CustomModeBackend,
+    ) -> Result<()> {
+        match backend {
+            CustomModeBackend::Ct => {
+                let nvcpl = NvCplCacheSession::open().with_context(|| {
+                    "该 custom mode 由 CT backend 创建，但 NVIDIA Windows 模式 cache 发布能力当前不可用；\
+                     无法刷新 Windows unsupported-resolution cache。请在 NVIDIA Control Panel \
+                     重新测试并保存该分辨率，之后刷新 ValStretch 再试"
+                })?;
+                let mut resolution = unsupported_resolution_from_fingerprint(mode)?;
+                nvcpl.publish(&mut resolution)
+            }
+            CustomModeBackend::NvApi => {
+                let nvcpl = NvCplCacheSession::open().with_context(|| {
+                    format!(
+                        "该 custom mode 由公开 NVAPI backend 创建，且 NVIDIA 控制面板 cache \
+                         发布能力当前不可用。请在 NVIDIA Control Panel 的“更改分辨率 -> 自定义”中\
+                         测试并保存 {}x{}@{}Hz，完成后刷新 ValStretch 再试",
+                        mode.width, mode.height, mode.logical_refresh_hz
+                    )
+                })?;
+                let mut resolution = unsupported_resolution_from_fingerprint(mode)?;
+                nvcpl.publish(&mut resolution)
+            }
+        }
     }
 
     pub(super) fn delete_custom_mode(
         display_id: u32,
         expected: &CustomModeFingerprint,
+        backend: CustomModeBackend,
     ) -> Result<()> {
-        if !delete_custom_mode_if_present(display_id, expected)? {
+        if !delete_custom_mode_if_present(display_id, expected, backend)? {
             bail!("要删除的 custom mode 不存在，未执行任何删除");
         }
         Ok(())
@@ -601,14 +1038,17 @@ mod imp {
     pub(super) fn delete_custom_mode_if_present(
         display_id: u32,
         expected: &CustomModeFingerprint,
+        backend: CustomModeBackend,
     ) -> Result<bool> {
         unsafe {
             let api = NvApi::load()?;
-            let modes = enumerate_raw(&api, display_id)?;
+            let mut modes = enumerate_raw(api_ref(&api), display_id)?;
             let indices = modes
                 .iter()
                 .enumerate()
-                .filter_map(|(index, mode)| (fingerprint(mode) == *expected).then_some(index))
+                .filter_map(|(index, mode)| {
+                    (same_catalog_mode(expected, &fingerprint(mode))).then_some(index)
+                })
                 .collect::<Vec<_>>();
             let index = match indices.as_slice() {
                 [] => return Ok(false),
@@ -619,19 +1059,37 @@ mod imp {
                 ),
             };
 
-            let nvcpl = NvCplSession::open()?;
-            let mut timing = nvcpl_timing_from_fingerprint(&fingerprint(&modes[index]))?;
-            nvcpl.delete(&mut timing)?;
+            match backend {
+                CustomModeBackend::NvApi => {
+                    delete_raw_with_api(&api, display_id, &mut modes[index])?;
+                }
+                CustomModeBackend::Ct => {
+                    let nvcpl = NvCplSession::open().with_context(|| {
+                        "该 custom mode 由 CT backend 创建，但 NVIDIA CT 组件当前不可用；\
+                         为避免误删其他 backend 的 timing，未执行 NVAPI 删除。请修复 NVIDIA \
+                         控制面板组件后重试"
+                    })?;
+                    let mut timing = nvcpl_timing_from_fingerprint(&fingerprint(&modes[index]))?;
+                    nvcpl.delete(&mut timing)?;
+                }
+            }
 
-            let remaining = enumerate_raw(&api, display_id)?
+            let remaining = enumerate_raw(&api, display_id)
+                .context(
+                    "删除请求已提交，但重新枚举验证失败；请刷新 NVIDIA Control Panel 确认模式状态",
+                )?
                 .iter()
-                .filter(|mode| fingerprint(mode) == *expected)
+                .filter(|mode| same_catalog_mode(expected, &fingerprint(mode)))
                 .count();
             if remaining != 0 {
-                bail!("NvAPI 报告删除成功，但重新枚举仍有 {remaining} 个匹配 custom mode");
+                bail!("报告删除成功，但重新枚举仍有 {remaining} 个匹配 custom mode；请在 NVIDIA Control Panel 手动确认后重试");
             }
             Ok(true)
         }
+    }
+
+    fn api_ref(api: &NvApi) -> &NvApi {
+        api
     }
 
     fn primary_nvcpl_address() -> NvCplDisplayAddress {
@@ -649,109 +1107,219 @@ mod imp {
         }
     }
 
-    fn rounded_refresh_rate(spec: CustomResolutionSpec) -> Result<u32> {
-        let numerator = u64::from(spec.refresh_rate.numerator);
-        let denominator = u64::from(spec.refresh_rate.denominator);
-        let rounded = (numerator + denominator / 2) / denominator;
-        u32::try_from(rounded).context("custom mode 刷新率超出 u32")
-    }
-
-    fn nvcpl_timing_request(spec: CustomResolutionSpec) -> Result<NvCplCustomTiming> {
-        Ok(NvCplCustomTiming {
-            size: std::mem::size_of::<NvCplCustomTiming>() as u32,
-            logical_x: spec.width,
-            logical_y: spec.height,
+    unsafe fn build_custom_display(
+        api: &NvApi,
+        display_id: u32,
+        spec: CustomResolutionSpec,
+    ) -> Result<NvCustomDisplay> {
+        let get_timing: GetTimingFn =
+            std::mem::transmute(api.query_raw(GET_TIMING_ID, "NvAPI_DISP_GetTiming")?);
+        let mut timing_input = timing_input_for_spec(spec);
+        let mut timing = NvTiming::default();
+        let status = get_timing(display_id, &mut timing_input, &mut timing);
+        if status != NVAPI_OK {
+            bail!(
+                "NvAPI_DISP_GetTiming(display={display_id:#010x}, {}x{}@{:.6}) 返回错误码 {status}",
+                spec.width,
+                spec.height,
+                timing_input.refresh_rate
+            );
+        }
+        validate_calculated_timing(spec, &timing)?;
+        Ok(NvCustomDisplay {
+            version: make_version::<NvCustomDisplay>(1),
+            width: spec.width,
+            height: spec.height,
             depth: spec.depth,
-            refresh_hz: rounded_refresh_rate(spec)?,
-            requested_refresh: spec.refresh_rate.numerator as f32
-                / spec.refresh_rate.denominator as f32,
-            // NVIDIA 驱动只持久化通过 AUTO policy 完成硬件测试的 timing。
-            timing_formula: NVCPL_TIMING_FORMULA_AUTO,
-            ..Default::default()
+            color_format: 0,
+            source_partition: NvViewportF {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            x_ratio: 1.0,
+            y_ratio: 1.0,
+            timing,
+            flags: 0,
         })
     }
 
-    fn validate_nvcpl_timing(spec: CustomResolutionSpec, timing: &NvCplCustomTiming) -> Result<()> {
+    fn timing_input_for_spec(spec: CustomResolutionSpec) -> NvTimingInput {
+        NvTimingInput {
+            version: make_version::<NvTimingInput>(1),
+            width: spec.width,
+            height: spec.height,
+            refresh_rate: spec.refresh_rate.numerator as f32 / spec.refresh_rate.denominator as f32,
+            flag: NvTimingFlag {
+                scaling: NV_SCALING_GPU_SCALING_TO_CLOSEST,
+                ..Default::default()
+            },
+            timing_type: NV_TIMING_OVERRIDE_AUTO,
+        }
+    }
+
+    fn validate_calculated_timing(spec: CustomResolutionSpec, timing: &NvTiming) -> Result<()> {
         anyhow::ensure!(
-            timing.size as usize == std::mem::size_of::<NvCplCustomTiming>(),
-            "NvCplApiCTCalc 返回无效结构大小 {}",
-            timing.size
-        );
-        anyhow::ensure!(
-            (timing.logical_x, timing.logical_y, timing.depth)
-                == (spec.width, spec.height, spec.depth),
-            "NvCplApiCTCalc 改变了逻辑模式: requested={}x{} {}bpp, actual={}x{} {}bpp",
+            timing.h_visible > 0 && timing.v_visible > 0,
+            "NvAPI_DISP_GetTiming 为源模式 {}x{} 返回无效可见尺寸 {}x{}",
             spec.width,
             spec.height,
-            spec.depth,
-            timing.logical_x,
-            timing.logical_y,
-            timing.depth
+            timing.h_visible,
+            timing.v_visible
         );
         anyhow::ensure!(
-            (timing.front_end_x, timing.front_end_y) == (spec.width, spec.height),
-            "NvCplApiCTCalc 返回无效前端尺寸 {}x{}，请求为 {}x{}",
-            timing.front_end_x,
-            timing.front_end_y,
-            spec.width,
-            spec.height
-        );
-        anyhow::ensure!(
-            timing.back_end_x > 0 && timing.back_end_y > 0,
-            "NvCplApiCTCalc 返回无效后端尺寸 {}x{}",
-            timing.back_end_x,
-            timing.back_end_y
-        );
-        anyhow::ensure!(
-            timing.horizontal_total >= timing.back_end_x
-                && timing.vertical_total >= timing.back_end_y,
-            "NvCplApiCTCalc 返回无效 timing: backend={}x{}, total={}x{}",
-            timing.back_end_x,
-            timing.back_end_y,
-            timing.horizontal_total,
-            timing.vertical_total
-        );
-        anyhow::ensure!(
-            timing.actual_refresh.is_finite() && timing.actual_refresh > 0.0,
-            "NvCplApiCTCalc 返回无效实际刷新率 {}",
-            timing.actual_refresh
-        );
-        anyhow::ensure!(
-            timing.actual_pixel_clock.is_finite() && timing.actual_pixel_clock > 0.0,
-            "NvCplApiCTCalc 返回无效像素时钟 {}",
-            timing.actual_pixel_clock
+            timing.h_total >= timing.h_visible && timing.v_total >= timing.v_visible,
+            "NvAPI_DISP_GetTiming 返回无效 timing: visible={}x{}, total={}x{}",
+            timing.h_visible,
+            timing.v_visible,
+            timing.h_total,
+            timing.v_total
         );
         Ok(())
+    }
+
+    unsafe fn enumerate_raw(api: &NvApi, display_id: u32) -> Result<Vec<NvCustomDisplay>> {
+        let enumerate: EnumCustomDisplayFn = std::mem::transmute(
+            api.query_raw(ENUM_CUSTOM_DISPLAY_ID, "NvAPI_DISP_EnumCustomDisplay")?,
+        );
+        let mut modes = Vec::new();
+        for index in 0..MAX_CUSTOM_MODES {
+            let mut mode = NvCustomDisplay {
+                version: make_version::<NvCustomDisplay>(1),
+                ..Default::default()
+            };
+            let status = enumerate(display_id, index, &mut mode);
+            if status == NVAPI_END_ENUMERATION {
+                return Ok(modes);
+            }
+            if status != NVAPI_OK {
+                bail!(
+                    "NvAPI_DISP_EnumCustomDisplay(display={display_id:#010x}, index={index}) 返回错误码 {status}"
+                );
+            }
+            modes.push(mode);
+        }
+        bail!("custom mode 数量达到安全上限 {MAX_CUSTOM_MODES}，拒绝继续枚举")
+    }
+
+    fn added_mode_indices(before: &[NvCustomDisplay], after: &[NvCustomDisplay]) -> Vec<usize> {
+        let before = before.iter().map(fingerprint).collect::<Vec<_>>();
+        let after = after.iter().map(fingerprint).collect::<Vec<_>>();
+        let mut matched_after = vec![false; after.len()];
+        for previous in before {
+            if let Some((index, _)) = after
+                .iter()
+                .enumerate()
+                .find(|(index, current)| !matched_after[*index] && **current == previous)
+            {
+                matched_after[index] = true;
+            }
+        }
+        matched_after
+            .iter()
+            .enumerate()
+            .filter_map(|(index, matched)| (!matched).then_some(index))
+            .collect()
+    }
+
+    unsafe fn delete_raw_with_api(
+        api: &NvApi,
+        display_id: u32,
+        custom_display: &mut NvCustomDisplay,
+    ) -> Result<()> {
+        let delete: DeleteCustomDisplayFn = std::mem::transmute(
+            api.query_raw(DELETE_CUSTOM_DISPLAY_ID, "NvAPI_DISP_DeleteCustomDisplay")?,
+        );
+        let mut mutable_display_id = display_id;
+        let status = delete(&mut mutable_display_id, 1, custom_display);
+        if status != NVAPI_OK {
+            bail!("NvAPI_DISP_DeleteCustomDisplay(display={display_id:#010x}) 返回错误码 {status}");
+        }
+        Ok(())
+    }
+
+    unsafe fn revert_trial(revert: &RevertCustomDisplayTrialFn, display_id: u32) -> Result<()> {
+        let mut mutable_display_id = display_id;
+        let status = revert(&mut mutable_display_id, 1);
+        if status != NVAPI_OK {
+            bail!(
+                "NvAPI_DISP_RevertCustomDisplayTrial(display={display_id:#010x}) 返回错误码 {status}"
+            );
+        }
+        Ok(())
+    }
+
+    fn result_summary(result: &Result<()>) -> String {
+        match result {
+            Ok(()) => "成功".to_string(),
+            Err(error) => format!("失败: {error:#}"),
+        }
+    }
+
+    fn fingerprint(mode: &NvCustomDisplay) -> CustomModeFingerprint {
+        CustomModeFingerprint {
+            width: mode.width,
+            height: mode.height,
+            depth: mode.depth,
+            color_format: mode.color_format,
+            src_x_bits: mode.source_partition.x.to_bits(),
+            src_y_bits: mode.source_partition.y.to_bits(),
+            src_width_bits: mode.source_partition.width.to_bits(),
+            src_height_bits: mode.source_partition.height.to_bits(),
+            x_ratio_bits: mode.x_ratio.to_bits(),
+            y_ratio_bits: mode.y_ratio.to_bits(),
+            h_visible: mode.timing.h_visible,
+            h_border: mode.timing.h_border,
+            h_front_porch: mode.timing.h_front_porch,
+            h_sync_width: mode.timing.h_sync_width,
+            h_total: mode.timing.h_total,
+            h_sync_polarity: mode.timing.h_sync_polarity,
+            v_visible: mode.timing.v_visible,
+            v_border: mode.timing.v_border,
+            v_front_porch: mode.timing.v_front_porch,
+            v_sync_width: mode.timing.v_sync_width,
+            v_total: mode.timing.v_total,
+            v_sync_polarity: mode.timing.v_sync_polarity,
+            interlaced: mode.timing.interlaced,
+            pixel_clock_10khz: mode.timing.pixel_clock_10khz,
+            timing_flags: mode.timing.etc.flag,
+            logical_refresh_hz: mode.timing.etc.rr,
+            physical_refresh_millihz: mode.timing.etc.rrx1k,
+            aspect: mode.timing.etc.aspect,
+            repetition: mode.timing.etc.rep,
+            timing_status: mode.timing.etc.status,
+            timing_name: timing_name(&mode.timing.etc.name),
+            hw_mode_set_only: mode.flags & 1 != 0,
+        }
     }
 
     fn fingerprint_from_nvcpl(
         spec: CustomResolutionSpec,
         timing: &NvCplCustomTiming,
     ) -> Result<CustomModeFingerprint> {
-        let h_visible = u16::try_from(timing.back_end_x)
-            .context("NVIDIA 驱动 custom timing 后端宽度超出 u16")?;
-        let v_visible = u16::try_from(timing.back_end_y)
-            .context("NVIDIA 驱动 custom timing 后端高度超出 u16")?;
-        let h_front_porch = u16::try_from(timing.horizontal_front_porch)
-            .context("NVIDIA 驱动 custom timing 水平前沿超出 u16")?;
+        let h_visible = u16::try_from(timing.back_end_x).context("CT timing 后端宽度超出 u16")?;
+        let v_visible = u16::try_from(timing.back_end_y).context("CT timing 后端高度超出 u16")?;
+        let h_front_porch =
+            u16::try_from(timing.horizontal_front_porch).context("CT timing 水平前沿超出 u16")?;
         let h_sync_width = u16::try_from(timing.horizontal_sync_width)
-            .context("NVIDIA 驱动 custom timing 水平同步宽度超出 u16")?;
-        let h_total = u16::try_from(timing.horizontal_total)
-            .context("NVIDIA 驱动 custom timing 水平总宽度超出 u16")?;
-        let v_front_porch = u16::try_from(timing.vertical_front_porch)
-            .context("NVIDIA 驱动 custom timing 垂直前沿超出 u16")?;
-        let v_sync_width = u16::try_from(timing.vertical_sync_width)
-            .context("NVIDIA 驱动 custom timing 垂直同步宽度超出 u16")?;
-        let v_total = u16::try_from(timing.vertical_total)
-            .context("NVIDIA 驱动 custom timing 垂直总高度超出 u16")?;
-        let interlaced = u16::try_from(timing.is_interlaced)
-            .context("NVIDIA 驱动 custom timing 隔行标记超出 u16")?;
+            .context("CT timing 水平同步宽度超出 u16")?;
+        let h_total =
+            u16::try_from(timing.horizontal_total).context("CT timing 水平总宽度超出 u16")?;
+        let v_front_porch =
+            u16::try_from(timing.vertical_front_porch).context("CT timing 垂直前沿超出 u16")?;
+        let v_sync_width =
+            u16::try_from(timing.vertical_sync_width).context("CT timing 垂直同步宽度超出 u16")?;
+        let v_total =
+            u16::try_from(timing.vertical_total).context("CT timing 垂直总高度超出 u16")?;
+        let interlaced =
+            u16::try_from(timing.is_interlaced).context("CT timing 隔行标记超出 u16")?;
         let logical_refresh_hz =
-            u16::try_from(timing.refresh_hz).context("NVIDIA 驱动 custom timing 刷新率超出 u16")?;
+            u16::try_from(timing.refresh_hz).context("CT timing 刷新率超出 u16")?;
         let h_sync_polarity = u8::try_from(timing.horizontal_negative_polarity)
-            .context("NVIDIA 驱动 custom timing 水平同步极性超出 u8")?;
-        let v_sync_polarity = u8::try_from(timing.vertical_negative_polarity)
-            .context("NVIDIA 驱动 custom timing 垂直同步极性超出 u8")?;
+            .context("CT timing 水平极性超出 u8")?;
+        let v_sync_polarity =
+            u8::try_from(timing.vertical_negative_polarity).context("CT timing 垂直极性超出 u8")?;
         let physical_refresh_millihz = (timing.actual_refresh * 1000.0).round() as u32;
         let pixel_clock_10khz = (timing.actual_pixel_clock * 100.0).round() as u32;
 
@@ -827,6 +1395,77 @@ mod imp {
         })
     }
 
+    fn nvcpl_timing_request(spec: CustomResolutionSpec) -> Result<NvCplCustomTiming> {
+        let refresh_hz = u64::from(spec.refresh_rate.numerator)
+            .checked_add(u64::from(spec.refresh_rate.denominator / 2))
+            .and_then(|value| value.checked_div(u64::from(spec.refresh_rate.denominator)))
+            .context("CT custom mode 刷新率超出整数范围")?;
+        Ok(NvCplCustomTiming {
+            size: std::mem::size_of::<NvCplCustomTiming>() as u32,
+            logical_x: spec.width,
+            logical_y: spec.height,
+            depth: spec.depth,
+            refresh_hz: u32::try_from(refresh_hz).context("CT custom mode 刷新率超出 u32")?,
+            requested_refresh: spec.refresh_rate.numerator as f32
+                / spec.refresh_rate.denominator as f32,
+            timing_formula: NVCPL_TIMING_FORMULA_AUTO,
+            ..Default::default()
+        })
+    }
+
+    fn validate_nvcpl_timing(spec: CustomResolutionSpec, timing: &NvCplCustomTiming) -> Result<()> {
+        anyhow::ensure!(
+            timing.size as usize == std::mem::size_of::<NvCplCustomTiming>(),
+            "NvCplApiCTCalc 返回无效结构大小 {}",
+            timing.size
+        );
+        anyhow::ensure!(
+            (timing.logical_x, timing.logical_y, timing.depth)
+                == (spec.width, spec.height, spec.depth),
+            "NvCplApiCTCalc 改变了逻辑模式: requested={}x{} {}bpp, actual={}x{} {}bpp",
+            spec.width,
+            spec.height,
+            spec.depth,
+            timing.logical_x,
+            timing.logical_y,
+            timing.depth
+        );
+        anyhow::ensure!(
+            (timing.front_end_x, timing.front_end_y) == (spec.width, spec.height),
+            "NvCplApiCTCalc 返回无效前端尺寸 {}x{}，请求为 {}x{}",
+            timing.front_end_x,
+            timing.front_end_y,
+            spec.width,
+            spec.height
+        );
+        anyhow::ensure!(
+            timing.back_end_x > 0 && timing.back_end_y > 0,
+            "NvCplApiCTCalc 返回无效后端尺寸 {}x{}",
+            timing.back_end_x,
+            timing.back_end_y
+        );
+        anyhow::ensure!(
+            timing.horizontal_total >= timing.back_end_x
+                && timing.vertical_total >= timing.back_end_y,
+            "NvCplApiCTCalc 返回无效 timing: backend={}x{}, total={}x{}",
+            timing.back_end_x,
+            timing.back_end_y,
+            timing.horizontal_total,
+            timing.vertical_total
+        );
+        anyhow::ensure!(
+            timing.actual_refresh.is_finite() && timing.actual_refresh > 0.0,
+            "NvCplApiCTCalc 返回无效实际刷新率 {}",
+            timing.actual_refresh
+        );
+        anyhow::ensure!(
+            timing.actual_pixel_clock.is_finite() && timing.actual_pixel_clock > 0.0,
+            "NvCplApiCTCalc 返回无效像素时钟 {}",
+            timing.actual_pixel_clock
+        );
+        Ok(())
+    }
+
     fn nvcpl_timing_from_fingerprint(mode: &CustomModeFingerprint) -> Result<NvCplCustomTiming> {
         anyhow::ensure!(
             mode.width > 0 && mode.height > 0,
@@ -845,7 +1484,7 @@ mod imp {
             front_end_x: mode.width,
             front_end_y: mode.height,
             scaling_type: 0,
-            timing_formula: 0,
+            timing_formula: NVCPL_TIMING_FORMULA_AUTO,
             back_end_x: u32::from(mode.h_visible),
             back_end_y: u32::from(mode.v_visible),
             is_interlaced: u32::from(mode.interlaced),
@@ -863,173 +1502,6 @@ mod imp {
             actual_pixel_clock: mode.pixel_clock_10khz as f32 / 100.0,
             is_cea_timing: 0,
         })
-    }
-
-    #[cfg(test)]
-    unsafe fn build_custom_display(
-        api: &NvApi,
-        display_id: u32,
-        spec: CustomResolutionSpec,
-    ) -> Result<NvCustomDisplay> {
-        let get_timing: GetTimingFn =
-            std::mem::transmute(api.query_raw(GET_TIMING_ID, "NvAPI_DISP_GetTiming")?);
-        let mut timing_input = timing_input_for_spec(spec);
-        let mut timing = NvTiming::default();
-        let status = get_timing(display_id, &mut timing_input, &mut timing);
-        if status != NVAPI_OK {
-            bail!(
-                "NvAPI_DISP_GetTiming(display={display_id:#010x}, {}x{}@{:.6}) 返回错误码 {status}",
-                spec.width,
-                spec.height,
-                timing_input.refresh_rate
-            );
-        }
-        validate_calculated_timing(spec, &timing)?;
-
-        Ok(NvCustomDisplay {
-            version: make_version::<NvCustomDisplay>(1),
-            width: spec.width,
-            height: spec.height,
-            depth: spec.depth,
-            color_format: 0, // NV_FORMAT_UNKNOWN：由驱动选择与当前链路一致的格式。
-            source_partition: NvViewportF {
-                x: 0.0,
-                y: 0.0,
-                width: 1.0,
-                height: 1.0,
-            },
-            x_ratio: 1.0,
-            y_ratio: 1.0,
-            timing,
-            flags: 0,
-        })
-    }
-
-    #[cfg(test)]
-    fn validate_calculated_timing(spec: CustomResolutionSpec, timing: &NvTiming) -> Result<()> {
-        // NV_CUSTOM_DISPLAY.width/height are the source surface dimensions. NV_TIMING describes
-        // the separately programmed scanout timing and CVT may align its visible width.
-        anyhow::ensure!(
-            timing.h_visible > 0 && timing.v_visible > 0,
-            "NvAPI_DISP_GetTiming 为源模式 {}x{} 返回无效可见尺寸 {}x{}",
-            spec.width,
-            spec.height,
-            timing.h_visible,
-            timing.v_visible
-        );
-        anyhow::ensure!(
-            timing.h_total >= timing.h_visible,
-            "NvAPI_DISP_GetTiming 返回无效水平 timing: total {} 小于 visible {}",
-            timing.h_total,
-            timing.h_visible
-        );
-        anyhow::ensure!(
-            timing.v_total >= timing.v_visible,
-            "NvAPI_DISP_GetTiming 返回无效垂直 timing: total {} 小于 visible {}",
-            timing.v_total,
-            timing.v_visible
-        );
-        Ok(())
-    }
-
-    #[cfg(test)]
-    fn timing_input_for_spec(spec: CustomResolutionSpec) -> NvTimingInput {
-        let flag = NvTimingFlag {
-            scaling: NV_SCALING_GPU_SCALING_TO_CLOSEST,
-            ..Default::default()
-        };
-        NvTimingInput {
-            version: make_version::<NvTimingInput>(1),
-            width: spec.width,
-            height: spec.height,
-            refresh_rate: spec.refresh_rate.numerator as f32 / spec.refresh_rate.denominator as f32,
-            flag,
-            // NVIDIA 官方头文件明确要求当前必须使用 AUTO，其他 override 尚不支持。
-            timing_type: NV_TIMING_OVERRIDE_AUTO,
-        }
-    }
-
-    unsafe fn enumerate_raw(api: &NvApi, display_id: u32) -> Result<Vec<NvCustomDisplay>> {
-        let enumerate: EnumCustomDisplayFn = std::mem::transmute(
-            api.query_raw(ENUM_CUSTOM_DISPLAY_ID, "NvAPI_DISP_EnumCustomDisplay")?,
-        );
-        let mut modes = Vec::new();
-        for index in 0..MAX_CUSTOM_MODES {
-            let mut mode = NvCustomDisplay {
-                version: make_version::<NvCustomDisplay>(1),
-                ..Default::default()
-            };
-            let status = enumerate(display_id, index, &mut mode);
-            if status == NVAPI_END_ENUMERATION {
-                return Ok(modes);
-            }
-            if status != NVAPI_OK {
-                bail!(
-                    "NvAPI_DISP_EnumCustomDisplay(display={display_id:#010x}, index={index}) 返回错误码 {status}"
-                );
-            }
-            modes.push(mode);
-        }
-        bail!("custom mode 数量达到安全上限 {MAX_CUSTOM_MODES}，拒绝继续枚举")
-    }
-
-    fn added_mode_indices(before: &[NvCustomDisplay], after: &[NvCustomDisplay]) -> Vec<usize> {
-        let before = before.iter().map(fingerprint).collect::<Vec<_>>();
-        let after = after.iter().map(fingerprint).collect::<Vec<_>>();
-        let mut matched_after = vec![false; after.len()];
-
-        for previous in before {
-            if let Some((index, _)) = after
-                .iter()
-                .enumerate()
-                .find(|(index, current)| !matched_after[*index] && **current == previous)
-            {
-                matched_after[index] = true;
-            }
-        }
-
-        matched_after
-            .iter()
-            .enumerate()
-            .filter_map(|(index, matched)| (!matched).then_some(index))
-            .collect()
-    }
-
-    fn fingerprint(mode: &NvCustomDisplay) -> CustomModeFingerprint {
-        CustomModeFingerprint {
-            width: mode.width,
-            height: mode.height,
-            depth: mode.depth,
-            color_format: mode.color_format,
-            src_x_bits: mode.source_partition.x.to_bits(),
-            src_y_bits: mode.source_partition.y.to_bits(),
-            src_width_bits: mode.source_partition.width.to_bits(),
-            src_height_bits: mode.source_partition.height.to_bits(),
-            x_ratio_bits: mode.x_ratio.to_bits(),
-            y_ratio_bits: mode.y_ratio.to_bits(),
-            h_visible: mode.timing.h_visible,
-            h_border: mode.timing.h_border,
-            h_front_porch: mode.timing.h_front_porch,
-            h_sync_width: mode.timing.h_sync_width,
-            h_total: mode.timing.h_total,
-            h_sync_polarity: mode.timing.h_sync_polarity,
-            v_visible: mode.timing.v_visible,
-            v_border: mode.timing.v_border,
-            v_front_porch: mode.timing.v_front_porch,
-            v_sync_width: mode.timing.v_sync_width,
-            v_total: mode.timing.v_total,
-            v_sync_polarity: mode.timing.v_sync_polarity,
-            interlaced: mode.timing.interlaced,
-            pixel_clock_10khz: mode.timing.pixel_clock_10khz,
-            timing_flags: mode.timing.etc.flag,
-            logical_refresh_hz: mode.timing.etc.rr,
-            physical_refresh_millihz: mode.timing.etc.rrx1k,
-            aspect: mode.timing.etc.aspect,
-            repetition: mode.timing.etc.rep,
-            timing_status: mode.timing.etc.status,
-            timing_name: timing_name(&mode.timing.etc.name),
-            hw_mode_set_only: mode.flags & 1 != 0,
-        }
     }
 
     fn timing_name(name: &[u8; 40]) -> String {
@@ -1057,11 +1529,12 @@ mod imp {
             assert_eq!(std::mem::offset_of!(NvTimingFlag, format), 4);
             assert_eq!(std::mem::offset_of!(NvTimingFlag, scaling), 8);
             assert_eq!(std::mem::size_of::<NvTimingInput>(), 32);
-            assert_eq!(std::mem::align_of::<NvTimingInput>(), 4);
             assert_eq!(std::mem::offset_of!(NvTimingInput, flag), 16);
             assert_eq!(std::mem::offset_of!(NvTimingInput, timing_type), 28);
             assert_eq!(make_version::<NvTimingInput>(1), 0x0001_0020);
             assert_eq!(std::mem::size_of::<NvCustomDisplay>(), 144);
+            assert_eq!(std::mem::size_of::<NvCplCustomTiming>(), 100);
+            assert_eq!(std::mem::size_of::<NvCplUnsupportedResolution>(), 28);
         }
 
         #[test]
@@ -1423,7 +1896,10 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::{CustomModeFingerprint, CustomResolutionSpec};
+    use super::{
+        CreatedCustomMode, CustomModeBackend, CustomModeFingerprint, CustomResolutionSpec,
+        PreparedCustomMode,
+    };
     use anyhow::{bail, Result};
 
     pub(super) fn enumerate_custom_modes(_display_id: u32) -> Result<Vec<CustomModeFingerprint>> {
@@ -1433,25 +1909,29 @@ mod imp {
     pub(super) fn prepare_custom_mode(
         _display_id: u32,
         _spec: CustomResolutionSpec,
-    ) -> Result<CustomModeFingerprint> {
+    ) -> Result<PreparedCustomMode> {
         bail!("NVIDIA custom display 仅支持 Windows")
     }
 
     pub(super) fn create_and_apply_prepared_custom_mode(
         _display_id: u32,
         _spec: CustomResolutionSpec,
-        _expected: &CustomModeFingerprint,
-    ) -> Result<CustomModeFingerprint> {
+        _expected: &PreparedCustomMode,
+    ) -> Result<CreatedCustomMode> {
         bail!("NVIDIA custom display 仅支持 Windows")
     }
 
-    pub(super) fn publish_existing_custom_mode(_fingerprint: &CustomModeFingerprint) -> Result<()> {
+    pub(super) fn publish_existing_custom_mode(
+        _fingerprint: &CustomModeFingerprint,
+        _backend: CustomModeBackend,
+    ) -> Result<()> {
         bail!("NVIDIA custom display 仅支持 Windows")
     }
 
     pub(super) fn delete_custom_mode(
         _display_id: u32,
         _fingerprint: &CustomModeFingerprint,
+        _backend: CustomModeBackend,
     ) -> Result<()> {
         bail!("NVIDIA custom display 仅支持 Windows")
     }
@@ -1459,6 +1939,7 @@ mod imp {
     pub(super) fn delete_custom_mode_if_present(
         _display_id: u32,
         _fingerprint: &CustomModeFingerprint,
+        _backend: CustomModeBackend,
     ) -> Result<bool> {
         bail!("NVIDIA custom display 仅支持 Windows")
     }
@@ -1529,6 +2010,46 @@ mod tests {
         actual.physical_refresh_millihz = 239_000;
 
         assert!(!same_requested_mode(&expected, &actual));
+    }
+
+    #[test]
+    fn backend_metadata_is_not_part_of_fingerprint_serialization() {
+        let encoded = serde_json::to_string(&sample_fingerprint()).unwrap();
+
+        assert!(!encoded.contains("backend"));
+        assert!(!encoded.contains("nv_api"));
+    }
+
+    #[test]
+    fn saved_modes_keep_backend_cleanup_armed_until_post_save_validation_succeeds() {
+        let source = include_str!("custom_resolution.rs");
+        let production = source
+            .rsplit_once("\n#[cfg(test)]\nmod tests {")
+            .expect("top-level test module must exist")
+            .0;
+
+        assert!(production.contains("struct NvApiSavedModeGuard"));
+        assert!(production.contains("struct CtSavedModeGuard"));
+        assert_eq!(production.matches("saved_mode_guard.disarm();").count(), 2);
+        assert!(!production.contains("；+"));
+        assert!(!production.contains("Control Panel +"));
+    }
+
+    #[test]
+    fn cache_only_publication_does_not_require_custom_timing_exports() {
+        let source = include_str!("custom_resolution.rs");
+        let cache_impl = source
+            .split_once("impl NvCplCacheSession {")
+            .expect("cache-only session implementation must exist")
+            .1
+            .split_once("impl Drop for NvCplCacheSession")
+            .expect("cache-only session drop implementation must exist")
+            .0;
+
+        assert!(cache_impl.contains("NvCplApiAddUnsupportedResolutionToCache"));
+        assert!(!cache_impl.contains("NvCplApiCTCalc"));
+        assert!(!cache_impl.contains("NvCplApiCTTest"));
+        assert!(!cache_impl.contains("NvCplApiCTDelete"));
     }
 
     #[test]

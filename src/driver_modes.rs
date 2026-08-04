@@ -1,6 +1,8 @@
 //! 当前主显示器的 NVIDIA/AMD 自定义模式管理。
 
-use crate::custom_resolution::{self, CustomModeFingerprint, CustomResolutionSpec};
+use crate::custom_resolution::{
+    self, CustomModeBackend, CustomModeFingerprint, CustomResolutionSpec, PreparedCustomMode,
+};
 use crate::display::{self, AvailableDisplayMode};
 use crate::display_target::{self, DisplayTargetProbe, ProbeMapping, RationalRefreshRate};
 use anyhow::{bail, Context, Result};
@@ -153,6 +155,9 @@ pub struct CreateModesResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateModeOutcome {
     Created,
+    /// NVAPI 已将 custom mode 保存到驱动 catalog，但 Windows 尚未枚举该逻辑模式。
+    /// 用户在 NVIDIA Control Panel 测试并保存后，ValStretch 可继续使用该登记项。
+    CreatedWindowsUnpublished,
     ExistingModeRegistered,
     AlreadyRegistered,
 }
@@ -204,6 +209,10 @@ impl DriverModeDetails {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteModeOutcome {
     DriverCustomModeDeleted,
+    /// 来源未知的旧 NVIDIA 条目已从 NVAPI catalog 删除；CT cache 是否残留无法确认。
+    LegacyNvidiaCatalogDeleted,
+    /// 用户确认的外部 NVIDIA 模式已从 NVAPI catalog 删除；创建来源和 cache 状态未知。
+    UnknownNvidiaCatalogDeleted,
     ExistingModeUnregistered,
 }
 
@@ -244,7 +253,10 @@ enum ModeIdentity {
 
 #[derive(Debug)]
 enum BackendMode {
-    Nvidia(CustomModeFingerprint),
+    Nvidia {
+        fingerprint: CustomModeFingerprint,
+        backend: Option<CustomModeBackend>,
+    },
     #[cfg(windows)]
     Amd(AmdCustomMode),
 }
@@ -252,7 +264,7 @@ enum BackendMode {
 impl BackendMode {
     fn identity(&self) -> ModeIdentity {
         match self {
-            Self::Nvidia(mode) => ModeIdentity::Nvidia(mode.clone()),
+            Self::Nvidia { fingerprint, .. } => ModeIdentity::Nvidia(fingerprint.clone()),
             #[cfg(windows)]
             Self::Amd(mode) => ModeIdentity::Amd(mode.identity()),
         }
@@ -260,7 +272,7 @@ impl BackendMode {
 
     fn dimensions(&self) -> (u32, u32) {
         match self {
-            Self::Nvidia(mode) => (mode.width, mode.height),
+            Self::Nvidia { fingerprint, .. } => (fingerprint.width, fingerprint.height),
             #[cfg(windows)]
             Self::Amd(mode) => (mode.width, mode.height),
         }
@@ -268,8 +280,8 @@ impl BackendMode {
 
     fn refresh_rate(&self) -> RationalRefreshRate {
         match self {
-            Self::Nvidia(mode) => RationalRefreshRate {
-                numerator: mode.physical_refresh_millihz,
+            Self::Nvidia { fingerprint, .. } => RationalRefreshRate {
+                numerator: fingerprint.physical_refresh_millihz,
                 denominator: 1000,
             },
             #[cfg(windows)]
@@ -279,12 +291,20 @@ impl BackendMode {
             },
         }
     }
+
+    fn nvidia_backend(&self) -> Option<CustomModeBackend> {
+        match self {
+            Self::Nvidia { backend, .. } => *backend,
+            #[cfg(windows)]
+            Self::Amd(_) => None,
+        }
+    }
 }
 
 enum PreparedMode {
     Nvidia {
         spec: CustomResolutionSpec,
-        expected: CustomModeFingerprint,
+        expected: PreparedCustomMode,
     },
     #[cfg(windows)]
     Amd {
@@ -335,6 +355,8 @@ impl RegistryTarget {
 struct RegistryEntry {
     target: RegistryTarget,
     identity: ModeIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nvidia_backend: Option<CustomModeBackend>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,6 +364,11 @@ struct RegistryEntry {
 struct CustomModeRegistry {
     schema_version: u32,
     entries: Vec<RegistryEntry>,
+}
+
+struct CreatedBackendMode {
+    mode: BackendMode,
+    windows_published: bool,
 }
 
 impl Default for CustomModeRegistry {
@@ -569,7 +596,8 @@ pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<CreateMode
     for mode in &created {
         registry.entries.push(RegistryEntry {
             target: registry_target.clone(),
-            identity: mode.identity(),
+            identity: mode.mode.identity(),
+            nvidia_backend: mode.mode.nvidia_backend(),
         });
     }
     let reused_results = register_reused_modes(&mut registry, &registry_target, &reused_modes);
@@ -586,8 +614,12 @@ pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<CreateMode
     let mut modes = created
         .iter()
         .map(|mode| CreateModeResultItem {
-            mode: DriverModeDetails::from_backend_mode(mode),
-            outcome: CreateModeOutcome::Created,
+            mode: DriverModeDetails::from_backend_mode(&mode.mode),
+            outcome: if mode.windows_published {
+                CreateModeOutcome::Created
+            } else {
+                CreateModeOutcome::CreatedWindowsUnpublished
+            },
         })
         .collect::<Vec<_>>();
     modes.extend(reused_results);
@@ -607,7 +639,11 @@ pub fn ensure_primary_mode_published(mode_id: &str) -> Result<()> {
         bail!("custom mode ID 不能为空");
     }
     let mut session = open_primary_session()?;
-    let modes = session.enumerate_modes()?;
+    let registry = load_registry_from_path(&registry_path()?)?;
+    validate_registry(&registry)?;
+    let registry_target = session.registry_target();
+    let mut modes = session.enumerate_modes()?;
+    restore_nvidia_backends(&registry, &registry_target, &mut modes);
     let matches = modes
         .iter()
         .filter(|mode| stable_mode_id(&mode.identity()) == mode_id)
@@ -635,10 +671,16 @@ pub fn ensure_primary_mode_published(mode_id: &str) -> Result<()> {
     }
 
     match mode {
-        BackendMode::Nvidia(fingerprint) => {
-            custom_resolution::publish_existing_custom_mode(fingerprint).with_context(|| {
-                format!("补发 NVIDIA 逻辑分辨率 {width}x{height}@{display_frequency}Hz 失败")
-            })?;
+        BackendMode::Nvidia {
+            fingerprint,
+            backend,
+        } => {
+            // cache 发布不删除或接管 custom catalog。旧 registry 不含 backend 时按 NVAPI
+            // 路径进入；若当前控制面板组件具备 cache 能力即可直接补发，否则返回手动指引。
+            let backend = resolve_nvidia_publication_backend(*backend);
+            custom_resolution::publish_existing_custom_mode(fingerprint, backend).with_context(
+                || format!("补发 NVIDIA 逻辑分辨率 {width}x{height}@{display_frequency}Hz 失败"),
+            )?;
         }
         #[cfg(windows)]
         BackendMode::Amd(_) => bail!(
@@ -679,7 +721,8 @@ pub fn delete_primary_mode(mode_id: &str, confirm_external: bool) -> Result<Dele
         });
     }
 
-    let modes = session.enumerate_modes()?;
+    let mut modes = session.enumerate_modes()?;
+    restore_nvidia_backends(&registry, &registry_target, &mut modes);
     let available = display::enumerate_display_modes(&session.target.gdi_device_name)?;
     reconcile_registry(&mut registry, &registry_target, &modes, &available);
 
@@ -691,14 +734,36 @@ pub fn delete_primary_mode(mode_id: &str, confirm_external: bool) -> Result<Dele
         bail!("custom mode ID 应精确匹配 1 项，实际为 {}", matches.len());
     };
     let identity = mode.identity();
-    let owned = registry.entries.iter().any(|entry| {
+    let owned_entry = registry.entries.iter().find(|entry| {
         entry.target.same_display_source(&registry_target) && entry.identity == identity
     });
+    let owned = owned_entry.is_some();
     if !owned && !confirm_external {
         bail!("该 custom mode 不是由 ValStretch 创建，删除前需要用户确认");
     }
 
-    session.delete_mode(mode)?;
+    let nvidia_backend = mode
+        .nvidia_backend()
+        .or_else(|| owned_entry.and_then(|entry| entry.nvidia_backend));
+    let (deletion_backend, nvidia_backend_unknown) = if matches!(mode, BackendMode::Nvidia { .. }) {
+        let (backend, legacy) = resolve_nvidia_deletion_backend(nvidia_backend);
+        (Some(backend), legacy)
+    } else {
+        (None, false)
+    };
+    // NVAPI 精确删除的是刚刚枚举并匹配到的 catalog fingerprint，不会猜测 CT timing。
+    // 对旧 CT 条目，unsupported-resolution cache 可能仍在，因此结果会明确要求用户检查。
+    session
+        .delete_mode(mode, deletion_backend)
+        .with_context(|| {
+            if nvidia_backend_unknown && owned {
+                "旧 NVIDIA custom mode 没有 backend 元数据；使用公开 NVAPI 精确删除驱动 catalog 失败。请在 NVIDIA Control Panel 手动删除该模式后刷新 ValStretch"
+            } else if nvidia_backend_unknown {
+                "该外部 NVIDIA custom mode 的创建来源未知；使用公开 NVAPI 精确删除驱动 catalog 失败。请在 NVIDIA Control Panel 手动删除该模式后刷新 ValStretch"
+            } else {
+                "删除 custom mode 失败；请根据底层驱动错误处理后刷新 ValStretch 再试"
+            }
+        })?;
     registry.entries.retain(|entry| {
         !(entry.target.same_display_source(&registry_target) && entry.identity == identity)
     });
@@ -706,7 +771,13 @@ pub fn delete_primary_mode(mode_id: &str, confirm_external: bool) -> Result<Dele
         .context("custom mode 已删除，但更新归属 registry 失败")?;
     Ok(DeleteModeResult {
         catalog: catalog_for_session(&mut session)?,
-        outcome: DeleteModeOutcome::DriverCustomModeDeleted,
+        outcome: if nvidia_backend_unknown && owned {
+            DeleteModeOutcome::LegacyNvidiaCatalogDeleted
+        } else if nvidia_backend_unknown {
+            DeleteModeOutcome::UnknownNvidiaCatalogDeleted
+        } else {
+            DeleteModeOutcome::DriverCustomModeDeleted
+        },
         mode: mode_details,
     })
 }
@@ -749,8 +820,15 @@ impl PrimarySession {
     fn enumerate_modes(&mut self) -> Result<Vec<BackendMode>> {
         match &mut self.backend {
             BackendSession::Nvidia { display_id, .. } => {
-                custom_resolution::enumerate_custom_modes(*display_id)
-                    .map(|modes| modes.into_iter().map(BackendMode::Nvidia).collect())
+                custom_resolution::enumerate_custom_modes(*display_id).map(|modes| {
+                    modes
+                        .into_iter()
+                        .map(|fingerprint| BackendMode::Nvidia {
+                            fingerprint,
+                            backend: None,
+                        })
+                        .collect()
+                })
             }
             #[cfg(windows)]
             BackendSession::Amd { adl, target, .. } => adl
@@ -795,7 +873,7 @@ impl PrimarySession {
         }
     }
 
-    fn create_prepared(&mut self, prepared: PreparedMode) -> Result<BackendMode> {
+    fn create_prepared(&mut self, prepared: PreparedMode) -> Result<CreatedBackendMode> {
         let gdi_device_name = self.target.gdi_device_name.clone();
         let bits_per_pixel = self.bits_per_pixel;
         match (&mut self.backend, prepared) {
@@ -808,30 +886,62 @@ impl PrimarySession {
                     spec,
                     &expected,
                 )?;
+                let backend = actual.backend;
+                let fingerprint = actual.fingerprint;
                 let display_frequency = round_refresh_rate(RationalRefreshRate {
-                    numerator: actual.physical_refresh_millihz,
+                    numerator: fingerprint.physical_refresh_millihz,
                     denominator: 1000,
                 })?;
                 let windows_mode = AvailableDisplayMode {
-                    width: actual.width,
-                    height: actual.height,
+                    width: fingerprint.width,
+                    height: fingerprint.height,
                     bits_per_pixel,
                     display_frequency,
                 };
                 if let Err(error) =
                     display::validate_display_mode_for_device(&gdi_device_name, windows_mode)
                 {
-                    let cleanup = custom_resolution::delete_custom_mode(*display_id, &actual);
-                    return match cleanup {
-                        Ok(()) => Err(error).context(
-                            "NVIDIA custom timing 已保存，但逻辑分辨率未发布到 Windows；保存项已删除",
-                        ),
-                        Err(cleanup_error) => bail!(
-                            "NVIDIA custom timing 已保存，但逻辑分辨率未发布到 Windows: {error:#}；删除保存项也失败: {cleanup_error:#}"
-                        ),
+                    return match backend {
+                        CustomModeBackend::NvApi => {
+                            log::warn!(
+                                "NVIDIA NVAPI custom mode 已保存但 Windows 尚未发布 {}x{}@{}Hz: {error:#}; \
+                                 保留 catalog 与 registry，等待用户在 NVIDIA Control Panel 测试并保存",
+                                fingerprint.width,
+                                fingerprint.height,
+                                display_frequency
+                            );
+                            Ok(CreatedBackendMode {
+                                mode: BackendMode::Nvidia {
+                                    fingerprint,
+                                    backend: Some(backend),
+                                },
+                                windows_published: false,
+                            })
+                        }
+                        CustomModeBackend::Ct => {
+                            let cleanup = custom_resolution::delete_custom_mode(
+                                *display_id,
+                                &fingerprint,
+                                backend,
+                            );
+                            match cleanup {
+                                Ok(()) => Err(error).context(
+                                    "NVIDIA CT custom timing 已保存，但逻辑分辨率未发布到 Windows；保存项已删除",
+                                ),
+                                Err(cleanup_error) => bail!(
+                                    "NVIDIA CT custom timing 已保存，但逻辑分辨率未发布到 Windows: {error:#}；删除保存项也失败: {cleanup_error:#}"
+                                ),
+                            }
+                        }
                     };
                 }
-                Ok(BackendMode::Nvidia(actual))
+                Ok(CreatedBackendMode {
+                    mode: BackendMode::Nvidia {
+                        fingerprint,
+                        backend: Some(backend),
+                    },
+                    windows_published: true,
+                })
             }
             #[cfg(windows)]
             (
@@ -843,15 +953,31 @@ impl PrimarySession {
                 },
             ) => adl
                 .add_mode(target, width, height, refresh_hz)
-                .map(BackendMode::Amd),
+                .map(|mode| CreatedBackendMode {
+                    mode: BackendMode::Amd(mode),
+                    windows_published: true,
+                }),
             _ => bail!("准备阶段与应用阶段的 GPU vendor 不一致"),
         }
     }
 
-    fn delete_mode(&mut self, mode: &BackendMode) -> Result<()> {
+    fn delete_mode(
+        &mut self,
+        mode: &BackendMode,
+        nvidia_backend_override: Option<CustomModeBackend>,
+    ) -> Result<()> {
         match (&mut self.backend, mode) {
-            (BackendSession::Nvidia { display_id, .. }, BackendMode::Nvidia(mode)) => {
-                custom_resolution::delete_custom_mode(*display_id, mode)
+            (
+                BackendSession::Nvidia { display_id, .. },
+                BackendMode::Nvidia {
+                    fingerprint,
+                    backend,
+                },
+            ) => {
+                let backend = nvidia_backend_override.or(*backend).ok_or_else(|| anyhow::anyhow!(
+                    "该 NVIDIA custom mode 的创建 backend 未知，无法安全选择删除接口；请在 NVIDIA Control Panel 手动删除该模式后刷新 ValStretch"
+                ))?;
+                custom_resolution::delete_custom_mode(*display_id, fingerprint, backend)
             }
             #[cfg(windows)]
             (BackendSession::Amd { adl, target, .. }, BackendMode::Amd(mode)) => {
@@ -861,10 +987,10 @@ impl PrimarySession {
         }
     }
 
-    fn rollback_modes(&mut self, modes: &[BackendMode]) -> Result<()> {
+    fn rollback_modes(&mut self, modes: &[CreatedBackendMode]) -> Result<()> {
         let mut errors = Vec::new();
         for mode in modes.iter().rev() {
-            if let Err(error) = self.delete_mode(mode) {
+            if let Err(error) = self.delete_mode(&mode.mode, None) {
                 errors.push(error.to_string());
             }
         }
@@ -881,7 +1007,8 @@ fn catalog_for_session(session: &mut PrimarySession) -> Result<DriverModeCatalog
     let mut registry = load_registry_from_path(&registry_path)?;
     validate_registry(&registry)?;
     let registry_target = session.registry_target();
-    let modes = session.enumerate_modes()?;
+    let mut modes = session.enumerate_modes()?;
+    restore_nvidia_backends(&registry, &registry_target, &mut modes);
     let available = display::enumerate_display_modes(&session.target.gdi_device_name)?;
     let changed = reconcile_registry(&mut registry, &registry_target, &modes, &available);
     if changed {
@@ -926,6 +1053,44 @@ fn catalog_for_session(session: &mut PrimarySession) -> Result<DriverModeCatalog
         target: session.target.clone(),
         modes: descriptors,
     })
+}
+
+fn restore_nvidia_backends(
+    registry: &CustomModeRegistry,
+    target: &RegistryTarget,
+    modes: &mut [BackendMode],
+) {
+    for mode in modes {
+        let BackendMode::Nvidia {
+            fingerprint,
+            backend,
+        } = mode
+        else {
+            continue;
+        };
+        if backend.is_some() {
+            continue;
+        }
+        let identity = ModeIdentity::Nvidia(fingerprint.clone());
+        *backend = registry
+            .entries
+            .iter()
+            .find(|entry| entry.target.same_display_source(target) && entry.identity == identity)
+            .and_then(|entry| entry.nvidia_backend);
+    }
+}
+
+fn resolve_nvidia_publication_backend(backend: Option<CustomModeBackend>) -> CustomModeBackend {
+    backend.unwrap_or(CustomModeBackend::NvApi)
+}
+
+fn resolve_nvidia_deletion_backend(
+    backend: Option<CustomModeBackend>,
+) -> (CustomModeBackend, bool) {
+    match backend {
+        Some(backend) => (backend, false),
+        None => (CustomModeBackend::NvApi, true),
+    }
 }
 
 fn open_primary_session() -> Result<PrimarySession> {
@@ -1162,6 +1327,7 @@ fn register_reused_modes(
         let entry = RegistryEntry {
             target: target.clone(),
             identity: identity.clone(),
+            nvidia_backend: None,
         };
         let outcome = if registry
             .entries
@@ -1347,9 +1513,12 @@ fn validate_registry(registry: &CustomModeRegistry) -> Result<()> {
         );
     }
     for (index, entry) in registry.entries.iter().enumerate() {
+        if entry.nvidia_backend.is_some() && !matches!(entry.identity, ModeIdentity::Nvidia(_)) {
+            bail!("custom mode registry 仅允许 NVIDIA identity 携带 nvidia_backend");
+        }
         if registry.entries[..index]
             .iter()
-            .any(|previous| previous == entry)
+            .any(|previous| previous.target == entry.target && previous.identity == entry.identity)
         {
             bail!("custom mode registry 包含重复归属项");
         }
@@ -1476,6 +1645,7 @@ mod tests {
             entries: vec![RegistryEntry {
                 target: test_registry_target(),
                 identity: ModeIdentity::Existing(mode.into()),
+                nvidia_backend: None,
             }],
         }
     }
@@ -1588,10 +1758,12 @@ mod tests {
                 RegistryEntry {
                     target: target.clone(),
                     identity: older_identity.clone(),
+                    nvidia_backend: None,
                 },
                 RegistryEntry {
                     target: target.clone(),
                     identity: newer_identity.clone(),
+                    nvidia_backend: None,
                 },
             ],
         };
@@ -2030,6 +2202,7 @@ mod tests {
             entries: vec![RegistryEntry {
                 target: disabled_target,
                 identity: ModeIdentity::Existing(mode.into()),
+                nvidia_backend: None,
             }],
         };
 
@@ -2121,10 +2294,12 @@ mod tests {
                 RegistryEntry {
                     target: target.clone(),
                     identity: identity.clone(),
+                    nvidia_backend: None,
                 },
                 RegistryEntry {
                     target: other_target.clone(),
                     identity: identity.clone(),
+                    nvidia_backend: None,
                 },
             ],
         };
@@ -2136,6 +2311,7 @@ mod tests {
             vec![RegistryEntry {
                 target: other_target,
                 identity,
+                nvidia_backend: None,
             }]
         );
     }
@@ -2186,6 +2362,22 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("schema"));
+    }
+
+    #[test]
+    fn legacy_nvidia_entries_use_non_destructive_publish_and_exact_catalog_delete() {
+        assert_eq!(
+            resolve_nvidia_publication_backend(None),
+            CustomModeBackend::NvApi
+        );
+        assert_eq!(
+            resolve_nvidia_deletion_backend(None),
+            (CustomModeBackend::NvApi, true)
+        );
+        assert_eq!(
+            resolve_nvidia_deletion_backend(Some(CustomModeBackend::Ct)),
+            (CustomModeBackend::Ct, false)
+        );
     }
 
     #[test]

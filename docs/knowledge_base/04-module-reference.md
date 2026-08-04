@@ -295,7 +295,7 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 - `publish_existing_custom_mode()`
 - `delete_custom_mode()` / `delete_custom_mode_if_present()`
 
-实现使用控制面板 API（`nvcpl.dll`，定位见 `nvcpl.rs`）的 CT 接口计算/保存 timing，使用 unsupported-resolution cache 发布 Windows 模式，再通过 NVAPI 和 Windows 枚举双重验证。选择 CT 而不是 NVAPI 的 `TryCustomDisplay`/`SaveCustomDisplay` 是有意的：CT 由驱动完成 timing 计算与硬件测试、把逻辑分辨率发布到 Windows 模式目录，并支持按精确 timing 删除。
+实现优先使用控制面板 API（`nvcpl.dll`，定位见 `nvcpl.rs`）的 CT 接口计算/保存 timing，并使用 unsupported-resolution cache 发布 Windows 模式，再通过 NVAPI 和 Windows 枚举双重验证。若 CT 组件缺失、接口不完整或初始化失败，则改用公开 NVAPI 的 `GetTiming` / `TryCustomDisplay` / `SaveCustomDisplay` 保存 custom catalog。保存后校验失败会按实际 backend 清理；Windows 模式目录暂不可见时保留 catalog、registry 和 backend，并引导用户在 NVIDIA Control Panel 测试/保存。历史 registry 来源未知时，发布只尝试无破坏的 cache 写入；删除只对 NVAPI 精确 fingerprint 操作，并提示旧 CT cache 可能残留。
 
 ### `src/amd_adl.rs`
 
@@ -384,7 +384,7 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 - AMD 设置读取/写入 API。
 - `apply_fullscreen_scaling()`：传统应用流程的非致命全屏缩放尝试。
 
-关键约束：NVIDIA setting `0x66` 的 advanced scaling 和 `0x67` 的 override 独立；拉伸应用只设置前者需要的 method/device，不改变 override。
+关键约束：NVIDIA setting `0x66` 的 advanced scaling 和 `0x67` 的 override 独立；拉伸应用通过 NVAPI 先设置每个显示目标的 GPU 全屏，再尽力同步 `0x66` 的 method/device；`0x66` 同步失败只产生警告，不改变 NVAPI 核心成功结果，也不改变 `0x67`。
 
 ### `src/amd_adlx.rs`
 
