@@ -60,7 +60,7 @@ pub fn switch_primary_mode(
     })?;
     if current.width == target_mode.width
         && current.height == target_mode.height
-        && windows_frequency_matches(current.display_frequency, expected_frequency)
+        && display::windows_applied_frequency_matches(expected_frequency, current.display_frequency)
     {
         return Ok(current);
     }
@@ -107,7 +107,7 @@ pub fn switch_primary_mode(
         Ok(actual) => actual,
         Err(error) => return rollback_failed_switch(&path, &state.original, error),
     };
-    if !windows_frequency_matches(actual.display_frequency, expected_frequency) {
+    if !display::windows_applied_frequency_matches(expected_frequency, actual.display_frequency) {
         return rollback_failed_switch(
             &path,
             &state.original,
@@ -187,10 +187,6 @@ fn round_refresh_rate(refresh: RationalRefreshRate) -> Result<u32> {
         bail!("custom mode 刷新率四舍五入后为 0 Hz");
     }
     Ok(rounded)
-}
-
-fn windows_frequency_matches(actual: u32, expected: u32) -> bool {
-    actual == expected || actual.checked_add(1) == Some(expected)
 }
 
 fn state_path() -> Result<PathBuf> {
@@ -336,11 +332,11 @@ mod tests {
 
     #[test]
     fn accepts_windows_lower_refresh_alias_only() {
-        assert!(windows_frequency_matches(60, 60));
-        assert!(windows_frequency_matches(59, 60));
-        assert!(windows_frequency_matches(143, 144));
-        assert!(!windows_frequency_matches(58, 60));
-        assert!(!windows_frequency_matches(61, 60));
+        assert!(display::windows_applied_frequency_matches(60, 60));
+        assert!(display::windows_applied_frequency_matches(60, 59));
+        assert!(display::windows_applied_frequency_matches(144, 143));
+        assert!(!display::windows_applied_frequency_matches(60, 58));
+        assert!(!display::windows_applied_frequency_matches(60, 61));
     }
 
     #[cfg(windows)]

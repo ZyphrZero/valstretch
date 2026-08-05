@@ -12,6 +12,16 @@ pub struct AvailableDisplayMode {
     pub display_frequency: u32,
 }
 
+impl AvailableDisplayMode {
+    #[cfg(any(windows, test))]
+    fn matches_applied_target(&self, actual: &DisplayModeSnapshot) -> bool {
+        self.width == actual.width
+            && self.height == actual.height
+            && self.bits_per_pixel == actual.bits_per_pixel
+            && windows_applied_frequency_matches(self.display_frequency, actual.display_frequency)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisplayModeSnapshot {
@@ -66,6 +76,13 @@ impl DisplayModeSnapshot {
 #[cfg(any(windows, test))]
 fn windows_frequency_matches(expected: u32, actual: u32) -> bool {
     expected == actual || (expected >= 23 && actual >= 23 && expected.abs_diff(actual) == 1)
+}
+
+/// Windows may enumerate a fractional rate by its rounded nominal value while
+/// reporting the active mode by the truncated value, for example 60 Hz and 59 Hz.
+pub(crate) fn windows_applied_frequency_matches(expected: u32, actual: u32) -> bool {
+    expected == actual
+        || (expected >= 24 && actual >= 23 && actual.checked_add(1) == Some(expected))
 }
 
 #[cfg(windows)]
@@ -308,12 +325,15 @@ mod imp {
             apply_devmode(device, &devmode, mode.width, mode.height)?;
         }
         let actual = get_display_mode(gdi_device_name)?;
-        if actual.width != mode.width
-            || actual.height != mode.height
-            || actual.bits_per_pixel != mode.bits_per_pixel
-            || actual.display_frequency != mode.display_frequency
-        {
+        if !mode.matches_applied_target(&actual) {
             bail!("显示模式切换后验证不一致: expected={mode:?}, actual={actual:?}");
+        }
+        if actual.display_frequency != mode.display_frequency {
+            log::debug!(
+                "Windows/显示驱动规范化了应用后的 dmDisplayFrequency: requested={}, actual={}",
+                mode.display_frequency,
+                actual.display_frequency,
+            );
         }
         Ok(actual)
     }
@@ -644,6 +664,42 @@ mod tests {
         };
 
         assert!(!expected.matches_restore_target(&actual));
+    }
+
+    #[test]
+    fn applied_mode_verification_accepts_windows_refresh_alias() {
+        let expected = AvailableDisplayMode {
+            width: 1280,
+            height: 960,
+            bits_per_pixel: 32,
+            display_frequency: 60,
+        };
+        let actual = DisplayModeSnapshot {
+            width: 1280,
+            height: 960,
+            display_frequency: 59,
+            ..sample_snapshot()
+        };
+
+        assert!(expected.matches_applied_target(&actual));
+    }
+
+    #[test]
+    fn applied_mode_verification_rejects_resolution_mismatch() {
+        let expected = AvailableDisplayMode {
+            width: 1440,
+            height: 1080,
+            bits_per_pixel: 32,
+            display_frequency: 60,
+        };
+        let actual = DisplayModeSnapshot {
+            width: 1280,
+            height: 960,
+            display_frequency: 59,
+            ..sample_snapshot()
+        };
+
+        assert!(!expected.matches_applied_target(&actual));
     }
 
     #[test]
