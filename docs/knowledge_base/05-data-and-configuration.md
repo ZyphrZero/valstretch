@@ -21,7 +21,6 @@
 | `manual-display-state.json` | `1` | `manual_display_state.rs` | 跨重启 | 用户显式恢复原模式成功 |
 | `monitor-disable-transaction.json` | `3` | `monitor_disable_route.rs` | 手动 Monitor 事务 | Monitor 全部恢复成功 |
 | `monitor-disable-auto-transaction.json` | `1` | `monitor_disable_auto.rs` | 单局自动事务 | Monitor 和桌面全部恢复成功 |
-| `performance-optimization.json` | `1` | `performance.rs` | 用户显式应用的性能组合 | 全部原值写回并复检成功 |
 
 这些文件有不同所有者，不能合并成一个“状态文件”并在退出时统一删除。Journal 尤其是崩溃恢复证据，恢复不完整时必须保留。
 
@@ -107,9 +106,9 @@ Monitor 自动模式从实际进程路径选区服。`monitor_auto_region` 已�
 
 ### 保存规则
 
-保存前调用 `Settings::validate()`。验证失败时不写文件。`settings.json`、快捷键、模式 registry、模式顺序、手动显示状态和性能快照均使用 `atomic_file`：在目标同目录创建唯一临时文件，完整写入并 `sync_all` 后，通过 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子替换。正式文件不会先被截断。
+保存前调用 `Settings::validate()`。验证失败时不写文件。`settings.json`、快捷键、模式 registry、模式顺序和手动显示状态使用 `atomic_file`：在目标同目录创建唯一临时文件，完整写入并 `sync_all` 后，通过 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子替换。正式文件不会先被截断。性能优化不保存文件，而是即时写入 Windows 设置并回读验证。
 
-性能优化快照不属于 `settings.json`。它有独立严格 schema、生命周期和恢复责任，详见 [Windows 性能优化子系统](12-performance-optimization.md)。
+性能优化不属于 `settings.json`，也没有独立快照 schema、生命周期或恢复责任；它只在用户拨动开关后即时写入对应目标值，详见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
 ## 4. 新增设置字段的完整清单
 
@@ -344,7 +343,7 @@ Registry 区分：
 
 ## 13. Windows 注册表状态
 
-本节只记录不属于性能快照事务的启动和兼容性状态。性能优化涉及的注册表路径、原值区分和写回顺序见 [Windows 性能优化子系统](12-performance-optimization.md)。
+本节只记录启动和兼容性状态。性能优化涉及的注册表路径、目标值和即时写入顺序见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
 开机启动的正式命令写入当前用户：
 
@@ -380,5 +379,5 @@ HKLM\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers
 - 不要用顶层国服 INI 替代账户快照。
 - 不要把 `settings.json` 中的缩放值视为驱动真相。
 - 不要覆盖 `.valbak`，除非用户明确决定放弃最早原始配置。
-- 不要删除 `performance-optimization.json` 来解除性能页错误；处理根因后让同一事务重试写回。
+- 性能优化写入失败后不要假设系统已回到原状态；刷新确认实际状态，处理错误点名的根因后再次拨动未生效项目。
 - 处理 `settings.json` 或 `driver-mode-hotkeys.json` 的旧 schema/损坏 JSON 时，使用启动确认框隔离错误点名的单个文件；应用会保留 `.invalid-*` 诊断副本并创建全新默认文件。不要手动删除整个数据目录，也不要把 journal 当普通配置隔离。

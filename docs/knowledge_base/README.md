@@ -23,7 +23,7 @@
 | [09. 排障手册](09-troubleshooting.md) | 按症状定位根因、检查文件、恢复步骤 | 处理用户或实机问题 |
 | [10. 开发与变更指南](10-development-guide.md) | 常见改动清单、测试策略、提交要求 | 开始编码和交付前 |
 | [11. Monitor 自动模式合同](11-monitor-auto-contract.md) | 固定流程、配置门禁、事务阶段、恢复顺序与实机验收 | 修改自动状态机或验收硬件流程 |
-| [12. Windows 性能优化](12-performance-optimization.md) | 四项系统设置、三层 UI 状态、快照事务与失败恢复 | 修改性能页或排查快照 |
+| [12. Windows 性能优化](12-performance-optimization.md) | 四项系统设置、即时写入、两层 UI 状态与失败重试 | 修改性能页或排查应用失败 |
 
 ## 按角色阅读
 
@@ -68,7 +68,7 @@
 - Monitor 自动事务和手动 Monitor 事务必须先写 journal、启动 watchdog，再改变外部状态。
 - 自动恢复必须尽力完成所有组件，并聚合报告错误，不能因第一项失败提前停止。
 - NVIDIA advanced scaling (`0x66`) 与 override (`0x67`) 是独立状态，应用拉伸不能顺带改写 override。
-- 性能优化快照与 `settings.json` 分离；重配组合必须先恢复旧快照，失败时保留快照供重试。
+- 性能优化是即时写入模块，不保存或恢复原始设置，不创建性能快照；部分写入失败时保留已成功写入的状态，刷新后处理根因并重试。
 - 新增 i18n key 时必须同步七个语言文件；只改中文文案值时只改 `zh-CN.toml`。
 - Git 提交标题直接使用 Conventional Commit，不得添加 `@` 前缀或包裹行。
 
@@ -97,7 +97,7 @@
 - 新增、删除模块或改变依赖方向。
 - 改变自动模式状态机、journal 字段、恢复顺序或 watchdog 参数。
 - 新增设置字段、持久化文件、注册表项或命令行内部参数。
-- 改变性能优化项目、快照 schema、恢复顺序或 UI 状态分层。
+- 改变性能优化项目、即时写入目标、复检顺序或 UI 状态分层。
 - 改变 `GameUserSettings.ini` 的定位、检查或改写边界。
 - 升级 Slint、Windows API、NVAPI/`nvcpl.dll` CT、ADL/ADLX 集成。
 - 修改构建 profile、CI 门禁、发布产物或打包结构。

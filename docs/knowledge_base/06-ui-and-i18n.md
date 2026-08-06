@@ -188,15 +188,14 @@ Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`�
 
 ## 9. 性能优化页状态分层
 
-性能页每一行必须分离三种状态：
+性能页每一行必须分离两种状态：
 
-- `selected`：用户正在编辑的待应用草稿。
-- `applied`：后端快照中的 `managed_selection`。
+- `selected`：用户刚拨动的即时写入目标值。
 - `active`：Windows 注册表或电源 API 的当前回读结果。
 
-开关只双向绑定 `selected`。拨动开关不得直接改变状态文案、图标或颜色；应用成功后，`main.rs::set_performance_status()` 才把后端返回值同步到 `applied`、`active` 和新的 `selected`。绿色强调必须使用 `applied && active`，不能只看草稿或 Windows 恰好已处于目标状态。
+开关只双向绑定 `selected`，拨动后通过 `set-performance-option` 在后台即时写入单个目标值。`main.rs::set_performance_status()` 按 Windows 回读结果同步 `active` 和 `selected`；绿色强调只表示当前目标已生效，不表示 ValStretch 管理了可恢复事务。写入失败不得自动回滚，必须刷新显示实际状态。
 
-`performance-snapshot-available` 控制全部取消后是否仍可点击“应用所选”。成功查询时它由 `managed_selection.is_some()` 派生；系统状态读取失败时才由 `query_snapshot_available()` 单独补充。页面保持一个外层卡片和四个无框分隔行，不重新引入独立恢复按钮。完整事务合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
+页面不提供“应用所选”、快照状态或恢复按钮；每个开关就是独立写入入口。页面保持一个外层卡片和四个无框分隔行。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
 ## 10. 主窗口与 Toast HWND
 
@@ -248,7 +247,7 @@ Toast 的原生窗口标题固定为 `VS-Toast`，主程序轮询 `FindWindowW` 
 | `5` | `ko.toml` | 한국어 |
 | `6` | `ru.toml` | Русский |
 
-`i18n.rs` 使用 `include_str!` 编译期嵌入，运行时解析为扁平 dotted-path `HashMap`。例如：
+`build.rs` 在编译期解析七个 TOML，生成按 key 排序的扁平 dotted-path 静态表；`i18n.rs` 运行时直接二分查找，不解析 TOML、不构建 `HashMap`。例如：
 
 ```text
 [runtime]

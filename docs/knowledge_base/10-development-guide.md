@@ -196,14 +196,13 @@ FFI struct、calling convention、函数序号或 query interface ID 的改动�
 
 ## 9. 修改性能优化
 
-性能快照不是普通设置，不使用 `Settings` 或 `settings.json`。修改前先读 [Windows 性能优化子系统](12-performance-optimization.md)，并保持以下约束：
+性能优化是即时系统写入，不使用 `Settings` 或 `settings.json` 保存其状态，也不创建原值快照。修改前先读 [Windows 性能优化子系统](12-performance-optimization.md)，并保持以下约束：
 
 - 查询条件、应用值和复检条件必须一致。
-- `DwordSnapshot` 继续区分值不存在和具体 DWORD。
-- 已有组合先精确恢复旧快照，再建立新事务。
-- 清空组合返回 `managed_selection=None`，不伪造一个空的已应用组合。
-- 写回或复检失败保留快照，并给出处理后从“应用所选”重试的引导。
-- `selected`、`applied`、`active` 三层状态不合并。
+- 每次只写入被拨动项目的目标值，其他项目保持当前系统状态。
+- 开关关闭时写入明确的关闭目标，不把它解释为恢复原始状态。
+- 写入或复检失败不回滚已经成功写入的项目，刷新确认实际状态，并给出处理后再次拨动开关的引导。
+- `selected`、`active` 两层状态不合并；不得重新引入 `applied` 或快照状态。
 - 查询、应用和失败状态刷新都在后台线程执行。
 
 改动至少运行 `performance::tests` 和性能页 UI 契约，再执行完整核心测试。
@@ -302,7 +301,7 @@ journal 已保留在 <path>，恢复前不要删除。
 - 状态机阶段顺序、失败注入和恢复聚合。
 - i18n key 与 placeholder。
 - 灵敏度三种模式、`0.75` 宽高比系数、yaw 比例往返和三位小数格式化。
-- 性能快照精确往返、重配置、空组合结束事务、失败回滚和 UI 三层状态。
+- 四个开关的即时写入、开关关闭目标、精确复检、失败不回滚和 UI 两层状态。
 - UI 源码契约。
 
 单个后端单测应在 60 秒内完成，避免依赖真实 GPU/Monitor。
@@ -359,7 +358,7 @@ cargo build --profile dist --bin valstretch
 | 用户可见功能/用法 | 根 `README.md` |
 | 实现、构建、发布细节 | `docs/technical.md` |
 | Monitor 自动合同 | `docs/knowledge_base/11-monitor-auto-contract.md` |
-| 性能优化事务或 UI 状态 | `docs/knowledge_base/12-performance-optimization.md`、`docs/knowledge_user/11-performance-optimization.md` |
+| 性能优化即时应用或 UI 状态 | `docs/knowledge_base/12-performance-optimization.md`、`docs/knowledge_user/11-performance-optimization.md` |
 | 架构/数据/排障导航 | 本知识库对应章节 |
 | 历史决策 | 新 ADR 或明确标记的分析文档，不覆盖现行合同 |
 

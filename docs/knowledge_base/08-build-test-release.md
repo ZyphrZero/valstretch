@@ -186,7 +186,7 @@ scripts\release.cmd -Pack
 - GDI `ChangeDisplaySettingsExW`。
 - NVIDIA/AMD DLL ABI 和驱动模式。
 - 托盘、WM_HOTKEY、DPI Toast，以及 Win10/Win11 永久无边框窗口的拖动、控制按钮、透明圆角和重绘。
-- Windows 性能优化的真实注册表、电源计划和失败后快照重试。
+- Windows 性能优化的真实注册表、电源计划和失败后刷新重试。
 - 管理员权限和崩溃 watchdog。
 
 ## 9. 发布前检查表

@@ -57,9 +57,9 @@ The main window always uses the same application-drawn borderless title bar on W
 
 ### Performance Optimization
 
-Open the performance page from the title bar to read four current Windows states and select which optimizations to manage. ValStretch changes only the current user's Game Mode settings, the controller entry for Game Bar, Game DVR/background capture, and the active power plan. "Disable controller-launched Game Bar" does not uninstall Game Bar or block `Win+G`.
+Open the performance page from the title bar to read four current Windows states. Toggling a switch immediately synchronizes the corresponding Windows setting in a background task and verifies it. ValStretch changes only the current user's Game Mode settings, the controller entry for Game Bar, Game DVR/background capture, and the active power plan. "Disable controller-launched Game Bar" does not uninstall Game Bar or block `Win+G`.
 
-The switches are a pending selection. Toggling one does not change the status text or color until "Apply selected" succeeds. Before the first application, ValStretch saves the exact original values in `%APPDATA%\valstretch\performance-optimization.json`. To adjust a managed combination, it restores the old snapshot first and then creates a new transaction. To remove every managed optimization, clear all four switches and click "Apply selected"; there is no separate restore button. If writeback fails, keep the snapshot file, resolve the reported registry, policy, security-software, or power-plan issue, and retry from the same button.
+Each switch is the target state for its Windows feature. ValStretch writes and verifies that target immediately; it does not save or restore original performance settings and does not create `performance-optimization.json`. If a write or verification partially fails, already written items are not rolled back. Resolve the reported registry, policy, security-software, or power-plan issue, refresh the page, and toggle the affected switch again. Turning off the high-performance switch selects Windows' built-in Balanced plan.
 
 ### Disable-monitor Route Hotkeys
 

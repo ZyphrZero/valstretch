@@ -155,19 +155,18 @@ monitor_disable_auto            自动事务，恢复 Monitor + 桌面模式
 
 ### 性能优化子系统
 
-`performance.rs` 管理 Windows 游戏模式、控制器启动 Game Bar、后台录制和活动电源计划。它使用独立快照事务保存所选项目的精确原值，注册表值会区分“不存在”和具体 DWORD。
+`performance.rs` 管理 Windows 游戏模式、控制器启动 Game Bar、后台录制和活动电源计划。它是即时写入模块：只写入用户选中的目标值并回读验证，不保存原始设置，也不创建恢复事务。
 
 ```text
-Slint selected 草稿
+Slint selected 目标值
         -> main.rs 后台线程
-        -> performance::apply
-        -> 保存/恢复 performance-optimization.json
+        -> performance::set_option
         -> 写入并复检 Windows 状态
-        -> PerformanceStatus { active, managed_selection }
-        -> event loop 同步 applied / active / selected
+        -> PerformanceStatus { active }
+        -> event loop 同步 active / selected
 ```
 
-已有组合的重配置必须先完整恢复旧快照，再建立新事务。空组合结束事务并返回 `managed_selection=None`。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
+每次只写入被拨动的项目，其他项目保持当前系统状态。部分写入或复检失败时不回滚已经成功写入的项目，界面刷新实际状态并指导用户处理根因后再次拨动开关重试。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
 ## 4. 线程与事件模型
 
@@ -222,7 +221,7 @@ Monitor 自动通过 `MonitorDisableAutoEvent` 报告模式目录、阶段、应
 | 模式排序 | `driver-mode-order.json` | 拖动排序时 | 不自动恢复 |
 | 模式快捷键 | `driver-mode-hotkeys.json` | 保存绑定时 | 删除模式时清除；退出只注销运行时注册 |
 | NVIDIA override | 驱动 `0x67` + `settings.json` 最后已知值 | 用户开关 | 不随游戏或应用退出切换 |
-| 性能优化原值 | `performance-optimization.json` | 用户点击“应用所选”且组合非空 | 用户清空组合或重配前精确写回；失败时保留 |
+| 性能优化当前状态 | Windows 注册表与电源 API | 用户拨动对应开关后即时写入并回读 | 不提供自动恢复；失败时保留已成功写入的状态并指导刷新重试 |
 
 跨状态域自动恢复通常是 bug。例如手动启用 Monitor 不应顺带恢复桌面模式，应用桌面模式也不应提交 GPU 缩放设置。
 

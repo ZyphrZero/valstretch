@@ -111,7 +111,7 @@ valstretch-code/
 │   ├── custom_resolution.rs   # NVIDIA custom timing
 │   ├── amd_*.rs               # AMD 模式与缩放接口
 │   ├── scaling.rs             # NVIDIA/AMD 缩放统一入口
-│   ├── performance.rs         # Windows 性能优化快照事务
+│   ├── performance.rs         # Windows 性能优化即时写入
 │   ├── sensitivity.rs         # 纯函数灵敏度换算、输入清理和结果格式化
 │   ├── settings.rs            # 严格设置 schema
 │   ├── i18n.rs                # 运行时翻译查询
@@ -177,7 +177,7 @@ GUI 主程序启动阶段大致承担以下职责：
 - 自动目标来自稳定 `mode_id`，不按宽高选择第一项。
 - 区服来自进程路径或用户显式区服索引，不从任意目录名模糊推断。
 - NVIDIA override 来自独立驱动 setting，不从 advanced scaling method 推断。
-- 性能页已应用组合来自快照的 `managed_selection`，不从当前 Windows 状态或待应用开关推断。
+- 性能页状态来自 Windows 当前查询结果 `active`；`selected` 只表示当前开关请求的目标值，不保存原始快照。
 
 ### 事务先持久化再改外部状态
 
@@ -199,5 +199,5 @@ Monitor 被禁用或显示模式被改变之前，必须先写入可恢复 journ
 - 普通用户使用方式：[根 README](../../README.md)。
 - 单篇完整实现说明：[technical.md](../technical.md)。
 - Monitor 自动路线现行合同：[11-monitor-auto-contract.md](11-monitor-auto-contract.md)。
-- Windows 性能优化事务：[12-performance-optimization.md](12-performance-optimization.md)。
+- Windows 性能优化即时应用：[12-performance-optimization.md](12-performance-optimization.md)。
 - 面向普通用户的完整指南：[用户知识库](../knowledge_user/README.md)。

@@ -408,17 +408,16 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 
 ### `src/performance.rs`
 
-职责：查询、应用、复检并精确恢复 Windows 游戏模式、控制器启动 Game Bar、Game DVR/后台捕获和活动电源计划。
+职责：查询、即时应用并复检 Windows 游戏模式、控制器启动 Game Bar、Game DVR/后台捕获和活动电源计划。
 
 主要类型与入口：
 
-- `PerformanceSelection`：用户准备应用的四项组合。
-- `PerformanceStatus`：Windows 实际状态与 `managed_selection`。
-- `query_status()`：读取严格快照和全部系统状态。
-- `query_snapshot_available()`：完整状态读取失败时只确认快照是否存在。
-- `apply()`：首次应用、调整组合或清空组合的统一事务入口。
+- `PerformanceOption`：四个可即时同步的性能开关项目。
+- `PerformanceStatus`：Windows 当前实际状态。
+- `query_status()`：读取全部系统状态，不读取持久化快照。
+- `set_option(option, enabled)`：即时写入单个项目的目标值并精确复检；其他项目不修改，失败不回滚。
 
-改动注意：快照不属于 `Settings`；`managed_selection.is_some()` 是成功查询时唯一的快照存在性来源。已有快照时必须先完整写回旧原值；失败时保留快照并提供可执行的重试引导。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
+改动注意：性能模块不保存原值、不提供恢复或清空事务。部分写入失败时保留已成功写入的系统状态，重新查询并提供与根因一致的重试引导。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
 ### `src/settings.rs`
 

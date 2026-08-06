@@ -85,10 +85,10 @@ component PerformanceOptionRow inherits Rectangle {
     in property <string> active-label;
     in property <string> inactive-label;
     in property <bool> active: false;
-    in property <bool> applied: false;
     in-out property <bool> selected: false;
     in property <bool> enabled: true;
-    property <bool> emphasized-active: root.applied && root.active;
+    callback toggled(bool);
+    property <bool> emphasized-active: root.active;
 
     height: 68px;
     background: transparent;
@@ -153,6 +153,7 @@ component PerformanceOptionRow inherits Rectangle {
                 track-height: 20px;
                 checked <=> root.selected;
                 enabled: root.enabled;
+                toggled => { root.toggled(self.checked); }
             }
             Rectangle {
                 width: 66px;
@@ -538,18 +539,13 @@ export component AppWindow inherits Window {
     in-out property <bool> performance-game-bar-disabled-active: false;
     in-out property <bool> performance-capture-disabled-active: false;
     in-out property <bool> performance-power-plan-active: false;
-    in-out property <bool> performance-snapshot-available: false;
     in-out property <string> performance-error: "";
     in-out property <bool> performance-game-mode-selected: false;
     in-out property <bool> performance-game-bar-selected: false;
     in-out property <bool> performance-capture-selected: false;
     in-out property <bool> performance-power-plan-selected: false;
-    in-out property <bool> performance-game-mode-applied: false;
-    in-out property <bool> performance-game-bar-applied: false;
-    in-out property <bool> performance-capture-applied: false;
-    in-out property <bool> performance-power-plan-applied: false;
     callback refresh-performance();
-    callback apply-performance(bool, bool, bool, bool);
+    callback set-performance-option(int, bool);
     // ---- 主页视图：0=自动 1=手动（仅切换显示哪组控件，手动操作藏在「手动」标签后） ----
     in-out property <int> mode: 0;
     // ---- 主题设置（同步到 Theme 全局，供 Rust 持久化） ----
@@ -2792,9 +2788,9 @@ export component AppWindow inherits Window {
                             active-label: root.t("performance.game_mode_enabled");
                             inactive-label: root.t("performance.game_mode_not_enabled");
                             active: root.performance-game-mode-active;
-                            applied: root.performance-game-mode-applied;
                             selected <=> root.performance-game-mode-selected;
                             enabled: !root.performance-busy;
+                            toggled(value) => { root.set-performance-option(0, value); }
                         }
                         PerformanceOptionRow {
                             icon: "\u{E7FC}";
@@ -2803,9 +2799,9 @@ export component AppWindow inherits Window {
                             active-label: root.t("performance.game_bar_disabled");
                             inactive-label: root.t("performance.game_bar_not_disabled");
                             active: root.performance-game-bar-disabled-active;
-                            applied: root.performance-game-bar-applied;
                             selected <=> root.performance-game-bar-selected;
                             enabled: !root.performance-busy;
+                            toggled(value) => { root.set-performance-option(1, value); }
                         }
                         PerformanceOptionRow {
                             icon: "\u{E714}";
@@ -2814,9 +2810,9 @@ export component AppWindow inherits Window {
                             active-label: root.t("performance.capture_disabled");
                             inactive-label: root.t("performance.capture_not_disabled");
                             active: root.performance-capture-disabled-active;
-                            applied: root.performance-capture-applied;
                             selected <=> root.performance-capture-selected;
                             enabled: !root.performance-busy;
+                            toggled(value) => { root.set-performance-option(2, value); }
                         }
                         PerformanceOptionRow {
                             icon: "\u{E7E8}";
@@ -2825,9 +2821,9 @@ export component AppWindow inherits Window {
                             active-label: root.t("performance.power_plan_enabled");
                             inactive-label: root.t("performance.power_plan_not_enabled");
                             active: root.performance-power-plan-active;
-                            applied: root.performance-power-plan-applied;
                             selected <=> root.performance-power-plan-selected;
                             enabled: !root.performance-busy;
+                            toggled(value) => { root.set-performance-option(3, value); }
                         }
 
                         if root.performance-error != "": ScrollView {
@@ -2844,30 +2840,6 @@ export component AppWindow inherits Window {
                         }
 
                         Rectangle { vertical-stretch: 1; }
-
-                        HorizontalLayout {
-                            height: 34px;
-                            ActionButton {
-                                horizontal-stretch: 1;
-                                kind: "primary";
-                                text: root.t("performance.apply");
-                                icon: "\u{E73E}";
-                                enabled: !root.performance-busy
-                                    && (root.performance-snapshot-available
-                                        || root.performance-game-mode-selected
-                                        || root.performance-game-bar-selected
-                                        || root.performance-capture-selected
-                                        || root.performance-power-plan-selected);
-                                clicked => {
-                                    root.apply-performance(
-                                        root.performance-game-mode-selected,
-                                        root.performance-game-bar-selected,
-                                        root.performance-capture-selected,
-                                        root.performance-power-plan-selected,
-                                    );
-                                }
-                            }
-                        }
                     }
                 }
 

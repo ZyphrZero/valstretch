@@ -33,14 +33,14 @@ impl RuntimeLogBuffer {
     fn push(&self, entry: RuntimeLogEntry) {
         self.entries
             .lock()
-            .expect("运行日志缓冲区互斥锁中毒")
+            .expect("运行日志缓冲区互斥锁损坏（持锁线程 panic）")
             .push_back(entry);
     }
 
     pub fn drain(&self) -> Vec<RuntimeLogEntry> {
         self.entries
             .lock()
-            .expect("运行日志缓冲区互斥锁中毒")
+            .expect("运行日志缓冲区互斥锁损坏（持锁线程 panic）")
             .drain(..)
             .collect()
     }
@@ -67,7 +67,7 @@ impl Log for RuntimeLogger {
         if let Err(error) = self
             .file
             .lock()
-            .map_err(|_| anyhow::anyhow!("持久化日志文件互斥锁中毒"))
+            .map_err(|_| anyhow::anyhow!("持久化日志文件互斥锁损坏（持锁线程 panic）"))
             .and_then(|mut file| file.write_record(record))
         {
             self.report_file_error(error);
@@ -86,7 +86,7 @@ impl Log for RuntimeLogger {
         if let Err(error) = self
             .file
             .lock()
-            .map_err(|_| anyhow::anyhow!("持久化日志文件互斥锁中毒"))
+            .map_err(|_| anyhow::anyhow!("持久化日志文件互斥锁损坏（持锁线程 panic）"))
             .and_then(|mut file| file.flush())
         {
             self.report_file_error(error);
@@ -266,7 +266,7 @@ mod tests {
         fn log(&self, record: &Record<'_>) {
             self.messages
                 .lock()
-                .expect("测试日志互斥锁中毒")
+                .expect("测试日志互斥锁损坏（持锁线程 panic）")
                 .push(format!("{}:{}", record.level(), record.args()));
         }
 
@@ -340,7 +340,9 @@ mod tests {
         );
 
         assert_eq!(
-            *terminal_messages.lock().expect("测试日志互斥锁中毒"),
+            *terminal_messages
+                .lock()
+                .expect("测试日志互斥锁损坏（持锁线程 panic）"),
             ["WARN:driver warning", "INFO:runtime event"]
         );
         let ui_entries = buffer.drain();

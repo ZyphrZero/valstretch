@@ -2003,36 +2003,38 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn performance_optimization_is_a_recoverable_secondary_page() {
+    fn performance_optimization_is_an_immediate_secondary_page() {
         assert!(APP_WINDOW.contains(
-            "property <bool> secondary-page: root.advanced-page || root.performance-page;"
+            r#"property <bool> secondary-page: root.advanced-page || root.performance-page;"#
         ));
-        assert!(APP_WINDOW.contains("property <bool> performance-page: false;"));
+        assert!(APP_WINDOW.contains(r#"property <bool> performance-page: false;"#));
         for selected_property in [
-            "in-out property <bool> performance-game-mode-selected: false;",
-            "in-out property <bool> performance-game-bar-selected: false;",
-            "in-out property <bool> performance-capture-selected: false;",
-            "in-out property <bool> performance-power-plan-selected: false;",
+            r#"in-out property <bool> performance-game-mode-selected: false;"#,
+            r#"in-out property <bool> performance-game-bar-selected: false;"#,
+            r#"in-out property <bool> performance-capture-selected: false;"#,
+            r#"in-out property <bool> performance-power-plan-selected: false;"#,
         ] {
             assert!(
                 APP_WINDOW.contains(selected_property),
                 "missing {selected_property}"
             );
         }
-        for applied_property in [
-            "in-out property <bool> performance-game-mode-applied: false;",
-            "in-out property <bool> performance-game-bar-applied: false;",
-            "in-out property <bool> performance-capture-applied: false;",
-            "in-out property <bool> performance-power-plan-applied: false;",
+        for removed_property in [
+            "performance-snapshot-available",
+            "performance-game-mode-applied",
+            "performance-game-bar-applied",
+            "performance-capture-applied",
+            "performance-power-plan-applied",
         ] {
             assert!(
-                APP_WINDOW.contains(applied_property),
-                "missing {applied_property}"
+                !APP_WINDOW.contains(removed_property),
+                "stale performance transaction property: {removed_property}"
             );
         }
-        assert!(APP_WINDOW.contains("root.performance-page = true;"));
+        assert!(APP_WINDOW.contains(r#"root.performance-page = true;"#));
         assert!(APP_WINDOW.contains(
-            "root.advanced-page = false;\n                                root.performance-page = false;"
+            r#"root.advanced-page = false;
+                                root.performance-page = false;"#
         ));
         assert_eq!(APP_WINDOW.matches("PerformanceOptionRow {").count(), 4);
         assert!(!APP_WINDOW.contains("performance.status_ready"));
@@ -2047,17 +2049,19 @@ mod ui_contract_tests {
             );
         }
         assert!(APP_WINDOW.contains(
-            "if root.performance-page: VerticalLayout {\n                            alignment: center;\n                            RefreshIconButton {"
+            r#"if root.performance-page: VerticalLayout {
+                            alignment: center;
+                            RefreshIconButton {"#
         ));
         for status_label in [
-            "active-label: root.t(\"performance.game_mode_enabled\");",
-            "inactive-label: root.t(\"performance.game_mode_not_enabled\");",
-            "active-label: root.t(\"performance.game_bar_disabled\");",
-            "inactive-label: root.t(\"performance.game_bar_not_disabled\");",
-            "active-label: root.t(\"performance.capture_disabled\");",
-            "inactive-label: root.t(\"performance.capture_not_disabled\");",
-            "active-label: root.t(\"performance.power_plan_enabled\");",
-            "inactive-label: root.t(\"performance.power_plan_not_enabled\");",
+            r#"active-label: root.t("performance.game_mode_enabled");"#,
+            r#"inactive-label: root.t("performance.game_mode_not_enabled");"#,
+            r#"active-label: root.t("performance.game_bar_disabled");"#,
+            r#"inactive-label: root.t("performance.game_bar_not_disabled");"#,
+            r#"active-label: root.t("performance.capture_disabled");"#,
+            r#"inactive-label: root.t("performance.capture_not_disabled");"#,
+            r#"active-label: root.t("performance.power_plan_enabled");"#,
+            r#"inactive-label: root.t("performance.power_plan_not_enabled");"#,
         ] {
             assert!(APP_WINDOW.contains(status_label), "missing {status_label}");
         }
@@ -2068,11 +2072,10 @@ mod ui_contract_tests {
             "applied: root.performance-power-plan-applied;",
         ] {
             assert!(
-                APP_WINDOW.contains(applied_binding),
-                "missing {applied_binding}"
+                !APP_WINDOW.contains(applied_binding),
+                "stale applied binding: {applied_binding}"
             );
         }
-        assert!(!APP_WINDOW.contains("applied: true;"));
         assert_eq!(
             APP_WINDOW
                 .matches("enabled: !root.performance-busy;")
@@ -2080,20 +2083,23 @@ mod ui_contract_tests {
             4
         );
         assert!(!APP_WINDOW.contains("callback restore-performance();"));
-        assert!(!APP_WINDOW.contains("text: root.t(\"performance.restore\");"));
+        assert!(!APP_WINDOW.contains(r#"text: root.t("performance.restore");"#));
         assert!(!APP_WINDOW.contains("root.restore-performance();"));
-        let apply_button = APP_WINDOW
-            .split_once("text: root.t(\"performance.apply\");")
-            .unwrap()
-            .1
-            .split_once("clicked =>")
-            .unwrap()
-            .0;
-        assert!(!apply_button.contains("!root.performance-snapshot-available"));
-        assert!(apply_button.contains(
-            "enabled: !root.performance-busy\n                                    && (root.performance-snapshot-available\n                                        || root.performance-game-mode-selected\n                                        || root.performance-game-bar-selected\n                                        || root.performance-capture-selected\n                                        || root.performance-power-plan-selected);"
-        ));
-        assert!(APP_WINDOW.contains("if root.performance-error != \"\": ScrollView"));
+        assert!(APP_WINDOW.contains("callback set-performance-option(int, bool);"));
+        assert!(!APP_WINDOW.contains("callback apply-performance"));
+        assert!(!APP_WINDOW.contains(r#"text: root.t("performance.apply");"#));
+        for toggle_mapping in [
+            "toggled(value) => { root.set-performance-option(0, value); }",
+            "toggled(value) => { root.set-performance-option(1, value); }",
+            "toggled(value) => { root.set-performance-option(2, value); }",
+            "toggled(value) => { root.set-performance-option(3, value); }",
+        ] {
+            assert!(
+                APP_WINDOW.contains(toggle_mapping),
+                "missing {toggle_mapping}"
+            );
+        }
+        assert!(APP_WINDOW.contains(r#"if root.performance-error != "": ScrollView"#));
 
         let option_row = APP_WINDOW
             .split_once("component PerformanceOptionRow inherits Rectangle")
@@ -2104,16 +2110,17 @@ mod ui_contract_tests {
             .0;
         assert!(option_row.contains("background: transparent;"));
         assert!(option_row.contains("in property <string> icon;"));
-        assert!(option_row.contains("in property <bool> applied: false;"));
-        assert!(option_row.contains("in-out property <bool> selected: false;"));
-        assert!(
-            option_row.contains("property <bool> emphasized-active: root.applied && root.active;")
-        );
-        assert!(!option_row.contains("root.selected && root.active"));
+        assert!(!option_row.contains(r#"in property <bool> applied: false;"#));
+        assert!(option_row.contains(r#"in-out property <bool> selected: false;"#));
+        assert!(option_row.contains("callback toggled(bool);"));
+        assert!(option_row.contains("toggled => { root.toggled(self.checked); }"));
+        assert!(option_row.contains(r#"property <bool> emphasized-active: root.active;"#));
+        assert!(!option_row.contains("root.applied && root.active"));
         assert!(option_row.contains("text: root.icon;"));
-        assert!(!option_row.contains("root.active ? \"\\u{E73E}\" : \"\\u{E946}\""));
-        assert!(option_row.contains("text: root.active ? root.active-label : root.inactive-label;"));
-        assert!(!option_row.contains("text: root.selected ?"));
+        assert!(!option_row.contains(r#"root.active ? "\u{E73E}" : "\u{E946}""#));
+        assert!(
+            option_row.contains(r#"text: root.active ? root.active-label : root.inactive-label;"#)
+        );
         assert_eq!(
             option_row
                 .matches("root.emphasized-active ? Theme.success-bg : Theme.control-inset")
@@ -2128,10 +2135,10 @@ mod ui_contract_tests {
         );
         assert!(!option_row.contains("background: root.active ? Theme.success-bg"));
         for item_icon in [
-            "icon: \"\\u{E945}\";",
-            "icon: \"\\u{E7FC}\";",
-            "icon: \"\\u{E714}\";",
-            "icon: \"\\u{E7E8}\";",
+            r#"icon: "\u{E945}";"#,
+            r#"icon: "\u{E7FC}";"#,
+            r#"icon: "\u{E714}";"#,
+            r#"icon: "\u{E7E8}";"#,
         ] {
             assert!(APP_WINDOW.contains(item_icon), "missing {item_icon}");
         }
@@ -2143,61 +2150,63 @@ mod ui_contract_tests {
             .1;
         assert!(refresh_handler.contains("std::thread::spawn(move ||"));
         assert!(refresh_handler.contains("upgrade_in_event_loop"));
-        let apply_callback = "ui.on_apply_performance(\n            move |game_mode, disable_game_bar_controller, disable_capture, power_plan| {";
-        let apply_handler = MAIN
-            .split_once(apply_callback)
+        let set_handler = MAIN
+            .split_once("ui.on_set_performance_option(move |option_index, enabled| {")
             .unwrap()
             .1
             .split_once("// ---- 浏览文件夹 ----")
             .unwrap()
             .0;
-        assert!(apply_handler.contains("std::thread::spawn(move ||"));
-        assert!(apply_handler.contains("upgrade_in_event_loop"));
-        assert!(apply_handler.contains("disable_game_bar_controller,"));
-        assert!(MAIN.contains("performance::query_snapshot_available()"));
+        assert!(set_handler.contains("std::thread::spawn(move ||"));
+        assert!(set_handler.contains("upgrade_in_event_loop"));
+        assert!(set_handler.contains("PerformanceOption::DisableGameBarController"));
+        assert!(set_handler.contains("performance::set_option(option, enabled)"));
+        assert!(set_handler.contains("result.as_ref().err().map(|_| performance::query_status())"));
+        assert!(!set_handler.contains("query_snapshot_available"));
+        assert!(!set_handler.contains("performance_cleared"));
+        assert!(set_handler.contains(r#""runtime.performance_applied""#));
+        assert!(MAIN.contains("ui.set_performance_error(message.clone().into());"));
         let status_setter = MAIN
             .split_once("fn set_performance_status(ui: &AppWindow, status: PerformanceStatus) {")
             .unwrap()
             .1
-            .split_once("enum PerformanceFailureState")
+            .split_once("fn merge_performance_failure_state")
             .unwrap()
             .0;
-        assert!(
-            status_setter.contains("let applied = status.managed_selection.unwrap_or_default();")
-        );
-        assert!(!status_setter.contains("if let Some(selection) = status.managed_selection"));
         for setter in [
             "ui.set_performance_game_bar_disabled_active(status.game_bar_controller_disabled);",
-            "ui.set_performance_game_mode_applied(applied.game_mode);",
-            "ui.set_performance_game_bar_applied(applied.disable_game_bar_controller);",
-            "ui.set_performance_capture_applied(applied.disable_capture);",
-            "ui.set_performance_power_plan_applied(applied.high_performance_power_plan);",
-            "ui.set_performance_game_mode_selected(applied.game_mode);",
-            "ui.set_performance_game_bar_selected(applied.disable_game_bar_controller);",
-            "ui.set_performance_capture_selected(applied.disable_capture);",
-            "ui.set_performance_power_plan_selected(applied.high_performance_power_plan);",
+            "ui.set_performance_game_mode_selected(status.game_mode_enabled);",
+            "ui.set_performance_game_bar_selected(status.game_bar_controller_disabled);",
+            "ui.set_performance_capture_selected(status.capture_disabled);",
+            "ui.set_performance_power_plan_selected(status.high_performance_power_plan);",
         ] {
             assert!(status_setter.contains(setter), "missing {setter}");
         }
-        assert!(!MAIN.contains("ui.on_restore_performance"));
-        assert!(!MAIN.contains("performance::restore()"));
-        assert!(!PERFORMANCE.contains("pub fn restore()"));
-        assert!(!apply_handler.contains("ui.get_performance_snapshot_available()"));
-        assert!(apply_handler
-            .contains("let message_key = if selection == PerformanceSelection::default() {"));
-        assert!(apply_handler.contains("\"runtime.performance_cleared\""));
-        assert!(!apply_handler.contains("\"runtime.performance_restored\""));
-        assert!(apply_handler.contains("\"runtime.performance_applied\""));
-        assert!(MAIN.contains("ui.set_performance_error(message.clone().into());"));
+        assert!(!status_setter.contains("managed_selection"));
+        assert!(!MAIN.contains("PerformanceFailureState"));
+        assert!(!MAIN.contains("query_performance_after_failure"));
     }
 
     #[test]
-    fn performance_snapshot_availability_has_one_explicit_name() {
-        assert!(!PERFORMANCE.contains("restore_available"));
-        assert!(!MAIN.contains("query_restore_available"));
-        assert!(!APP_WINDOW.contains("performance-restore-available"));
-        assert!(PERFORMANCE.contains("query_snapshot_available"));
-        assert!(MAIN.contains("PerformanceFailureState::SnapshotAvailable"));
-        assert!(APP_WINDOW.contains("performance-snapshot-available"));
+    fn performance_backend_has_no_snapshot_or_restore_api() {
+        for removed_symbol in [
+            ["Performance", "Snapshot"].concat(),
+            ["Performance", "Selection"].concat(),
+            ["query", "_snapshot_available"].concat(),
+            ["snapshot", "_path"].concat(),
+            ["restore", "_with_ops"].concat(),
+            ["rollback", "_failed_apply"].concat(),
+            ["restore", "_external_state"].concat(),
+            ["verify", "_snapshot_restored"].concat(),
+        ] {
+            assert!(
+                !PERFORMANCE.contains(&removed_symbol),
+                "stale performance API: {removed_symbol}"
+            );
+        }
+        assert!(!MAIN.contains("performance-optimization.json"));
+        assert!(!APP_WINDOW.contains("performance-snapshot-available"));
+        assert!(PERFORMANCE.contains("pub fn set_option("));
+        assert!(PERFORMANCE.contains("const BALANCED_SCHEME_GUID"));
     }
 }

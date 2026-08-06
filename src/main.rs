@@ -33,7 +33,7 @@ use vs::monitor_disable_auto::{
     MonitorDisableAutoPhase,
 };
 use vs::monitor_disable_route::{self, ActiveMonitorDisableRoute};
-use vs::performance::{self, PerformanceSelection, PerformanceStatus};
+use vs::performance::{self, PerformanceOption, PerformanceStatus};
 use vs::runtime_log::{self, RuntimeLogBuffer, RuntimeLogEntry, UI_MIRROR_TARGET};
 use vs::scaling::{
     self, AmdScalingMethod, AmdScalingSettings, NvidiaScalingSettings, ScalingDevice,
@@ -105,7 +105,8 @@ type ManualMonitorSlot = Arc<Mutex<Option<ActiveMonitorDisableRoute>>>;
 fn lock_manual_monitor_slot(
     slot: &ManualMonitorSlot,
 ) -> MutexGuard<'_, Option<ActiveMonitorDisableRoute>> {
-    slot.lock().expect("手动 Monitor 事务锁已中毒")
+    slot.lock()
+        .expect("手动 Monitor 事务锁损坏（持锁线程 panic）")
 }
 #[cfg(windows)]
 const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ValStretch.SingleInstance.Mutex";
@@ -638,12 +639,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut collection = slint::fontique_010::shared_collection();
 
         // 可变字体：单文件覆盖全部字重（Plus Jakarta Sans 200–800、JetBrains Mono 全字重）。
-        let plus_jakarta = fontique::Blob::new(Arc::new(
-            include_bytes!("../assets/fonts/PlusJakartaSans-VF.ttf").to_vec(),
-        ));
-        let jetbrains_mono = fontique::Blob::new(Arc::new(
-            include_bytes!("../assets/fonts/JetBrainsMono-VF.ttf").to_vec(),
-        ));
+        // Blob 直接持有静态内嵌切片，避免每次启动复制两份完整字体数据。
+        let plus_jakarta = fontique::Blob::new(Arc::new(include_bytes!(
+            "../assets/fonts/PlusJakartaSans-VF.ttf"
+        ) as &'static [u8]));
+        let jetbrains_mono = fontique::Blob::new(Arc::new(include_bytes!(
+            "../assets/fonts/JetBrainsMono-VF.ttf"
+        ) as &'static [u8]));
         collection.register_fonts(plus_jakarta, None);
         collection.register_fonts(jetbrains_mono, None);
 
@@ -680,7 +682,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     ui.on_translate(|language, key, args| {
-        let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let args = args.iter().collect::<Vec<_>>();
         i18n::tr(Language::from_index(language), key.as_str(), &args).into()
     });
     ui.set_translations_ready(true);
@@ -1053,7 +1055,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     drain_runtime_logs(&ui, &runtime_logs);
     let _runtime_log_timer = start_runtime_log_timer(&ui, runtime_logs);
 
-    // ---- Windows 性能优化：查询、应用与恢复均在后台线程执行 ----
+    // ---- Windows 性能优化：即时查询与应用均在后台线程执行 ----
     {
         let ui_weak = ui.as_weak();
         ui.on_refresh_performance(move || {
@@ -1066,10 +1068,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let weak = ui.as_weak();
             std::thread::spawn(move || {
                 let result = performance::query_status();
-                let snapshot_availability = result
-                    .as_ref()
-                    .err()
-                    .map(|_| performance::query_snapshot_available());
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_performance_busy(false);
                     match result {
@@ -1078,16 +1076,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             push_log(&ui, &t(&ui, "runtime.performance_refreshed"));
                         }
                         Err(error) => {
-                            let error = match snapshot_availability {
-                                Some(Ok(available)) => {
-                                    ui.set_performance_snapshot_available(available);
-                                    error
-                                }
-                                Some(Err(availability_error)) => error.context(format!(
-                                    "同时检查性能优化快照失败: {availability_error:#}"
-                                )),
-                                None => error,
-                            };
                             report_performance_error(
                                 &ui,
                                 "runtime.performance_refresh_failed",
@@ -1102,38 +1090,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let ui_weak = ui.as_weak();
-        ui.on_apply_performance(
-            move |game_mode, disable_game_bar_controller, disable_capture, power_plan| {
+        ui.on_set_performance_option(move |option_index, enabled| {
                 let ui = ui_weak.unwrap();
                 if ui.get_performance_busy() {
                     return;
                 }
+                let option = match option_index {
+                    0 => PerformanceOption::GameMode,
+                    1 => PerformanceOption::DisableGameBarController,
+                    2 => PerformanceOption::DisableCapture,
+                    3 => PerformanceOption::HighPerformancePowerPlan,
+                    _ => {
+                        report_performance_error(
+                            &ui,
+                            "runtime.performance_apply_failed",
+                            anyhow::anyhow!(
+                                "未知性能选项索引 {option_index}；请重新打开性能页面后重试，如仍出现请更新或重新安装 ValStretch"
+                            ),
+                        );
+                        return;
+                    }
+                };
                 ui.set_performance_busy(true);
                 ui.set_performance_error("".into());
-                let selection = PerformanceSelection {
-                    game_mode,
-                    disable_game_bar_controller,
-                    disable_capture,
-                    high_performance_power_plan: power_plan,
-                };
                 let weak = ui.as_weak();
                 std::thread::spawn(move || {
-                    let result = performance::apply(selection);
-                    let refreshed_after_error = result
-                        .as_ref()
-                        .err()
-                        .map(|_| query_performance_after_failure());
+                    let result = performance::set_option(option, enabled);
+                    let refreshed_after_error =
+                        result.as_ref().err().map(|_| performance::query_status());
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         ui.set_performance_busy(false);
                         match result {
                             Ok(status) => {
                                 set_performance_status(&ui, status);
-                                let message_key = if selection == PerformanceSelection::default() {
-                                    "runtime.performance_cleared"
-                                } else {
-                                    "runtime.performance_applied"
-                                };
-                                let message = t(&ui, message_key);
+                                let message = t(&ui, "runtime.performance_applied");
                                 push_log(&ui, &message);
                                 set_status(&ui, &message, ToastKind::Success);
                             }
@@ -1152,8 +1142,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     });
                 });
-            },
-        );
+            });
     }
 
     // ---- 浏览文件夹 ----
@@ -3438,56 +3427,29 @@ fn report_driver_mode_refresh_error(ui: &AppWindow, error: &anyhow::Error) {
 }
 
 fn set_performance_status(ui: &AppWindow, status: PerformanceStatus) {
-    let snapshot_available = status.managed_selection.is_some();
     ui.set_performance_game_mode_active(status.game_mode_enabled);
     ui.set_performance_game_bar_disabled_active(status.game_bar_controller_disabled);
     ui.set_performance_capture_disabled_active(status.capture_disabled);
     ui.set_performance_power_plan_active(status.high_performance_power_plan);
-    ui.set_performance_snapshot_available(snapshot_available);
-    let applied = status.managed_selection.unwrap_or_default();
-    ui.set_performance_game_mode_applied(applied.game_mode);
-    ui.set_performance_game_bar_applied(applied.disable_game_bar_controller);
-    ui.set_performance_capture_applied(applied.disable_capture);
-    ui.set_performance_power_plan_applied(applied.high_performance_power_plan);
-    ui.set_performance_game_mode_selected(applied.game_mode);
-    ui.set_performance_game_bar_selected(applied.disable_game_bar_controller);
-    ui.set_performance_capture_selected(applied.disable_capture);
-    ui.set_performance_power_plan_selected(applied.high_performance_power_plan);
+    ui.set_performance_game_mode_selected(status.game_mode_enabled);
+    ui.set_performance_game_bar_selected(status.game_bar_controller_disabled);
+    ui.set_performance_capture_selected(status.capture_disabled);
+    ui.set_performance_power_plan_selected(status.high_performance_power_plan);
     ui.set_performance_error("".into());
-}
-
-enum PerformanceFailureState {
-    Status(PerformanceStatus),
-    SnapshotAvailable(bool),
-}
-
-fn query_performance_after_failure() -> anyhow::Result<PerformanceFailureState> {
-    match performance::query_status() {
-        Ok(status) => Ok(PerformanceFailureState::Status(status)),
-        Err(status_error) => performance::query_snapshot_available()
-            .map(PerformanceFailureState::SnapshotAvailable)
-            .map_err(|availability_error| {
-                status_error.context(format!("同时检查性能优化快照失败: {availability_error:#}"))
-            }),
-    }
 }
 
 fn merge_performance_failure_state(
     ui: &AppWindow,
     error: anyhow::Error,
-    refreshed: Option<anyhow::Result<PerformanceFailureState>>,
+    refreshed: Option<anyhow::Result<PerformanceStatus>>,
 ) -> anyhow::Error {
     match refreshed {
-        Some(Ok(PerformanceFailureState::Status(status))) => {
+        Some(Ok(status)) => {
             set_performance_status(ui, status);
             error
         }
-        Some(Ok(PerformanceFailureState::SnapshotAvailable(available))) => {
-            ui.set_performance_snapshot_available(available);
-            error
-        }
         Some(Err(refresh_error)) => error.context(format!(
-            "操作失败后重新读取系统状态与性能优化快照也失败: {refresh_error:#}"
+            "即时性能优化操作失败后重新读取系统状态也失败: {refresh_error:#}"
         )),
         None => error,
     }

@@ -1,12 +1,8 @@
-//! TOML-backed localization.
+//! Build-time generated localization tables.
 //!
 //! Language resources live in `assets/i18n/*.toml`. Build-time checks ensure the
-//! supported language files expose the same key set.
-
-use std::collections::HashMap;
-use std::sync::LazyLock;
-
-use toml::Value;
+//! supported language files expose the same key set, then emit sorted static
+//! tables so runtime lookup needs no parsing, allocation, or initialization.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -56,41 +52,26 @@ impl Language {
     }
 }
 
-static ZH_CN: LazyLock<HashMap<String, String>> =
-    LazyLock::new(|| parse_resource("zh-CN", include_str!("../assets/i18n/zh-CN.toml")));
-static EN: LazyLock<HashMap<String, String>> =
-    LazyLock::new(|| parse_resource("en", include_str!("../assets/i18n/en.toml")));
-static ZH_TW: LazyLock<HashMap<String, String>> =
-    LazyLock::new(|| parse_resource("zh-TW", include_str!("../assets/i18n/zh-TW.toml")));
-static ZH_HK: LazyLock<HashMap<String, String>> =
-    LazyLock::new(|| parse_resource("zh-HK", include_str!("../assets/i18n/zh-HK.toml")));
-static JA: LazyLock<HashMap<String, String>> =
-    LazyLock::new(|| parse_resource("ja", include_str!("../assets/i18n/ja.toml")));
-static KO: LazyLock<HashMap<String, String>> =
-    LazyLock::new(|| parse_resource("ko", include_str!("../assets/i18n/ko.toml")));
-static RU: LazyLock<HashMap<String, String>> =
-    LazyLock::new(|| parse_resource("ru", include_str!("../assets/i18n/ru.toml")));
+include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 
 pub fn t(language: Language, key: &str) -> String {
-    resource(language)
-        .get(key)
-        .unwrap_or_else(|| panic!("missing i18n key `{key}` in {}", language.code()))
-        .clone()
+    lookup(language, key).to_owned()
 }
 
-pub fn tr(language: Language, key: &str, args: &[String]) -> String {
-    let mut text = t(language, key);
-    for (i, arg) in args.iter().enumerate() {
-        text = text.replace(&format!("{{{i}}}"), arg);
+pub fn tr<T: AsRef<str>>(language: Language, key: &str, args: &[T]) -> String {
+    let template = lookup(language, key);
+    if args.is_empty() {
+        return template.to_owned();
     }
-    text
+
+    interpolate(template, args)
 }
 
 pub fn option_list(language: Language, keys: &[&str]) -> Vec<String> {
     keys.iter().map(|key| t(language, key)).collect()
 }
 
-fn resource(language: Language) -> &'static HashMap<String, String> {
+fn resource(language: Language) -> &'static [(&'static str, &'static str)] {
     match language {
         Language::ZhCn => &ZH_CN,
         Language::En => &EN,
@@ -102,31 +83,59 @@ fn resource(language: Language) -> &'static HashMap<String, String> {
     }
 }
 
-fn parse_resource(language: &str, content: &str) -> HashMap<String, String> {
-    let value = toml::from_str::<Value>(content)
-        .unwrap_or_else(|e| panic!("failed to parse {language} i18n resource: {e}"));
-    let mut map = HashMap::new();
-    flatten("", &value, &mut map);
-    map
+fn lookup(language: Language, key: &str) -> &'static str {
+    let entries = resource(language);
+    let index = entries
+        .binary_search_by(|(candidate, _)| candidate.cmp(&key))
+        .unwrap_or_else(|_| panic!("missing i18n key `{key}` in {}", language.code()));
+    entries[index].1
 }
 
-fn flatten(prefix: &str, value: &Value, map: &mut HashMap<String, String>) {
-    match value {
-        Value::Table(table) => {
-            for (key, value) in table {
-                let next = if prefix.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{prefix}.{key}")
-                };
-                flatten(&next, value, map);
+fn interpolate<T: AsRef<str>>(template: &str, args: &[T]) -> String {
+    let bytes = template.as_bytes();
+    let mut output = String::with_capacity(template.len());
+    let mut cursor = 0;
+
+    while let Some(relative_start) = template[cursor..].find('{') {
+        let start = cursor + relative_start;
+        output.push_str(&template[cursor..start]);
+
+        let mut end = start + 1;
+        let mut index = 0usize;
+        let mut valid = false;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            valid = true;
+            index = match index
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(usize::from(bytes[end] - b'0')))
+            {
+                Some(value) => value,
+                None => {
+                    valid = false;
+                    break;
+                }
+            };
+            end += 1;
+        }
+
+        let has_canonical_index = valid
+            && end < bytes.len()
+            && bytes[end] == b'}'
+            && (end == start + 2 || bytes[start + 1] != b'0');
+        if has_canonical_index {
+            if let Some(arg) = args.get(index) {
+                output.push_str(arg.as_ref());
+                cursor = end + 1;
+                continue;
             }
         }
-        Value::String(value) => {
-            map.insert(prefix.to_string(), value.clone());
-        }
-        _ => panic!("i18n resource values must be strings: {prefix}"),
+
+        output.push('{');
+        cursor = start + 1;
     }
+
+    output.push_str(&template[cursor..]);
+    output
 }
 
 #[cfg(test)]
@@ -135,11 +144,11 @@ mod tests {
 
     #[test]
     fn supported_language_resources_have_matching_keys() {
-        let base_keys: std::collections::HashSet<_> = ZH_CN.keys().map(String::as_str).collect();
+        let base_keys: std::collections::HashSet<_> = ZH_CN.iter().map(|(key, _)| *key).collect();
 
         for language in Language::ALL {
             let keys: std::collections::HashSet<_> =
-                resource(language).keys().map(String::as_str).collect();
+                resource(language).iter().map(|(key, _)| *key).collect();
             assert_eq!(base_keys, keys, "{} key mismatch", language.code());
         }
     }
@@ -147,8 +156,8 @@ mod tests {
     #[test]
     fn supported_language_resources_preserve_placeholders() {
         for language in Language::ALL {
-            for (key, base_value) in ZH_CN.iter() {
-                let translated = &resource(language)[key];
+            for &(key, base_value) in ZH_CN {
+                let translated = lookup(language, key);
                 assert_eq!(
                     placeholders(base_value),
                     placeholders(translated),
@@ -168,6 +177,18 @@ mod tests {
                 &["1440".to_string(), "1080".to_string()]
             ),
             "Desktop resolution switched to 1440x1080."
+        );
+    }
+
+    #[test]
+    fn interpolation_replaces_each_argument_in_one_pass() {
+        assert_eq!(
+            interpolate("{1}/{0}/{1}", &["first", "second"]),
+            "second/first/second"
+        );
+        assert_eq!(
+            interpolate("keep {2} and {00}", &["zero"]),
+            "keep {2} and {00}"
         );
     }
 

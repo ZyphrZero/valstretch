@@ -2022,7 +2022,7 @@ mod tests {
 
     #[test]
     fn saved_modes_keep_backend_cleanup_armed_until_post_save_validation_succeeds() {
-        let source = include_str!("custom_resolution.rs");
+        let source = include_str!("custom_resolution.rs").replace("\r\n", "\n");
         let production = source
             .rsplit_once("\n#[cfg(test)]\nmod tests {")
             .expect("top-level test module must exist")
