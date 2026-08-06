@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use slint::{
     ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
@@ -20,12 +21,13 @@ use tray_win::{TrayEvent, TrayItem, WinTray};
 use vs::config::{self, ResolutionConfig};
 use vs::display;
 use vs::driver_mode_hotkeys::{
-    DriverModeHotkeyBinding, DriverModeHotkeys, HotkeyKey, HotkeyModifiers,
+    self, DriverModeHotkeyBinding, DriverModeHotkeys, HotkeyKey, HotkeyModifiers,
 };
 use vs::driver_modes::{self, CustomModeRequest, DriverModeCatalog};
 use vs::i18n::{self, Language};
 use vs::manual_display_state;
 use vs::monitor::{Monitor, MonitorConfig, MonitorEvent};
+use vs::monitor_device;
 use vs::monitor_disable_auto::{
     self, MonitorDisableAuto, MonitorDisableAutoConfig, MonitorDisableAutoEvent,
     MonitorDisableAutoPhase,
@@ -39,11 +41,11 @@ use vs::scaling::{
 };
 use vs::sensitivity::{self, SensitivityConversion};
 use vs::settings::{Settings, SettingsValidationError};
+use vs::{app_paths, atomic_file, autostart, elevation};
 
 slint::include_modules!();
 
 const MAX_LOG_CHARS: usize = 8 * 1024;
-const AUTOSTART_VALUE_NAME: &str = "ValStretch";
 const MAIN_WINDOW_WIDTH: f32 = 400.0;
 const TOAST_WIDTH: f32 = 420.0;
 const TOAST_HEIGHT: f32 = 76.0;
@@ -254,7 +256,7 @@ enum SingleInstanceAcquire {
 
 #[cfg(windows)]
 impl SingleInstance {
-    fn acquire() -> anyhow::Result<SingleInstanceAcquire> {
+    fn acquire(wait_for_release: bool) -> anyhow::Result<SingleInstanceAcquire> {
         use anyhow::Context;
         use windows::core::PCWSTR;
         use windows::Win32::Foundation::{
@@ -263,27 +265,51 @@ impl SingleInstance {
         use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent};
         use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
-        let event_name = wide_null(SINGLE_INSTANCE_SHOW_EVENT_NAME);
-        let show_event = unsafe {
-            CreateEventW(None, false, false, PCWSTR(event_name.as_ptr()))
-                .context("创建单实例唤醒事件失败")?
-        };
+        let started = std::time::Instant::now();
+        loop {
+            let event_name = wide_null(SINGLE_INSTANCE_SHOW_EVENT_NAME);
+            let show_event = unsafe {
+                CreateEventW(None, false, false, PCWSTR(event_name.as_ptr()))
+                    .context("创建单实例唤醒事件失败")?
+            };
 
-        let mutex_name = wide_null(SINGLE_INSTANCE_MUTEX_NAME);
-        unsafe {
-            SetLastError(ERROR_SUCCESS);
-        }
-        let mutex = match unsafe { CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr())) } {
-            Ok(handle) => handle,
-            Err(e) => {
+            let mutex_name = wide_null(SINGLE_INSTANCE_MUTEX_NAME);
+            unsafe {
+                SetLastError(ERROR_SUCCESS);
+            }
+            let mutex = match unsafe { CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr())) } {
+                Ok(handle) => handle,
+                Err(e) => {
+                    unsafe {
+                        let _ = CloseHandle(show_event);
+                    }
+                    return Err(e).context("创建单实例互斥量失败");
+                }
+            };
+
+            if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+                return Ok(SingleInstanceAcquire::Primary(Self {
+                    mutex,
+                    show_event,
+                    _show_timer: None,
+                }));
+            }
+
+            if wait_for_release {
                 unsafe {
+                    let _ = CloseHandle(mutex);
                     let _ = CloseHandle(show_event);
                 }
-                return Err(e).context("创建单实例互斥量失败");
+                if started.elapsed() >= Duration::from_secs(10) {
+                    anyhow::bail!(
+                        "等待原 ValStretch 实例退出超过 10 秒，管理员实例无法取得单实例锁。请关闭仍在运行的 ValStretch 后重试"
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
             }
-        };
 
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            // 普通启动只唤醒已有实例；管理员重启参数才等待旧实例释放锁。
             unsafe {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
             }
@@ -295,12 +321,6 @@ impl SingleInstance {
             signal_result.context("通知已有实例显示窗口失败")?;
             return Ok(SingleInstanceAcquire::AlreadyRunning);
         }
-
-        Ok(SingleInstanceAcquire::Primary(Self {
-            mutex,
-            show_event,
-            _show_timer: None,
-        }))
     }
 
     fn listen_for_show_requests(&mut self, ui: &AppWindow) {
@@ -352,7 +372,182 @@ impl Drop for SingleInstance {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() {
+    if let Err(error) = run() {
+        report_startup_error(&format!("{error:#}"));
+    }
+}
+
+fn load_settings_with_recovery() -> anyhow::Result<Settings> {
+    let path = app_paths::settings_path()?;
+    match Settings::load_from_path(&path) {
+        Ok(settings) => Ok(settings),
+        Err(error) if path.is_file() => {
+            let language = Language::from_index(Settings::default().language);
+            let quarantined =
+                confirm_and_quarantine_startup_file(language, "settings.json", &path, &error)?;
+            let settings = Settings::default();
+            settings.save_to_path(&path).with_context(|| {
+                format!(
+                    "已隔离无效设置，但创建全新设置失败。诊断副本: {}",
+                    quarantined.display()
+                )
+            })?;
+            log::warn!(
+                "无效设置已隔离，已创建全新设置: {} -> {}",
+                path.display(),
+                quarantined.display()
+            );
+            Ok(settings)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn load_hotkeys_with_recovery(language_index: i32) -> anyhow::Result<DriverModeHotkeys> {
+    let path = driver_mode_hotkeys::driver_mode_hotkeys_path()?;
+    match driver_mode_hotkeys::load_from_path(&path) {
+        Ok(hotkeys) => Ok(hotkeys),
+        Err(error) if path.is_file() => {
+            let quarantined = confirm_and_quarantine_startup_file(
+                Language::from_index(language_index),
+                "driver-mode-hotkeys.json",
+                &path,
+                &error,
+            )?;
+            let hotkeys = DriverModeHotkeys::default();
+            driver_mode_hotkeys::save_to_path(&path, &hotkeys).with_context(|| {
+                format!(
+                    "已隔离无效快捷键文件，但创建全新快捷键文件失败。诊断副本: {}",
+                    quarantined.display()
+                )
+            })?;
+            log::warn!(
+                "无效快捷键文件已隔离，已创建全新文件: {} -> {}",
+                path.display(),
+                quarantined.display()
+            );
+            Ok(hotkeys)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn confirm_and_quarantine_startup_file(
+    language: Language,
+    data_name: &str,
+    path: &std::path::Path,
+    error: &anyhow::Error,
+) -> anyhow::Result<PathBuf> {
+    let prompt = i18n::tr(
+        language,
+        "startup.invalid_data_prompt",
+        &[
+            data_name.to_string(),
+            path.display().to_string(),
+            format!("{error:#}"),
+        ],
+    );
+    if !confirm_startup_reset(language, &prompt) {
+        anyhow::bail!(
+            "用户取消重置无效启动数据，原文件保持不变: {}。请修复该文件后重新启动 ValStretch",
+            path.display()
+        );
+    }
+    atomic_file::quarantine(path).with_context(|| {
+        format!(
+            "用户已确认重置，但隔离无效启动数据失败: {}。请检查文件权限后重新启动 ValStretch",
+            path.display()
+        )
+    })
+}
+
+#[cfg(windows)]
+fn confirm_startup_reset(language: Language, prompt: &str) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_TASKMODAL, MB_YESNO,
+    };
+
+    let title = wide_null(&i18n::t(language, "startup.invalid_data_title"));
+    let prompt = wide_null(prompt);
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(prompt.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONERROR | MB_DEFBUTTON2 | MB_TASKMODAL,
+        ) == IDYES
+    }
+}
+
+#[cfg(not(windows))]
+fn confirm_startup_reset(_language: Language, _prompt: &str) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn report_startup_error(error: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_TASKMODAL};
+
+    let language = Language::from_index(Settings::default().language);
+    let title = wide_null(&i18n::t(language, "startup.fatal_title"));
+    let message = wide_null(&i18n::tr(
+        language,
+        "startup.fatal_message",
+        &[error.to_string()],
+    ));
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(message.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONERROR | MB_TASKMODAL,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn report_startup_error(error: &str) {
+    eprintln!("ValStretch 启动失败: {error}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MonitorElevationDecision {
+    Ready,
+    Declined,
+    Relaunched,
+}
+
+/// 在启动需要修改 Monitor devnode 的路线前确认管理员权限。
+///
+/// 这里不把整个应用声明为 requireAdministrator：普通启动和 HKCU Run 自启必须
+/// 保持当前用户权限。只有具体操作确实需要提升时才显示 UAC 确认。
+fn request_monitor_elevation(
+    language: Language,
+    purpose: elevation::ElevationPurpose,
+) -> anyhow::Result<MonitorElevationDecision> {
+    if monitor_device::process_is_elevated()? {
+        return Ok(MonitorElevationDecision::Ready);
+    }
+    Ok(match elevation::prompt_and_relaunch(language, purpose)? {
+        elevation::RelaunchOutcome::Declined => MonitorElevationDecision::Declined,
+        elevation::RelaunchOutcome::Launched => MonitorElevationDecision::Relaunched,
+    })
+}
+
+fn report_elevation_declined(ui: &AppWindow) {
+    let message = t(ui, "elevation.declined_message");
+    push_log(ui, &message);
+    set_status(ui, &message, ToastKind::Warning);
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    let elevated_restart =
+        std::env::args_os().any(|arg| arg == OsStr::new(elevation::ELEVATED_RESTART_ARG));
+
     #[cfg(windows)]
     {
         let mut args = std::env::args_os();
@@ -393,16 +588,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     #[cfg(windows)]
-    let mut single_instance = match SingleInstance::acquire()? {
+    let mut single_instance = match SingleInstance::acquire(elevated_restart)? {
         SingleInstanceAcquire::Primary(instance) => instance,
         SingleInstanceAcquire::AlreadyRunning => return Ok(()),
     };
 
     // 默认日志级别 info；同时屏蔽 icu_provider 的换行分词警告。
-    // 设置迁移必须在日志初始化后执行，确保新增字段补写失败时不会丢失告警。
+    // 严格设置加载放在日志初始化后；拒绝旧 schema，不补字段或改写原文件。
     let runtime_logs = runtime_log::init("info,icu_provider=off")?;
 
-    let mut saved = Settings::load()?;
+    let mut saved = load_settings_with_recovery()?;
 
     // 当前 UI 不依赖 GPU 渲染能力；固定使用软件渲染可显著降低空载内存占用。
     // Toast 必须在 HWND 创建时就带上“不进任务栏”的属性，否则首次 show() 会先让
@@ -681,29 +876,85 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 手动模式下，记录“应用前”的桌面分辨率，供「恢复原始配置」切回。
     let saved_res_slot: Rc<RefCell<Option<(u32, u32)>>> = Rc::new(RefCell::new(None));
-    let startup_auto_mode = saved.auto_mode;
+    let mut startup_auto_mode = saved.auto_mode;
+    let mut startup_relaunch_requested = false;
     let tray_state: Rc<RefCell<Option<TrayState>>> = Rc::new(RefCell::new(None));
     let driver_hotkey_state = Rc::new(RefCell::new(DriverHotkeyRuntime {
-        store: DriverModeHotkeys::load()?,
+        store: load_hotkeys_with_recovery(saved.language)?,
         catalog_mode_ids: Vec::new(),
         captured: None,
     }));
     let language_state = Arc::new(AtomicI32::new(saved.language));
 
-    // 自动事务只持久化 Monitor 和完整显示快照。必须先恢复自动事务，再处理手动事务，
-    // 后续任何入口都会拒绝覆盖仍未恢复的现场。
-    match monitor_disable_auto::restore_pending_transaction() {
-        Ok(true) => push_log(&ui, &t(&ui, "runtime.monitor_auto_pending_restored")),
-        Ok(false) => {}
-        Err(error) => {
-            push_log(
-                &ui,
-                &tr(
+    // 自动事务只持久化 Monitor 和完整显示快照。先严格解析 journal；只有确认存在
+    // 待恢复事务时才请求管理员权限，避免把 schema/JSON 错误误判成提权问题。
+    match monitor_disable_auto::load_pending_journal() {
+        Ok(None) => {}
+        Ok(Some(_)) => match request_monitor_elevation(
+            ui_language(&ui),
+            elevation::ElevationPurpose::PendingMonitorRecovery,
+        ) {
+            Ok(MonitorElevationDecision::Ready) => {
+                match monitor_disable_auto::restore_pending_transaction() {
+                    Ok(true) => push_log(&ui, &t(&ui, "runtime.monitor_auto_pending_restored")),
+                    Ok(false) => {}
+                    Err(error) => {
+                        push_log(
+                            &ui,
+                            &tr(
+                                &ui,
+                                "runtime.monitor_auto_pending_restore_failed",
+                                [format!("{error:#}")],
+                            ),
+                        );
+                        set_status_silent(
+                            &ui,
+                            &t(&ui, "runtime.monitor_auto_restore_status_failed"),
+                            ToastKind::Error,
+                        );
+                    }
+                }
+            }
+            Ok(MonitorElevationDecision::Declined) => {
+                startup_auto_mode = false;
+                ui.set_auto_mode(false);
+                report_elevation_declined(&ui);
+                set_status_silent(
+                    &ui,
+                    &t(&ui, "runtime.monitor_auto_restore_status_failed"),
+                    ToastKind::Error,
+                );
+            }
+            Ok(MonitorElevationDecision::Relaunched) => {
+                startup_relaunch_requested = true;
+                startup_auto_mode = false;
+                ui.set_auto_mode(false);
+            }
+            Err(error) => {
+                startup_auto_mode = false;
+                ui.set_auto_mode(false);
+                let message = tr(
                     &ui,
                     "runtime.monitor_auto_pending_restore_failed",
-                    [format!("{error:#}")],
-                ),
+                    [format!(
+                        "检查管理员权限或启动管理员实例失败: {error:#}。journal 已保留，请按错误提示处理后重新启动 ValStretch"
+                    )],
+                );
+                push_log(&ui, &format_error_line(&ui, &message));
+                set_status_silent(
+                    &ui,
+                    &t(&ui, "runtime.monitor_auto_restore_status_failed"),
+                    ToastKind::Error,
+                );
+            }
+        },
+        Err(error) => {
+            let message = tr(
+                &ui,
+                "runtime.monitor_auto_pending_restore_failed",
+                [format!("{error:#}")],
             );
+            push_log(&ui, &format_error_line(&ui, &message));
             set_status_silent(
                 &ui,
                 &t(&ui, "runtime.monitor_auto_restore_status_failed"),
@@ -712,25 +963,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // 手动新路线发生异常退出时会留下恢复 journal。启动后先恢复，恢复失败则保留 journal，
-    // 后续新事务会被核心层拒绝，避免覆盖现场。
-    match monitor_disable_route::restore_pending_transaction() {
-        Ok(true) => push_log(&ui, &t(&ui, "runtime.monitor_route_pending_restored")),
-        Ok(false) => {}
-        Err(error) => {
-            push_log(
-                &ui,
-                &tr(
+    // 自动事务的恢复优先级更高。管理员重启已请求时由新实例继续处理，不在旧实例中
+    // 再弹第二次确认；否则按同样的严格解析与权限检查处理手动事务。
+    if !startup_relaunch_requested {
+        match monitor_disable_route::load_pending_journal() {
+            Ok(None) => {}
+            Ok(Some(_)) => match request_monitor_elevation(
+                ui_language(&ui),
+                elevation::ElevationPurpose::PendingMonitorRecovery,
+            ) {
+                Ok(MonitorElevationDecision::Ready) => {
+                    match monitor_disable_route::restore_pending_transaction() {
+                        Ok(true) => {
+                            push_log(&ui, &t(&ui, "runtime.monitor_route_pending_restored"))
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            push_log(
+                                &ui,
+                                &tr(
+                                    &ui,
+                                    "runtime.monitor_route_pending_restore_failed",
+                                    [format!("{error:#}")],
+                                ),
+                            );
+                            set_status_silent(
+                                &ui,
+                                &t(&ui, "runtime.monitor_route_restore_status_failed"),
+                                ToastKind::Error,
+                            );
+                        }
+                    }
+                }
+                Ok(MonitorElevationDecision::Declined) => {
+                    startup_auto_mode = false;
+                    ui.set_auto_mode(false);
+                    report_elevation_declined(&ui);
+                    set_status_silent(
+                        &ui,
+                        &t(&ui, "runtime.monitor_route_restore_status_failed"),
+                        ToastKind::Error,
+                    );
+                }
+                Ok(MonitorElevationDecision::Relaunched) => {
+                    startup_relaunch_requested = true;
+                    startup_auto_mode = false;
+                    ui.set_auto_mode(false);
+                }
+                Err(error) => {
+                    startup_auto_mode = false;
+                    ui.set_auto_mode(false);
+                    let message = tr(
+                        &ui,
+                        "runtime.monitor_route_pending_restore_failed",
+                        [format!(
+                            "检查管理员权限或启动管理员实例失败: {error:#}。journal 已保留，请按错误提示处理后重新启动 ValStretch"
+                        )],
+                    );
+                    push_log(&ui, &format_error_line(&ui, &message));
+                    set_status_silent(
+                        &ui,
+                        &t(&ui, "runtime.monitor_route_restore_status_failed"),
+                        ToastKind::Error,
+                    );
+                }
+            },
+            Err(error) => {
+                let message = tr(
                     &ui,
                     "runtime.monitor_route_pending_restore_failed",
-                    [error.to_string()],
-                ),
-            );
-            set_status_silent(
-                &ui,
-                &t(&ui, "runtime.monitor_route_restore_status_failed"),
-                ToastKind::Error,
-            );
+                    [format!("{error:#}")],
+                );
+                push_log(&ui, &format_error_line(&ui, &message));
+                set_status_silent(
+                    &ui,
+                    &t(&ui, "runtime.monitor_route_restore_status_failed"),
+                    ToastKind::Error,
+                );
+            }
         }
     }
 
@@ -858,6 +1168,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_config_root(path.into());
                 save_settings(&ui);
             }
+        });
+    }
+
+    // ---- 打开 ValStretch 应用数据目录（运行日志、设置和诊断副本） ----
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_open_config_directory(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            open_config_directory(&ui);
         });
     }
 
@@ -1112,7 +1433,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ---- 禁用 Monitor 路线：设备开启/禁用与模式管理完全独立 ----
     {
         let ui_weak = ui.as_weak();
+        let monitor_slot = monitor_slot.clone();
         let monitor_disable_slot = monitor_disable_slot.clone();
+        let tray_state = tray_state.clone();
         ui.on_disable_monitors(move || {
             let ui = ui_weak.unwrap();
             if ui.get_auto_mode() || ui.get_driver_mode_busy() {
@@ -1128,6 +1451,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 set_status(&ui, &message, ToastKind::Error);
                 return;
             }
+
+            match request_monitor_elevation(
+                ui_language(&ui),
+                elevation::ElevationPurpose::ManualMonitor,
+            ) {
+                Ok(MonitorElevationDecision::Ready) => {}
+                Ok(MonitorElevationDecision::Declined) => {
+                    report_elevation_declined(&ui);
+                    return;
+                }
+                Ok(MonitorElevationDecision::Relaunched) => {
+                    quit_application(&monitor_slot, &monitor_disable_slot, &tray_state);
+                    return;
+                }
+                Err(error) => {
+                    let message = tr(
+                        &ui,
+                        "runtime.monitors_disable_failed",
+                        [format!(
+                            "检查管理员权限失败: {error:#}。请确认 UAC 未被禁用，并重新触发本操作重试"
+                        )],
+                    );
+                    push_log(&ui, &format_error_line(&ui, &message));
+                    set_status(&ui, &message, ToastKind::Error);
+                    return;
+                }
+            }
+
             ui.set_driver_mode_busy(true);
             let weak = ui.as_weak();
             let monitor_disable_slot = monitor_disable_slot.clone();
@@ -2462,35 +2813,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    initialize_tray(
-        &ui,
-        tray_state.clone(),
-        monitor_slot.clone(),
-        monitor_disable_slot.clone(),
-    )?;
-    if saved.launch_at_startup {
-        // 自启动同步失败不再中止启动：失败只影响下次登录自启，主功能应继续可用。
-        if let Err(e) = set_launch_at_startup(true, saved.startup_minimized_to_tray) {
-            let message = tr(&ui, "runtime.autostart_sync_failed", [format!("{e:#}")]);
-            push_log(&ui, &format_error_line(&ui, &message));
-            set_status_silent(&ui, &message, ToastKind::Error);
-        } else if autostart_blocked_by_admin_compat_flag() {
-            push_log(&ui, &t(&ui, "runtime.autostart_admin_flag_warning"));
+    if !startup_relaunch_requested {
+        initialize_tray(
+            &ui,
+            tray_state.clone(),
+            monitor_slot.clone(),
+            monitor_disable_slot.clone(),
+        )?;
+        if saved.launch_at_startup {
+            // 自启动同步失败不再中止启动：失败只影响下次登录自启，主功能应继续可用。
+            if let Err(e) = autostart::synchronize(true, saved.startup_minimized_to_tray) {
+                let message = tr(&ui, "runtime.autostart_sync_failed", [format!("{e:#}")]);
+                push_log(&ui, &format_error_line(&ui, &message));
+                set_status(&ui, &message, ToastKind::Error);
+            }
         }
     }
-    let start_hidden_to_tray = silent_start && saved.startup_minimized_to_tray;
+    let start_hidden_to_tray =
+        !startup_relaunch_requested && silent_start && saved.startup_minimized_to_tray;
     if start_hidden_to_tray {
         hide_to_tray(&ui);
     }
 
-    if !start_hidden_to_tray {
+    if !startup_relaunch_requested && !start_hidden_to_tray {
         ui.show()?;
     }
 
     #[cfg(windows)]
-    single_instance.listen_for_show_requests(&ui);
+    if !startup_relaunch_requested {
+        single_instance.listen_for_show_requests(&ui);
+    }
 
-    if startup_auto_mode && saved.resolution_route == 1 {
+    if startup_relaunch_requested {
+        // `runas` 子进程已开始等待单实例锁。让当前事件循环启动后立即退出，
+        // 从而按正常析构顺序释放窗口、线程和互斥量，避免强制终止造成残留状态。
+        slint::Timer::single_shot(Duration::from_millis(0), || {
+            let _ = slint::quit_event_loop();
+        });
+    }
+
+    if startup_auto_mode && !startup_relaunch_requested && saved.resolution_route == 1 {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
         let monitor_disable_slot = monitor_disable_slot.clone();
@@ -2519,7 +2881,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         });
     }
-    if startup_auto_mode && saved.resolution_route == 0 {
+    if startup_auto_mode && !startup_relaunch_requested && saved.resolution_route == 0 {
         let ui_weak = ui.as_weak();
         let monitor_slot = monitor_slot.clone();
         let monitor_disable_slot = monitor_disable_slot.clone();
@@ -2545,7 +2907,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    if saved.resolution_route == 1 {
+    if !startup_relaunch_requested && saved.resolution_route == 1 {
         let ui_weak = ui.as_weak();
         slint::Timer::single_shot(Duration::from_millis(0), move || {
             if let Some(ui) = ui_weak.upgrade() {
@@ -3395,6 +3757,41 @@ fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, no
         tray_state,
     } = runtime;
     if checked {
+        if ui.get_resolution_route() == 1 {
+            match request_monitor_elevation(
+                ui_language(ui),
+                elevation::ElevationPurpose::AutoMonitor,
+            ) {
+                Ok(MonitorElevationDecision::Ready) => {}
+                Ok(MonitorElevationDecision::Declined) => {
+                    ui.set_auto_mode(false);
+                    ui.set_monitor_auto_phase_key("monitor_auto.phase_blocked".into());
+                    report_elevation_declined(ui);
+                    save_settings(ui);
+                    return;
+                }
+                Ok(MonitorElevationDecision::Relaunched) => {
+                    quit_application(monitor_slot, monitor_disable_slot, tray_state);
+                    return;
+                }
+                Err(error) => {
+                    ui.set_auto_mode(false);
+                    ui.set_monitor_auto_phase_key("monitor_auto.phase_blocked".into());
+                    let message = tr(
+                        ui,
+                        "runtime.monitor_auto_enable_failed",
+                        [format!(
+                            "检查管理员权限失败: {error:#}。请确认 UAC 未被禁用，并重新触发自动模式重试"
+                        )],
+                    );
+                    push_log(ui, &format_error_line(ui, &message));
+                    set_status(ui, &message, ToastKind::Error);
+                    save_settings(ui);
+                    return;
+                }
+            }
+        }
+
         let finished = monitor_slot
             .borrow()
             .as_ref()
@@ -4772,21 +5169,10 @@ fn persist_settings(ui: &AppWindow) {
         return;
     }
 
-    match set_launch_at_startup(launch_at_startup, startup_minimized_to_tray) {
-        Ok(()) if launch_at_startup => {
-            // 写入成功后再检测管理员兼容性标记；带该标记时 HKCU Run 项不会被 Windows 触发。
-            if autostart_blocked_by_admin_compat_flag() {
-                let message = t(ui, "runtime.autostart_admin_flag_warning");
-                push_log(ui, &message);
-                set_status_silent(ui, &message, ToastKind::Warning);
-            }
-        }
-        Err(e) => {
-            let message = tr(ui, "runtime.autostart_sync_failed", [format!("{e:#}")]);
-            push_log(ui, &format_error_line(ui, &message));
-            set_status_silent(ui, &message, ToastKind::Error);
-        }
-        Ok(()) => {}
+    if let Err(e) = autostart::synchronize(launch_at_startup, startup_minimized_to_tray) {
+        let message = tr(ui, "runtime.autostart_sync_failed", [format!("{e:#}")]);
+        push_log(ui, &format_error_line(ui, &message));
+        set_status(ui, &message, ToastKind::Error);
     }
 }
 
@@ -4794,6 +5180,7 @@ fn persist_settings(ui: &AppWindow) {
 fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
     let resolution_route = ui.get_resolution_route();
     let settings = Settings {
+        schema_version: vs::settings::SETTINGS_SCHEMA_VERSION,
         config_root: ui.get_config_root().to_string(),
         config_root_cn: ui.get_config_root_cn().to_string(),
         config_root_intl: ui.get_config_root_intl().to_string(),
@@ -4827,229 +5214,6 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
     };
     settings.validate()?;
     Ok(settings)
-}
-
-#[cfg(windows)]
-fn set_launch_at_startup(enable: bool, start_minimized: bool) -> anyhow::Result<()> {
-    use anyhow::Context;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
-        HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WRITE, REG_OPEN_CREATE_OPTIONS, REG_SZ,
-    };
-
-    const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-
-    let subkey = wide_null(RUN_SUBKEY);
-    let value_name = wide_null(AUTOSTART_VALUE_NAME);
-
-    unsafe {
-        if enable {
-            let exe_path = std::env::current_exe().context("获取当前可执行文件路径失败")?;
-            let exe_path = exe_path
-                .to_str()
-                .context("当前可执行文件路径不是合法 UTF-8")?;
-            let command = if start_minimized {
-                format!("\"{exe_path}\" /silent")
-            } else {
-                format!("\"{exe_path}\"")
-            };
-            let command = wide_null(&command);
-            let data = std::slice::from_raw_parts(command.as_ptr().cast::<u8>(), command.len() * 2);
-
-            let mut key = HKEY::default();
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                None,
-                PCWSTR::null(),
-                REG_OPEN_CREATE_OPTIONS(0),
-                KEY_WRITE,
-                None,
-                &mut key,
-                None,
-            )
-            .ok()
-            .context("打开或创建 HKCU Run 注册表项失败")?;
-            let set_result =
-                RegSetValueExW(key, PCWSTR(value_name.as_ptr()), None, REG_SZ, Some(data)).ok();
-            let close_result = RegCloseKey(key).ok();
-            set_result.context("写入开机自启动注册表值失败")?;
-            close_result.context("关闭开机自启动注册表项失败")?;
-
-            // 任务管理器“启动”标签禁用条目时，会在 StartupApproved\Run 写入首字节为奇数的
-            // 二进制值；此时仅有 Run 项 Windows 登录也不会启动。清除该禁用标记，让用户在应用内
-            // 重新开启即可覆盖此前的禁用；键不存在（从未禁用过）时不需要处理。
-            clear_startup_approved_disable_flag()?;
-        } else {
-            let mut key = HKEY::default();
-            let open_result = RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                None,
-                KEY_SET_VALUE,
-                &mut key,
-            );
-            if open_result == ERROR_FILE_NOT_FOUND {
-                return Ok(());
-            }
-            open_result.ok().context("打开 HKCU Run 注册表项失败")?;
-
-            let delete_result = RegDeleteValueW(key, PCWSTR(value_name.as_ptr()));
-            let close_result = RegCloseKey(key).ok();
-            if delete_result != ERROR_FILE_NOT_FOUND && delete_result != ERROR_SUCCESS {
-                delete_result.ok().context("删除开机自启动注册表值失败")?;
-            }
-            close_result.context("关闭开机自启动注册表项失败")?;
-        }
-    }
-
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn set_launch_at_startup(_enable: bool, _start_minimized: bool) -> anyhow::Result<()> {
-    anyhow::bail!("开机自启动功能仅支持 Windows");
-}
-
-/// 清除任务管理器“启动”标签对本条目的禁用标记（若存在）。
-///
-/// 禁用条目时 Windows 在 `Explorer\StartupApproved\Run` 下写入以本条目命名的 `REG_BINARY`，
-/// 其首字节最低位为 1（如 `03`）表示禁用、为 0（如 `02`）表示启用。只有 Run 项而 StartupApproved
-/// 仍标记为禁用时，登录不会启动本程序。用户在应用内重新开启自启动即视为要求启动，故直接删除该值。
-#[cfg(windows)]
-fn clear_startup_approved_disable_flag() -> anyhow::Result<()> {
-    use anyhow::Context;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-    };
-
-    const APPROVED_SUBKEY: &str =
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
-
-    let subkey = wide_null(APPROVED_SUBKEY);
-    let value_name = wide_null(AUTOSTART_VALUE_NAME);
-
-    unsafe {
-        let mut key = HKEY::default();
-        let open_result = RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            KEY_SET_VALUE,
-            &mut key,
-        );
-        // 键不存在说明从未在任务管理器禁用过，无需处理。
-        if open_result == ERROR_FILE_NOT_FOUND {
-            return Ok(());
-        }
-        open_result
-            .ok()
-            .context("打开 HKCU StartupApproved\\Run 注册表项失败")?;
-
-        let delete_result = RegDeleteValueW(key, PCWSTR(value_name.as_ptr()));
-        let close_result = RegCloseKey(key).ok();
-        if delete_result != ERROR_FILE_NOT_FOUND && delete_result != ERROR_SUCCESS {
-            delete_result
-                .ok()
-                .context("清除任务管理器启动禁用标记失败")?;
-        }
-        close_result.context("关闭 HKCU StartupApproved\\Run 注册表项失败")?;
-    }
-
-    Ok(())
-}
-
-/// 检测本 exe 是否带“以管理员身份运行此程序”的兼容性标记。
-///
-/// 带该标记时 exe 启动需要提权，而 HKCU `Run` 项在 Windows 登录时以标准权限运行，UAC 不会
-/// 为登录自启弹窗提权，导致带此标记的程序被登录静默跳过。ValStretch 自身不需要管理员权限
-/// （仅“禁用 Monitor”路线在运行时另行要求提权），因此该标记通常是用户手动或第三方设置的。
-/// 检测到时提示用户在“属性 → 兼容性”中取消该勾选，无法由程序自动移除他人设置。
-///
-/// 逐个（HKCU 优先，其次 HKLM）读取 `AppCompatFlags\Layers` 下以当前 exe 完整路径为名的字符串
-/// 值，命中 `RUNASADMIN` 即认为被阻止。读取失败或键缺失时保守返回 `false`，避免误报。
-#[cfg(windows)]
-fn autostart_blocked_by_admin_compat_flag() -> bool {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{ERROR_SUCCESS, MAX_PATH};
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-        KEY_QUERY_VALUE, REG_VALUE_TYPE,
-    };
-
-    const LAYERS_SUBKEY: &str =
-        "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
-
-    let Ok(exe_path) = std::env::current_exe() else {
-        return false;
-    };
-    let Some(exe_path) = exe_path.to_str() else {
-        return false;
-    };
-    let subkey = wide_null(LAYERS_SUBKEY);
-    let value_name = wide_null(exe_path);
-
-    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        unsafe {
-            let mut key = HKEY::default();
-            if RegOpenKeyExW(
-                root,
-                PCWSTR(subkey.as_ptr()),
-                None,
-                KEY_QUERY_VALUE,
-                &mut key,
-            ) != ERROR_SUCCESS
-            {
-                continue;
-            }
-
-            // 先查长度，再按需读取，避免固定缓冲区截断长标记串。
-            let mut kind = REG_VALUE_TYPE::default();
-            let mut size: u32 = 0;
-            let query_size = RegQueryValueExW(
-                key,
-                PCWSTR(value_name.as_ptr()),
-                None,
-                Some(&mut kind),
-                None,
-                Some(&mut size),
-            );
-            if query_size == ERROR_SUCCESS && size > 0 {
-                // Layers 值为 REG_SZ；上限收敛到合理长度，防御异常大小。
-                let cap = (size as usize / 2).min(MAX_PATH as usize * 4) + 1;
-                let mut buffer = vec![0u16; cap];
-                let mut read_size = (buffer.len() * 2) as u32;
-                let query_data = RegQueryValueExW(
-                    key,
-                    PCWSTR(value_name.as_ptr()),
-                    None,
-                    None,
-                    Some(buffer.as_mut_ptr().cast()),
-                    Some(&mut read_size),
-                );
-                if query_data == ERROR_SUCCESS {
-                    let chars = (read_size as usize / 2).min(buffer.len());
-                    let value = String::from_utf16_lossy(&buffer[..chars]);
-                    if value.to_ascii_uppercase().contains("RUNASADMIN") {
-                        let _ = RegCloseKey(key);
-                        return true;
-                    }
-                }
-            }
-            let _ = RegCloseKey(key);
-        }
-    }
-
-    false
-}
-
-#[cfg(not(windows))]
-fn autostart_blocked_by_admin_compat_flag() -> bool {
-    false
 }
 
 #[cfg(windows)]
@@ -5142,6 +5306,60 @@ fn browse_folder(ui: &AppWindow) -> Option<String> {
         .set_title(t(ui, "runtime.browse_title"))
         .pick_folder()
         .map(|p| p.display().to_string())
+}
+
+fn open_config_directory(ui: &AppWindow) {
+    let path = match app_paths::data_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            let message = tr(
+                ui,
+                "runtime.open_config_directory_failed",
+                [format!("解析 ValStretch 配置目录失败: {error:#}")],
+            );
+            push_log(ui, &format_error_line(ui, &message));
+            set_status(ui, &message, ToastKind::Error);
+            return;
+        }
+    };
+
+    let result = std::fs::create_dir_all(&path).and_then(|()| reveal_directory(&path));
+    match result {
+        Ok(()) => {
+            let message = tr(
+                ui,
+                "runtime.open_config_directory_opened",
+                [path.display().to_string()],
+            );
+            push_log(ui, &message);
+            set_status(ui, &message, ToastKind::Success);
+        }
+        Err(error) => {
+            let message = tr(
+                ui,
+                "runtime.open_config_directory_failed",
+                [format!("{}: {error}", path.display())],
+            );
+            push_log(ui, &format_error_line(ui, &message));
+            set_status(ui, &message, ToastKind::Error);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn reveal_directory(path: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new("explorer.exe")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(not(windows))]
+fn reveal_directory(path: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
 }
 
 fn toast_timeout_remaining(remaining: Duration, elapsed: Duration, hovered: bool) -> Duration {

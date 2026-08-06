@@ -15,12 +15,16 @@ flowchart TD
     B -->|手动 watchdog| C[等待父进程并恢复手动 Monitor journal]
     B -->|自动 watchdog| D[等待父进程并恢复 Monitor + 桌面模式]
     B -->|否| E[单实例检查]
-    E --> F[初始化软件渲染、日志、字体]
-    F --> G[恢复遗留自动/手动事务]
-    G --> H[加载并校验 settings.json]
-    H --> I[创建 UI 并绑定回调]
-    I --> J[初始化托盘/快捷键/窗口能力]
-    J --> K[进入 Slint event loop]
+    E --> F[初始化日志]
+    F --> G[严格加载 settings.json]
+    G -->|无效且用户确认| H[隔离为 .invalid-* 并创建全新默认文件]
+    G -->|有效| I[初始化软件渲染、字体和 UI]
+    H --> I
+    I --> J[恢复遗留自动/手动事务]
+    J --> K[初始化托盘/快捷键/窗口能力]
+    K -->|Explorer 未就绪| L[有限重试托盘注册]
+    K --> M[进入 Slint event loop]
+    L --> M
 ```
 
 遗留事务恢复失败时不能删除 journal 或继续宣称环境已恢复。错误必须保留 journal 路径、具体设备/模式错误和下一步操作。

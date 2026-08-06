@@ -10,12 +10,16 @@
 //! - [`sensitivity`] 鼠标灵敏度换算
 //! - [`settings`] 应用设置持久化
 
+pub mod app_paths;
+pub mod atomic_file;
+pub mod autostart;
 pub mod config;
 pub mod custom_resolution;
 pub mod display;
 pub mod display_target;
 pub mod driver_mode_hotkeys;
 pub mod driver_modes;
+pub mod elevation;
 pub mod i18n;
 pub mod manual_display_state;
 pub mod monitor;
@@ -68,6 +72,7 @@ mod ui_contract_tests {
     static SCALING: LazyLock<String> = LazyLock::new(|| normalized(include_str!("scaling.rs")));
     static CUSTOM_RESOLUTION: LazyLock<String> =
         LazyLock::new(|| normalized(include_str!("custom_resolution.rs")));
+    static ELEVATION: LazyLock<String> = LazyLock::new(|| normalized(include_str!("elevation.rs")));
 
     #[test]
     fn existing_driver_mode_can_be_applied_and_unregistered() {
@@ -843,6 +848,16 @@ mod ui_contract_tests {
     }
 
     #[test]
+    fn monitor_operations_prompt_before_runas_and_wait_for_the_old_instance() {
+        assert!(MAIN.contains("request_monitor_elevation("));
+        assert!(MAIN.contains("MonitorElevationDecision::Relaunched"));
+        assert!(MAIN.contains("SingleInstance::acquire(elevated_restart)"));
+        assert!(ELEVATION.contains("ShellExecuteW("));
+        assert!(ELEVATION.contains("ELEVATED_RESTART_ARG"));
+        assert!(ELEVATION.contains("MessageBoxW("));
+    }
+
+    #[test]
     fn display_errors_remain_visible_during_silent_startup() {
         let auto_mode = MAIN
             .split_once("fn set_auto_mode(")
@@ -914,6 +929,21 @@ mod ui_contract_tests {
         assert!(log_view.contains("activated => { log-input.select-all(); }"));
         assert!(APP_WINDOW.contains("if root.show-log: SelectableLogView {"));
         assert!(APP_WINDOW.contains("text: root.log-text;"));
+    }
+
+    #[test]
+    fn runtime_log_exposes_a_button_for_the_application_data_directory() {
+        let log_panel = APP_WINDOW
+            .split_once("// ④ 运行日志")
+            .unwrap()
+            .1
+            .split_once("// ===== Windows 性能优化二级页面 =====")
+            .unwrap()
+            .0;
+        assert!(log_panel.contains("root.t(\"advanced.open_config_directory\")"));
+        assert!(log_panel.contains("root.open-config-directory();"));
+        assert!(MAIN.contains("ui.on_open_config_directory(move ||"));
+        assert!(MAIN.contains("app_paths::data_dir()"));
     }
 
     #[test]

@@ -202,7 +202,7 @@ Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`�
 
 ### 主窗口
 
-主窗口永久使用应用内无边框标题栏：Slint 固定 `no-frame: true`，winit 创建 `ValStretch` HWND 时固定 `with_decorations(false)`，运行期不允许调用 `Window::set_decorations()`。应用内顶部栏始终显示标题、空白拖动区、最小化和关闭，同时保留返回、刷新、主题、性能优化、高级设置和关于等应用操作。旧开发版的 `borderless_window` 设置字段只在加载迁移中识别并删除，不属于当前设置 schema。
+主窗口永久使用应用内无边框标题栏：Slint 固定 `no-frame: true`，winit 创建 `ValStretch` HWND 时固定 `with_decorations(false)`，运行期不允许调用 `Window::set_decorations()`。应用内顶部栏始终显示标题、空白拖动区、最小化和关闭，同时保留返回、刷新、主题、性能优化、高级设置和关于等应用操作。旧开发版的 `borderless_window` 不属于当前设置 schema；包含它的旧文件会被严格拒绝，不会在加载时迁移或改写。
 
 窗口装饰不受页面切换、窗口高度动画、DPI 变化或设置持久化影响。托盘恢复仍通过 `take_snapshot()` / `request_redraw()` 清理 software renderer 的局部重绘缓存，但不得借此修改窗口装饰。
 

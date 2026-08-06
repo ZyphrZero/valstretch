@@ -37,7 +37,7 @@ cargo check --target x86_64-pc-windows-gnu # Linux/WSL 类型检查（需先 rus
 - `[profile.release]` 为日常验证优化：关闭 LTO、8 个 codegen unit、开启增量编译；`[profile.dist]` 才是发布配置：fat LTO、单 codegen unit、关闭增量编译。需降低编译并行压力时给 Cargo 加 `--jobs 1`。
 - `scripts\release.cmd` 始终构建 `dist` profile，并从 `target\dist` 打包；构建阶段未指定 `--bin`，所以会顺带构建上述辅助工具，但发布包只收录 `valstretch.exe`。`-Jobs N` 同时传给测试和构建，`0` / 省略表示 Cargo 默认并行度。`-Pack` 期待 `target\dist\valstretch.vmp.exe`。CMD 入口检查 Cargo、ZIP 和 SHA-256 工具的退出码，不得失败后继续打包旧 exe。
 - 在 Linux/WSL 上直接 `cargo build`（带 GUI）会因 `fontconfig`（slint 依赖）失败。用 `--no-default-features --lib` 或交叉 `check` 绕过；`RUST_FONTCONFIG_DLOPEN=1` 对当前 slint 版本无效，不要用它。
-- `cargo test --no-default-features --lib` 覆盖 `config.rs` 的 ini/区服定位/国服目录搜索、`process.rs` 的区服判定、`monitor.rs` 的选路与恢复、`settings.rs` 的补齐/校验、`i18n.rs` 的 key 对齐/插值。
+- `cargo test --no-default-features --lib` 覆盖 `config.rs` 的 ini/区服定位/国服目录搜索、`process.rs` 的区服判定、`monitor.rs` 的选路与恢复、`settings.rs` 的严格 schema/校验/原子保存、`i18n.rs` 的 key 对齐/插值。
 
 ## 架构
 
@@ -62,6 +62,6 @@ cargo check --target x86_64-pc-windows-gnu # Linux/WSL 类型检查（需先 rus
 - 自动模式恢复必须做“尽力完成”：任一 ini 恢复失败时仍继续恢复其他 ini，并且**始终尝试恢复桌面分辨率**，最后合并上报所有错误。`monitor.rs::resolution_restore_is_attempted_when_config_restore_fails` 锁定此行为。
 - NVIDIA 的 advanced scaling（setting `0x66`：“全屏幕 + GPU”）与 override（setting `0x67`：“覆盖由游戏和程序设置的缩放模式”）是独立状态。手动/自动应用拉伸时会设置 `0x66`，**不会改 `0x67`**；`0x67` 只由高级设置开关直接读写，游戏启动/退出、关闭自动模式、ValStretch 退出都不自动切换它。启动和进入高级设置时以驱动读取值同步 UI；写入失败必须回滚 UI。`nvcpl.dll` 必须经 `src/nvcpl.rs::NvCplLibrary::load()` 以 `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)` 加载（禁止再硬编码单一路径或绕过该加载器），地址固定为 `gpu_index=0/display_index=0`，写入后必须执行 commit。
 - ini 改写中，`FullscreenMode` 行插入在 `HDRDisplayOutputNits` 之后。
-- 设置持久化到 `%APPDATA%/valstretch/settings.json`，默认目标分辨率 1440×1080。`scaling_override` 是最后已知的 NVIDIA 驱动覆盖状态，默认 `false`：启动读驱动成功时驱动值覆盖并回写设置，读取失败时才显示保存值。旧开发版的 `borderless_window` 和 `monitor_auto_region` 会在严格未知字段检查前被删除并回写，不属于当前 schema。新增设置字段要同步 `Settings`、`Default`、`load_from_path`、`reject_unknown_fields`、UI 属性与 `current_settings()`。
+- 设置持久化到 `%APPDATA%/valstretch/settings.json`，默认目标分辨率 1440×1080。`0.5.x` 使用显式 `schema_version = 1` 的完整严格 schema：旧 schema、缺失字段、未知字段和非法值全部拒绝，不补齐、不迁移、不兼容改写；用户确认后只允许把无效文件隔离为 `.invalid-*` 诊断副本并创建全新默认文件。`scaling_override` 是最后已知的 NVIDIA 驱动覆盖状态，默认 `false`：启动读驱动成功时驱动值覆盖并回写设置，读取失败时才显示保存值。新增设置字段要同步 `Settings`、`Default`、`validate`、UI 属性、`current_settings()` 与严格加载测试。
 - 性能优化快照不是普通设置：不得合并进 `settings.json`，不得在启动/退出时静默应用或写回。注册表原值必须区分“不存在”和具体 DWORD；写回失败必须保留快照、保持“应用所选”可重试并显示可操作的错误指引。性能页不得提供独立恢复按钮；开关 `selected` 只是待应用草稿，已应用组合必须由后端 `managed_selection` 单独同步，成功查询时快照存在性统一由 `managed_selection.is_some()` 派生，只有系统状态读取失败时才调用 `query_snapshot_available()`。应用成功前不得因拨动开关改变状态文字、图标或颜色。页面外层只允许一个页面卡片，优化项使用无框分隔行，禁止 card-in-card。
 - 资源图标仅 MSVC 目标通过 `embed-resource` 嵌入（gnu 目标跳过，避免破坏交叉 check）。

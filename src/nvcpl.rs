@@ -258,7 +258,7 @@ mod win {
         /// `NvCplApiInit`；这个无能力约束的入口仅保留给诊断探针和兼容调用点。
         #[cfg(test)]
         pub(crate) fn load() -> Result<Self> {
-            Self::load_first_usable("nvcpl.dll", |library| Ok(library))
+            Self::load_first_usable("nvcpl.dll", Ok)
         }
 
         /// 选择第一个真正满足调用方能力的控制面板 DLL。
@@ -387,7 +387,7 @@ mod win {
             if status == 0 {
                 Ok(())
             } else {
-                Err(NvCplCandidateError::init(&self.origin, &self.path, status))
+                Err(NvCplCandidateError::init(self.origin, &self.path, status))
             }
         }
 
@@ -402,7 +402,7 @@ mod win {
             symbol: &str,
         ) -> std::result::Result<T, NvCplCandidateError> {
             let proc = GetProcAddress(self.module, name).ok_or_else(|| {
-                NvCplCandidateError::missing_symbol(&self.origin, &self.path, symbol)
+                NvCplCandidateError::missing_symbol(self.origin, &self.path, symbol)
             })?;
             Ok(std::mem::transmute_copy(&proc))
         }

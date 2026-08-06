@@ -9,7 +9,9 @@ use serde::de::Error as DeError;
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub const DRIVER_MODE_HOTKEY_SCHEMA_VERSION: u32 = 1;
+use crate::{app_paths, atomic_file};
+
+pub const DRIVER_MODE_HOTKEY_SCHEMA_VERSION: u32 = 2;
 pub const DRIVER_MODE_HOTKEY_FILE_NAME: &str = "driver-mode-hotkeys.json";
 
 /// Win32's `MOD_NOREPEAT` flag. Every registered driver-mode hotkey should use it.
@@ -643,9 +645,7 @@ pub fn format_hotkey(modifiers: HotkeyModifiers, key: HotkeyKey) -> String {
 }
 
 pub fn driver_mode_hotkeys_path() -> Result<PathBuf> {
-    dirs::config_dir()
-        .map(|root| root.join("valstretch").join(DRIVER_MODE_HOTKEY_FILE_NAME))
-        .context("无法获取用户配置目录")
+    app_paths::file(DRIVER_MODE_HOTKEY_FILE_NAME)
 }
 
 pub fn load() -> Result<DriverModeHotkeyStore> {
@@ -670,12 +670,7 @@ pub fn load_from_path(path: &Path) -> Result<DriverModeHotkeyStore> {
 
 pub fn save_to_path(path: &Path, store: &DriverModeHotkeyStore) -> Result<()> {
     store.validate()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("创建 driver mode 快捷键目录失败: {}", parent.display()))?;
-    }
-    let text = serde_json::to_string_pretty(store).context("序列化 driver mode 快捷键失败")?;
-    fs::write(path, text)
+    atomic_file::write_json(path, store)
         .with_context(|| format!("保存 driver mode 快捷键失败: {}", path.display()))
 }
 
@@ -738,17 +733,17 @@ mod tests {
 
     #[test]
     fn strict_schema_rejects_unknown_fields_and_version() {
-        let unknown_top_level = r#"{"schema_version":1,"bindings":[],"extra":true}"#;
+        let unknown_top_level = r#"{"schema_version":2,"bindings":[],"extra":true}"#;
         assert!(serde_json::from_str::<DriverModeHotkeyStore>(unknown_top_level).is_err());
 
         let unknown_binding = r#"{
-            "schema_version": 1,
+            "schema_version": 2,
             "bindings": [{"mode_id":"one","modifiers":[],"key":"A","extra":true}]
         }"#;
         assert!(serde_json::from_str::<DriverModeHotkeyStore>(unknown_binding).is_err());
 
         let store = DriverModeHotkeyStore {
-            schema_version: 2,
+            schema_version: 1,
             bindings: Vec::new(),
         };
         assert!(store.validate().unwrap_err().to_string().contains("schema"));

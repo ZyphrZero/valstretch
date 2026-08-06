@@ -150,6 +150,7 @@ startup_minimized_to_tray = "起動時にトレイに最小化"
 close_to_tray = "閉じるボタンでトレイに最小化"
 language = "言語"
 run_log = "実行ログ"
+open_config_directory = "設定フォルダーを開く"
 missing_config_hint = "選択されたリージョンの設定ファイルが検出されませんでした。「詳細設定」でフォルダーを選択するか「自動検出」を使用するか、設定済みのリージョンに切り替えてください。"
 
 amd_scaling = "AMD display scaling"
@@ -252,7 +253,23 @@ advanced_settings = "詳細設定"
 show = "パネルを表示"
 exit = "終了"
 
+[startup]
+invalid_data_title = "ValStretch の起動データが無効です"
+invalid_data_prompt = "ValStretch は {0} を読み込めませんでした。\n\nファイル: {1}\n原因: {2}\n\nこの新しいバージョンは厳密なデータスキーマを使用し、古いファイルの移行、補完、上書きを行いません。「はい」を選ぶと、元のファイルを同じフォルダーの .invalid-* 診断コピーとして隔離し、新しい既定ファイルを作成して起動を続行します。「いいえ」を選ぶと、元のファイルを保持して終了します。"
+fatal_title = "ValStretch を起動できませんでした"
+fatal_message = "ValStretch は起動を完了できませんでした。\n\n原因: {0}\n\nエラーに示されたパス、権限、Windows コンポーネント、またはセキュリティソフトの手順に従い、ValStretch を再起動してください。.invalid-* 診断コピーがある場合は保存してください。"
+
+[elevation]
+required_title = "管理者権限が必要です"
+required_message = "{0} では Windows Monitor デバイスの状態を変更するため、管理者権限が必要です。\n\nValStretch を再起動して管理者権限を要求しますか？「はい」で現在のインスタンスを終了し、新しい管理者インスタンスで続行します。起動後に操作をもう一度実行してください。「いいえ」で操作をキャンセルします。"
+purpose_manual_monitor = "手動 Monitor 無効化方式"
+purpose_auto_monitor = "自動 Monitor 無効化方式"
+purpose_pending_recovery = "未完了の Monitor トランザクションの復旧"
+declined_message = "管理者権限の要求をキャンセルしたため、Monitor 操作は実行されませんでした。続行するにはもう一度操作し、UAC ダイアログで「はい」を選択してください。"
+
 [runtime]
+open_config_directory_opened = "ValStretch の設定フォルダーを開きました: {0}"
+open_config_directory_failed = "ValStretch の設定フォルダーを開けませんでした: {0}。フォルダーの権限またはセキュリティソフトを確認して再試行してください。"
 app_started = "アプリが起動しました。VALORANT のインストール/設定パスを入力するか、「自動検出」を使用してください。"
 app_started_monitor_route = "アプリが起動しました。モニター無効化方式は手動管理コンソールを使用します。"
 auto_detected_existing = "{0} の設定ファイル {1} 個を自動検出しました。"
@@ -311,7 +328,6 @@ monitor_route_restore_status_failed = "モニター無効化方式の復元に�
 monitor_route_pending_restored = "前回の未完了のモニター無効化トランザクションを復元しました。"
 monitor_route_pending_restore_failed = "前回のモニター無効化トランザクションの復元に失敗しました: {0}"
 autostart_sync_failed = "スタートアップ登録の書き込みに失敗しました: {0}。設定は保存されましたが、次回サインイン時に ValStretch が自動起動しない可能性があります。セキュリティソフトがレジストリ書き込みを妨げていないか確認し、詳細設定で「起動時に自動起動」をいったんオフにして再度オンにしてください。それでも失敗する場合は、この exe のショートカットをスタートアップフォルダー（Win+R で shell:startup）に置いてください。"
-autostart_admin_flag_warning = "スタートアップ登録は書き込まれましたが、このプログラムに「管理者としてこのプログラムを実行する」互換性フラグが設定されています。Windows はサインイン時に管理者権限を必要とするプログラムを自動起動しないため、自動起動はスキップされます。valstretch.exe を右クリックし、プロパティ →「互換性」で「管理者としてこのプログラムを実行する」のチェックを外して適用し、詳細設定で「起動時に自動起動」をオフにして再度オンにしてください。ValStretch の実行に管理者権限は不要です（モニター無効化方式のみ、必要時に個別に昇格を要求します）。"
 monitor_route_manual_only = "モニター無効化方式は手動モードのみ対応しています。"
 monitor_auto_pending_restored = "前回の未完了の自動トランザクションからモニターデバイスと元のデスクトップモードを復元しました。"
 monitor_auto_pending_restore_failed = "前回の Monitor 自動トランザクションの復元に失敗しました: {0}"

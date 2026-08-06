@@ -39,8 +39,8 @@
 - `handle_monitor_auto_event()`：Monitor 自动事件到 UI。
 - `current_settings()`：从 UI 组装完整 `Settings`。
 - `persist_settings()`：校验、保存并同步外部系统状态。
-- `set_launch_at_startup()`：同步当前 exe 到 HKCU Run；启用时同时清理本条目的 StartupApproved 禁用标记。
-- `autostart_blocked_by_admin_compat_flag()`：检测当前 exe 在 HKCU/HKLM AppCompatFlags 中的 `RUNASADMIN` 标记。
+- `load_settings_with_recovery()` / `load_hotkeys_with_recovery()`：严格加载；用户确认后隔离无效文件并创建全新默认文件。
+- `autostart::synchronize()`：同步并回读验证当前 exe 的唯一 HKCU Run 启动项。
 - `quit_application()`：正常退出和恢复编排。
 
 改动注意：后台线程必须通过 Slint event loop 更新 UI；面向用户的底层错误要在这里映射成一致的 i18n 引导文案。
@@ -422,7 +422,7 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 
 ### `src/settings.rs`
 
-职责：严格 JSON schema、默认值、缺字段补齐、未知字段拒绝、跨字段校验和原子保存。
+职责：显式版本的完整严格 JSON schema、默认值、缺失/未知/旧 schema 拒绝、跨字段校验和原子保存。
 
 主要类型与入口：
 
@@ -432,7 +432,7 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 - `Settings::validate()`
 - `Settings::save()`
 
-新增字段必须同步 `Settings`、`Default`、`load_from_path()`、未知字段白名单、校验、UI 属性和 `main.rs::current_settings()`。
+新增字段必须同步 `Settings`、`Default`、校验、UI 属性、`main.rs::current_settings()` 和完整严格加载测试；不添加补字段或旧 schema 迁移分支。
 
 ### `src/i18n.rs`
 
@@ -449,7 +449,7 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 
 ### `src/runtime_log.rs`
 
-职责：将 `env_logger` 输出保留在标准日志通道，同时把应用自身 target 的记录镜像到线程安全 UI 缓冲区。
+职责：将 `env_logger` 输出保留在标准日志通道，把全部启用的记录追加持久化到 `%APPDATA%\valstretch\valstretch.log`，并把应用自身 target 的记录镜像到线程安全 UI 缓冲区。
 
 主要类型与入口：
 
@@ -457,6 +457,8 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 - `RuntimeLogEntry`
 - `RuntimeLogBuffer::drain()`
 - `init()`
+
+日志文件按大小轮转为 `.1`、`.2`、`.3`，每行写入后立即 flush；日志目录创建或文件打开失败会阻止启动并显示准确路径与权限处理步骤。
 
 UI 使用定时器 drain，避免从日志线程直接触碰 Slint。
 

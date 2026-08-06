@@ -100,7 +100,7 @@ present == true && started == true
 
 ### 权限
 
-禁用/启用 Monitor 通常需要管理员权限。`process_is_elevated()` 在 Monitor 自动预检阶段检查；权限不足时应明确要求以管理员身份重新运行 ValStretch，而不是稍后尝试部分禁用。
+禁用/启用 Monitor 通常需要管理员权限。`process_is_elevated()` 在 Monitor 自动预检阶段检查；权限不足时由 UI 弹出明确的 UAC 是/否确认。用户确认后通过 `ShellExecuteW("runas", ...)` 启动同一 exe，旧实例退出并释放单实例锁，管理员实例继续启动；拒绝或 UAC 启动失败时取消操作并保留准确原因，不得部分禁用或伪造成功。
 
 ### 恢复
 

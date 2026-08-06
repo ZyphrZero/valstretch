@@ -1,9 +1,9 @@
 //! 可恢复的 Windows 游戏性能配置。
 
+use crate::{app_paths, atomic_file};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
@@ -529,9 +529,7 @@ fn validate_snapshot(snapshot: &PerformanceSnapshot) -> Result<()> {
 }
 
 fn snapshot_path() -> Result<PathBuf> {
-    dirs::config_dir()
-        .map(|root| root.join("valstretch").join(SNAPSHOT_FILE_NAME))
-        .context("无法获取用户配置目录；请确认 Windows 用户配置目录可用后重试")
+    app_paths::file(SNAPSHOT_FILE_NAME)
 }
 
 fn load_snapshot_from_path(path: &Path) -> Result<Option<PerformanceSnapshot>> {
@@ -556,49 +554,12 @@ fn load_snapshot_from_path(path: &Path) -> Result<Option<PerformanceSnapshot>> {
 
 fn save_snapshot_to_path(path: &Path, snapshot: &PerformanceSnapshot) -> Result<()> {
     validate_snapshot(snapshot)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| {
-            format!(
-                "创建性能优化快照目录失败: {}。请检查目录权限后重试",
-                parent.display()
-            )
-        })?;
-    }
-    let temp = path.with_extension("json.tmp");
-    let text = serde_json::to_vec_pretty(snapshot).context("序列化性能优化快照失败")?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .with_context(|| {
-            format!(
-                "创建性能优化临时快照失败: {}。请删除残留临时文件后重试",
-                temp.display()
-            )
-        })?;
-    file.write_all(&text).with_context(|| {
+    atomic_file::write_json(path, snapshot).with_context(|| {
         format!(
-            "写入性能优化临时快照失败: {}。请检查磁盘空间后重试",
-            temp.display()
+            "保存性能优化快照失败: {}。请检查磁盘空间和目录权限后重试",
+            path.display()
         )
-    })?;
-    file.sync_all().with_context(|| {
-        format!(
-            "刷新性能优化临时快照失败: {}。请检查磁盘后重试",
-            temp.display()
-        )
-    })?;
-    drop(file);
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(error).with_context(|| {
-            format!(
-                "提交性能优化快照失败: {}。请检查目录权限后重试",
-                path.display()
-            )
-        });
-    }
-    Ok(())
+    })
 }
 
 #[cfg(windows)]

@@ -5,6 +5,7 @@ use crate::custom_resolution::{
 };
 use crate::display::{self, AvailableDisplayMode};
 use crate::display_target::{self, DisplayTargetProbe, ProbeMapping, RationalRefreshRate};
+use crate::{app_paths, atomic_file};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -1428,15 +1429,11 @@ fn apply_saved_mode_order(modes: &mut [CustomModeDescriptor], order: &DriverMode
 }
 
 fn registry_path() -> Result<PathBuf> {
-    dirs::config_dir()
-        .map(|root| root.join("valstretch").join(REGISTRY_FILE_NAME))
-        .context("无法获取用户配置目录")
+    app_paths::file(REGISTRY_FILE_NAME)
 }
 
 fn mode_order_path() -> Result<PathBuf> {
-    dirs::config_dir()
-        .map(|root| root.join("valstretch").join(MODE_ORDER_FILE_NAME))
-        .context("无法获取用户配置目录")
+    app_paths::file(MODE_ORDER_FILE_NAME)
 }
 
 fn load_registry_from_path(path: &Path) -> Result<CustomModeRegistry> {
@@ -1452,13 +1449,7 @@ fn load_registry_from_path(path: &Path) -> Result<CustomModeRegistry> {
 
 fn save_registry_to_path(path: &Path, registry: &CustomModeRegistry) -> Result<()> {
     validate_registry(registry)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("创建 registry 目录失败: {}", parent.display()))?;
-    }
-    let text =
-        serde_json::to_string_pretty(registry).context("序列化 custom mode registry 失败")?;
-    fs::write(path, text)
+    atomic_file::write_json(path, registry)
         .with_context(|| format!("保存 custom mode registry 失败: {}", path.display()))
 }
 
@@ -1476,12 +1467,8 @@ fn load_mode_order_from_path(path: &Path) -> Result<DriverModeOrder> {
 
 fn save_mode_order_to_path(path: &Path, order: &DriverModeOrder) -> Result<()> {
     validate_mode_order(order)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("创建 driver mode 排序目录失败: {}", parent.display()))?;
-    }
-    let text = serde_json::to_string_pretty(order).context("序列化 driver mode 排序失败")?;
-    fs::write(path, text).with_context(|| format!("保存 driver mode 排序失败: {}", path.display()))
+    atomic_file::write_json(path, order)
+        .with_context(|| format!("保存 driver mode 排序失败: {}", path.display()))
 }
 
 fn validate_mode_order(order: &DriverModeOrder) -> Result<()> {

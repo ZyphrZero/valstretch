@@ -2,7 +2,7 @@
 
 ## 1. 用户数据根目录
 
-Rust 的 `dirs::config_dir()` 在 Windows 通常解析为：
+所有生产代码经 `app_paths.rs` 解析唯一根目录：
 
 ```text
 %APPDATA%\valstretch
@@ -14,10 +14,10 @@ Rust 的 `dirs::config_dir()` 在 Windows 通常解析为：
 
 | 文件 | Schema | 写入者 | 生命周期 | 删除条件 |
 |---|---:|---|---|---|
-| `settings.json` | 严格字段集合 | `settings.rs` / `main.rs` | 长期 | 用户手动删除 |
+| `settings.json` | `1`，完整严格字段集合 | `settings.rs` / `main.rs` | 长期 | 用户确认后隔离为 `.invalid-*` |
 | `custom-mode-registry.json` | `1` | `driver_modes.rs` | 长期 | registry 为空时可清理 |
 | `driver-mode-order.json` | `1` | `driver_modes.rs` | 长期 | 无自动恢复语义 |
-| `driver-mode-hotkeys.json` | `1` | `driver_mode_hotkeys.rs` | 长期 | 无绑定时由实现决定清理 |
+| `driver-mode-hotkeys.json` | `2` | `driver_mode_hotkeys.rs` | 长期 | 用户确认后隔离无效文件 |
 | `manual-display-state.json` | `1` | `manual_display_state.rs` | 跨重启 | 用户显式恢复原模式成功 |
 | `monitor-disable-transaction.json` | `3` | `monitor_disable_route.rs` | 手动 Monitor 事务 | Monitor 全部恢复成功 |
 | `monitor-disable-auto-transaction.json` | `1` | `monitor_disable_auto.rs` | 单局自动事务 | Monitor 和桌面全部恢复成功 |
@@ -32,25 +32,25 @@ Rust 的 `dirs::config_dir()` 在 Windows 通常解析为：
 `Settings::load()`：
 
 1. 文件不存在时返回内置默认值，不强制立即创建文件。
-2. 文件存在时要求根值是 JSON object。
-3. 在未知字段检查前删除旧开发版的 `borderless_window` 和 `monitor_auto_region`，并标记需要回写。
-4. 拒绝其余未知字段，避免拼写错误或未声明字段被悄悄忽略。
-5. 已知的新字段缺失时使用该字段默认值补齐。
-6. 补齐或迁移后的对象通过完整校验后回写。
-7. Monitor 自动设置缺少完整前置条件时，只会关闭持久化的 `auto_mode` 并等待用户重新开启，不猜测目标模式。
+2. 文件存在时一次性反序列化完整 `Settings`，根值必须是 JSON object。
+3. `schema_version` 必须精确等于 `1`。
+4. 缺失字段、未知字段、旧字段、`null`、非法值和交叉约束失败全部拒绝。
+5. 加载失败时不修改原文件，也不静默关闭功能或填充默认值。
+6. 常规 Windows 启动会显示原生确认框；只有用户选择“是”后才把原文件隔离为同目录的 `.invalid-*` 诊断副本，并创建全新默认文件。
 
-“缺字段补齐”和“未知字段拒绝”同时存在：这是受控 schema 演进，不是宽松兼容解析。
+这是新版本的严格边界，不提供旧 schema 迁移或兼容解析。`borderless_window`、`monitor_auto_region` 等旧字段与任何未知字段一样直接导致拒绝。
 
 ### 路径与区域字段
 
 | 字段 | 默认 | 允许值/含义 |
 |---|---|---|
+| `schema_version` | `1` | 必须精确等于当前 schema |
 | `config_root` | `""` | 当前选中的兼容路径槽；空或绝对路径 |
 | `config_root_cn` | `""` | 国服 `live` 根；空或绝对路径 |
 | `config_root_intl` | `""` | 国际服 `%LOCALAPPDATA%\VALORANT` 根；空或绝对路径 |
 | `config_region` | `0` | 高级设置路径槽：`0` 国服，`1` 国际服 |
 | `manual_config_region` | `0` | 传统手动操作区服：`0` 国服，`1` 国际服 |
-Monitor 自动模式从实际进程路径选区服。`monitor_auto_region` 已从 `Settings`、校验和保存路径删除，只作为一次性加载迁移的废弃字段名存在，不能重新引入为运行时选择。
+Monitor 自动模式从实际进程路径选区服。`monitor_auto_region` 已从 `Settings`、校验和保存路径删除；带该字段的旧文件会被严格拒绝，不能重新引入为运行时选择。
 
 ### 分辨率和路线字段
 
@@ -107,7 +107,7 @@ Monitor 自动模式从实际进程路径选区服。`monitor_auto_region` 已�
 
 ### 保存规则
 
-保存前调用 `Settings::validate()`。验证失败时不写文件。保存应创建父目录并使用模块既有安全写入方式；不要先截断正式文件再序列化。
+保存前调用 `Settings::validate()`。验证失败时不写文件。`settings.json`、快捷键、模式 registry、模式顺序、手动显示状态和性能快照均使用 `atomic_file`：在目标同目录创建唯一临时文件，完整写入并 `sync_all` 后，通过 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子替换。正式文件不会先被截断。
 
 性能优化快照不属于 `settings.json`。它有独立严格 schema、生命周期和恢复责任，详见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
@@ -117,16 +117,14 @@ Monitor 自动模式从实际进程路径选区服。`monitor_auto_region` 已�
 
 1. `Settings` struct。
 2. `Default`。
-3. `load_from_path()` 的字段补齐。
-4. `reject_unknown_fields()` 的允许集合。
-5. `validate()` 和必要的 `SettingsValidationError`。
-6. `SettingsValidationError::i18n_key()` / `i18n_args()`。
-7. `ui/app-window.slint` 对应属性。
-8. `main.rs` 的设置到 UI 初始化。
-9. `main.rs::current_settings()` 的 UI 到设置回收。
-10. 保存触发点和外部系统同步。
-11. `settings.rs` 的缺字段、未知字段、默认值和非法值测试。
-12. 若新增错误 key，同步七个 i18n 文件。
+3. `validate()` 和必要的 `SettingsValidationError`。
+4. `SettingsValidationError::i18n_key()` / `i18n_args()`。
+5. `ui/app-window.slint` 对应属性。
+6. `main.rs` 的设置到 UI 初始化。
+7. `main.rs::current_settings()` 的 UI 到设置回收。
+8. 保存触发点和外部系统同步。
+9. `settings.rs` 的完整 round-trip、缺字段、未知字段、旧 schema、默认值和非法值测试。
+10. 若新增错误 key，同步七个 i18n 文件。
 
 漏掉任何一项都可能导致设置无法持久化、启动 panic、未知字段拒绝或 UI 看似成功但重启丢失。
 
@@ -354,7 +352,7 @@ Registry 区分：
 HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch
 ```
 
-值为带引号的当前 exe 完整路径；启用“自启动后最小化到托盘”时追加 `/silent`。它由 `main.rs::set_launch_at_startup()` 管理。
+值为带引号的当前 exe 完整路径；启用“自启动后最小化到托盘”时追加 `/silent`。它由 `autostart::synchronize()` 统一管理；启动文件夹和计划任务都不是受支持的第二实现。
 
 任务管理器“启动应用”禁用 ValStretch 后，Windows 还会写入：
 
@@ -362,7 +360,7 @@ HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch
 HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\ValStretch
 ```
 
-仅重写 Run 值不足以重新启用该项目。用户在应用内重新开启自启动时，`clear_startup_approved_disable_flag()` 会删除本条目的禁用标记；键或值不存在视为无需处理，其他打开、删除或关闭错误显式返回。
+仅重写 Run 值不足以重新启用该项目。用户在应用内重新开启自启动时，`autostart` 会删除本条目的禁用标记；键或值不存在视为无需处理，其他打开、删除或关闭错误显式返回。写入后还会回读确认 Run 命令完全相等且 StartupApproved 值确实不存在。
 
 另一个阻塞源是当前 exe 的兼容性 `RUNASADMIN` 标记：
 
@@ -371,9 +369,9 @@ HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers
 HKLM\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers
 ```
 
-这里的 value name 是当前 exe 完整路径。`autostart_blocked_by_admin_compat_flag()` 依次读取 HKCU、HKLM，只要值包含 `RUNASADMIN` 就提示用户到“属性 -> 兼容性”取消“以管理员身份运行此程序”。程序只检测和指导，不自动删除用户或第三方设置的兼容性标记。ValStretch 常规启动不需要永久管理员兼容性标记；Monitor 路线在需要时单独要求提权。
+这里的 value name 是当前 exe 完整路径。`autostart` 依次严格读取 HKCU、HKLM，只要值包含 `RUNASADMIN` 就拒绝启用并提示用户到“属性 -> 兼容性”取消“以管理员身份运行此程序”；读取本身失败也会显式上报，不能按“未设置”继续。程序只检测和指导，不自动删除用户或第三方设置的兼容性标记。ValStretch 常规启动不需要永久管理员兼容性标记；Monitor 路线在需要时单独要求提权。
 
-`persist_settings()` 先保存 `settings.json`，再同步注册表。因此注册表失败时设置文件可能已记录 `launch_at_startup=true`，但 UI 必须通过状态文案和运行日志明确说明“下次登录可能不会启动”及重试入口；若该出口启用 Toast，也必须复用同一根因文案。应用启动时再次同步失败只影响下次登录，不得终止当前会话。成功写入 Run 后若检测到 `RUNASADMIN`，同样必须显示可见警告。
+`persist_settings()` 先原子保存 `settings.json`，再同步和验证注册表。因此注册表失败时设置文件可能已记录 `launch_at_startup=true`，但 UI 必须通过状态文案、运行日志和 Toast 明确说明“下次登录可能不会启动”、具体失败对象及同一开关的重试入口。应用启动时再次同步失败只影响下次登录，不得终止当前会话，也不得宣称自启已生效。临时目录中的 exe 会在写入 Run 前被拒绝。
 
 ## 14. 数据恢复原则
 
@@ -383,4 +381,4 @@ HKLM\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers
 - 不要把 `settings.json` 中的缩放值视为驱动真相。
 - 不要覆盖 `.valbak`，除非用户明确决定放弃最早原始配置。
 - 不要删除 `performance-optimization.json` 来解除性能页错误；处理根因后让同一事务重试写回。
-- 处理损坏 JSON 时先保留原文件和错误内容，再让应用用默认值重新生成；不要在解析失败路径静默清空。
+- 处理 `settings.json` 或 `driver-mode-hotkeys.json` 的旧 schema/损坏 JSON 时，使用启动确认框隔离错误点名的单个文件；应用会保留 `.invalid-*` 诊断副本并创建全新默认文件。不要手动删除整个数据目录，也不要把 journal 当普通配置隔离。

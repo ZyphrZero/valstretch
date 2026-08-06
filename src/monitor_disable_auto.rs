@@ -945,9 +945,7 @@ fn ensure_all_monitors_started_for_auto(monitors: &[MonitorDeviceState]) -> Resu
 }
 
 pub fn journal_path() -> Result<PathBuf> {
-    dirs::config_dir()
-        .map(|root| root.join("valstretch").join(JOURNAL_FILE_NAME))
-        .context("无法获取用户配置目录")
+    crate::app_paths::file(JOURNAL_FILE_NAME)
 }
 
 pub fn has_pending_transaction() -> Result<bool> {

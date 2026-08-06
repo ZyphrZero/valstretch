@@ -4,6 +4,7 @@
 //! `config`、`display` 和 `monitor` 维护；这里仅负责 present Monitor devnode 的
 //! 禁用、恢复、持久化 journal 与异常退出看门狗。
 
+use crate::app_paths;
 use crate::monitor_device::{self, MonitorDeviceState};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -77,9 +78,7 @@ impl Drop for ActiveMonitorDisableRoute {
 
 /// journal 的固定位置，与 `settings.json` 同属 `%APPDATA%/valstretch`。
 pub fn journal_path() -> Result<PathBuf> {
-    dirs::config_dir()
-        .map(|root| root.join("valstretch").join(JOURNAL_FILE_NAME))
-        .context("无法获取用户配置目录")
+    app_paths::file(JOURNAL_FILE_NAME)
 }
 
 /// 读取尚未恢复的新路线事务。文件不存在返回 `Ok(None)`。

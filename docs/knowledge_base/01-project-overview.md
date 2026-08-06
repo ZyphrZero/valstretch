@@ -88,7 +88,7 @@ Windows 输出同一低分辨率模式
 | 进程检测 | `sysinfo` |
 | 配置序列化 | `serde`、`serde_json`、`toml` |
 | 错误上下文 | `anyhow` |
-| 日志 | `log`、`env_logger`、应用内镜像缓冲区 |
+| 日志 | `log`、`env_logger`、`%APPDATA%\valstretch\valstretch.log`、应用内镜像缓冲区 |
 | 文件夹选择 | `rfd`，通过 helper 进程隔离 |
 | 驱动接口 | NVAPI、NVIDIA 控制面板 API（`nvcpl.dll`，由 NVIDIA 控制面板或 NVIDIA App 提供）CT API、AMD ADL2/ADLX |
 
@@ -157,13 +157,13 @@ GUI 主程序启动阶段大致承担以下职责：
 1. 解析内部 helper 参数；watchdog 和文件夹选择 helper 走专用分支，不创建常规主窗口。
 2. 建立单实例约束；第二个常规实例不会继续初始化完整应用。
 3. 初始化日志，将项目日志同步到终端和 UI 缓冲区。
-4. 加载、迁移、补齐并严格校验 `settings.json`；废弃字段在未知字段检查前被显式删除并回写。
+4. 按显式 `schema_version` 完整严格加载 `settings.json`；不迁移、不补字段、不删除旧字段，加载失败时由用户确认是否隔离原文件并创建全新默认文件。
 5. 显式选择 winit 软件渲染后端，固定主窗口为无边框，并配置 toast 窗口不激活、不显示任务栏按钮。
 6. 注册嵌入字体与 CJK 回落链。
 7. 恢复未完成的 Monitor 手动或自动事务；失败时保留 journal 并向用户报告。
 8. 创建 Slint 主窗口，安装翻译回调并打开 `translations-ready` 屏障。
 9. 将设置同步到 UI，连接所有回调。
-10. 初始化原生托盘、全局快捷键、窗口图标、DPI 和通知能力。
+10. 初始化原生托盘、全局快捷键、窗口图标、DPI 和通知能力；登录早期 Explorer 未就绪时托盘注册执行有限重试。
 11. 根据设置恢复自动模式或最小化到托盘状态。
 
 精确顺序以 [`src/main.rs`](../../src/main.rs) 为准，尤其不要把外部状态恢复移动到可能再次修改显示状态的初始化之后。

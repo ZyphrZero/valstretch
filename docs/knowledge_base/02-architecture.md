@@ -263,7 +263,7 @@ Win32/驱动/文件系统错误
   -> 运行日志保留技术细节，Toast 提供可执行动作
 ```
 
-`runtime_log.rs` 同时保留 `env_logger` 输出和 UI 镜像。不要用 UI 日志替代真正的 `log` 记录，也不要只向终端写用户无法看到的恢复错误。
+`runtime_log.rs` 同时保留 `env_logger` 输出、`%APPDATA%\valstretch\valstretch.log` 持久化文件和 UI 镜像。不要用 UI 日志替代真正的 `log` 记录，也不要只向终端写用户无法看到的恢复错误。
 
 ## 8. 平台隔离
 

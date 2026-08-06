@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -34,6 +35,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_BOTTOMALIGN, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
     WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
 };
+
+const TRAY_ADD_MAX_ATTEMPTS: usize = 20;
+const TRAY_ADD_RETRY_INTERVAL: Duration = Duration::from_millis(250);
+
+fn retry_tray_add(mut add: impl FnMut() -> bool, mut wait: impl FnMut(Duration)) -> bool {
+    for attempt in 0..TRAY_ADD_MAX_ATTEMPTS {
+        if add() {
+            return true;
+        }
+        if attempt + 1 < TRAY_ADD_MAX_ATTEMPTS {
+            wait(TRAY_ADD_RETRY_INTERVAL);
+        }
+    }
+    false
+}
 
 /// 主线程消费的托盘事件。
 pub enum TrayEvent {
@@ -641,9 +657,14 @@ fn tray_main(
 
             // 添加托盘图标。
             let nid = build_nid(hwnd, hicon, &tooltip);
-            if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+            if !retry_tray_add(
+                || Shell_NotifyIconW(NIM_ADD, &nid).as_bool(),
+                std::thread::sleep,
+            ) {
                 let _ = DestroyWindow(hwnd);
-                return Err(std::io::Error::other("Shell_NotifyIconW(NIM_ADD) 失败"));
+                return Err(std::io::Error::other(format!(
+                    "Shell_NotifyIconW(NIM_ADD) 连续 {TRAY_ADD_MAX_ATTEMPTS} 次失败。Windows Explorer 托盘可能尚未完成登录初始化，或启动项被系统策略/安全软件限制。请等待桌面和任务栏加载完成后重新启动 ValStretch；若仍失败，请在任务管理器中重启“Windows 资源管理器”，检查安全软件与启动项策略后重试"
+                )));
             }
 
             let tid = GetCurrentThreadId();
@@ -709,7 +730,11 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
     if let Some(ctx) = ctx_of(hwnd) {
         if msg == ctx.taskbar_created && ctx.taskbar_created != 0 {
             let nid = build_nid(hwnd, ctx.hicon, &ctx.tooltip);
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+                log::error!(
+                    "Windows Explorer 重启后重新注册 ValStretch 托盘图标失败。请等待任务栏恢复后重新启动 ValStretch；若仍失败，请检查系统策略或安全软件是否阻止通知区域图标"
+                );
+            }
             return LRESULT(0);
         }
     }
@@ -798,8 +823,8 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 #[cfg(test)]
 mod tests {
     use super::{
-        is_supported_virtual_key, resolve_hotkey_message, RegisteredHotkey, TrayHotkeyBinding,
-        HOTKEY_ID_BASE,
+        is_supported_virtual_key, resolve_hotkey_message, retry_tray_add, RegisteredHotkey,
+        TrayHotkeyBinding, HOTKEY_ID_BASE, TRAY_ADD_MAX_ATTEMPTS,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL};
 
@@ -866,5 +891,37 @@ mod tests {
         }
         assert!(!is_supported_virtual_key(0xC1));
         assert!(!is_supported_virtual_key(0xDA));
+    }
+
+    #[test]
+    fn tray_add_retries_until_explorer_accepts_the_icon() {
+        let mut attempts = 0;
+        let mut waits = 0;
+        let added = retry_tray_add(
+            || {
+                attempts += 1;
+                attempts == 3
+            },
+            |_| waits += 1,
+        );
+        assert!(added);
+        assert_eq!(attempts, 3);
+        assert_eq!(waits, 2);
+    }
+
+    #[test]
+    fn tray_add_stops_after_the_bounded_login_retry_window() {
+        let mut attempts = 0;
+        let mut waits = 0;
+        let added = retry_tray_add(
+            || {
+                attempts += 1;
+                false
+            },
+            |_| waits += 1,
+        );
+        assert!(!added);
+        assert_eq!(attempts, TRAY_ADD_MAX_ATTEMPTS);
+        assert_eq!(waits, TRAY_ADD_MAX_ATTEMPTS - 1);
     }
 }

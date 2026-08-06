@@ -163,6 +163,7 @@ startup_minimized_to_tray = "自启动后最小化到托盘"
 close_to_tray = "关闭面板时最小化到托盘"
 language = "语言"
 run_log = "运行日志"
+open_config_directory = "打开配置目录"
 missing_config_hint = "当前区服未检测到配置文件。请在「高级设置」中选择目录或使用「自动检测」，或切换到已配置区服。"
 
 [window]
@@ -251,7 +252,23 @@ advanced_settings = "去高级设置"
 show = "显示面板"
 exit = "退出"
 
+[startup]
+invalid_data_title = "ValStretch 启动数据无效"
+invalid_data_prompt = "ValStretch 无法加载 {0}。\n\n文件：{1}\n原因：{2}\n\n此全新版本使用严格数据 schema，不会迁移、补齐或覆盖旧文件。选择“是”会把原文件隔离为同目录下的 .invalid-* 诊断副本，创建全新默认文件并继续启动；选择“否”会保留原文件并退出。"
+fatal_title = "ValStretch 启动失败"
+fatal_message = "ValStretch 无法完成启动。\n\n原因：{0}\n\n请按错误中指出的路径、权限、Windows 组件或安全软件处理步骤操作，然后重新启动 ValStretch。若错误涉及 .invalid-* 文件，请保留该诊断副本以便排查。"
+
+[elevation]
+required_title = "需要管理员权限"
+required_message = "{0}需要修改 Windows Monitor 设备状态，这项操作必须由管理员权限执行。\n\n是否现在重新启动 ValStretch 并请求管理员权限？选择“是”后当前实例会退出，新的管理员实例会继续启动；启动完成后请重新触发刚才的操作。选择“否”则取消本次操作。"
+purpose_manual_monitor = "手动禁用 Monitor 路线"
+purpose_auto_monitor = "自动禁用 Monitor 路线"
+purpose_pending_recovery = "恢复未完成的 Monitor 事务"
+declined_message = "你已取消管理员提权，本次 Monitor 操作未执行。要继续，请重新触发该操作并在 UAC 提示中选择“是”；否则请先恢复当前用户权限下可完成的配置。"
+
 [runtime]
+open_config_directory_opened = "已打开 ValStretch 配置目录：{0}"
+open_config_directory_failed = "打开 ValStretch 配置目录失败：{0}。请检查目录权限或安全软件拦截后重试。"
 app_started = "程序已启动。请填写 VALORANT 安装或配置目录，或使用“自动检测”。"
 app_started_monitor_route = "程序已启动。禁用监视器路线使用手动管理台。"
 auto_detected_existing = "已自动检测到{0} {1} 个配置文件。"
@@ -309,8 +326,7 @@ monitor_route_restore_failed = "禁用监视器路线恢复失败，journal 已�
 monitor_route_restore_status_failed = "禁用监视器路线恢复失败"
 monitor_route_pending_restored = "检测到上次未完成的禁用监视器事务，已按当前 present 设备状态完成恢复确认。"
 monitor_route_pending_restore_failed = "恢复上次禁用监视器事务失败，journal 已保留: {0}。请确认所有显示器均已连接且设备管理器中的 Monitor 无异常，随后以管理员身份重新启动 ValStretch 重试；请勿手动删除事务文件。"
-autostart_sync_failed = "写入开机自启动失败: {0}。本次设置已保存，但下次登录可能不会自动启动 ValStretch。请确认 exe 未被安全软件拦截注册表写入后，在高级设置中关闭再重新开启“开机自启动”重试；若仍失败，可手动将本 exe 的快捷方式放入“启动”文件夹（Win+R 输入 shell:startup）。"
-autostart_admin_flag_warning = "开机自启动已写入，但检测到本程序带“以管理员身份运行此程序”兼容性标记。Windows 登录时不会自动启动需要管理员权限的程序，因此自启会被跳过。请右键 valstretch.exe →“属性”→“兼容性”，取消勾选“以管理员身份运行此程序”并确定，然后在高级设置中关闭再重新开启“开机自启动”。ValStretch 本身无需管理员权限即可运行（仅“禁用 Monitor”路线会在需要时单独请求提权）。"
+autostart_sync_failed = "同步并验证开机自启动失败：{0}。设置已保存，但下次登录不会可靠地自动启动 ValStretch。请按错误中点名的 exe 路径、注册表路径、权限、企业策略或安全软件处理步骤操作，然后在高级设置中关闭再重新开启“开机自启动”重试。ValStretch 只使用当前用户 HKCU Run，不要额外创建启动文件夹快捷方式或计划任务。"
 monitor_route_manual_only = "禁用监视器路线仅支持手动模式。"
 monitor_auto_pending_restored = "检测到上次未完成的 Monitor 自动事务，已按当前 present 设备状态完成 Monitor 与原始桌面模式的恢复确认。"
 monitor_auto_pending_restore_failed = "恢复上次 Monitor 自动事务失败，journal 已保留: {0}。请确认所有显示器均已连接、设备管理器中的 Monitor 无异常，并按失败原因修复 Windows 显示模式；随后以管理员身份重新启动 ValStretch 或重新开启自动模式重试，请勿手动删除事务文件。"

@@ -1,9 +1,17 @@
 //! 应用设置的持久化（保存到用户配置目录下的 JSON 文件）。
 
 use anyhow::{bail, Context, Result};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use crate::{app_paths, atomic_file};
+
+#[cfg(test)]
+use std::path::PathBuf;
+
+/// 0.5 系列设置文件的唯一 schema。旧版本不做字段补齐或兼容改写。
+pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
 /// 自动模式进程轮询间隔的默认值（毫秒）。
 pub const DEFAULT_POLL_INTERVAL_MS: u32 = 250;
@@ -19,6 +27,7 @@ pub const DEFAULT_NOTIFY_POSITION: i32 = 4;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    pub schema_version: u32,
     /// 当前选中的 VALORANT 国服游戏目录或国际服配置目录。
     pub config_root: String,
     /// 国服 VALORANT 游戏目录。
@@ -171,6 +180,7 @@ impl std::error::Error for SettingsValidationError {}
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            schema_version: SETTINGS_SCHEMA_VERSION,
             config_root: String::new(),
             config_root_cn: String::new(),
             config_root_intl: String::new(),
@@ -208,128 +218,37 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// 配置文件路径：<config_dir>/valstretch/settings.json
-    fn path() -> Result<PathBuf> {
-        dirs::config_dir()
-            .map(|d| d.join("valstretch").join("settings.json"))
-            .context("无法获取用户配置目录")
-    }
-
-    /// 读取并校验设置。
-    ///
-    /// 首次启动无配置文件时使用内置初始值。
-    /// 若配置文件存在但缺少新字段，会用默认值补齐并回写到磁盘。
+    /// 读取并严格校验设置。首次启动无文件时才使用内置初始值。
     pub fn load() -> Result<Self> {
-        let p = Self::path()?;
-        Self::load_from_path(&p)
+        Self::load_from_path(&app_paths::settings_path()?)
     }
 
-    fn load_from_path(p: &Path) -> Result<Self> {
+    pub fn load_from_path(p: &Path) -> Result<Self> {
         if !p.exists() {
             let settings = Self::default();
             settings.validate()?;
             return Ok(settings);
         }
 
-        let s =
+        let text =
             std::fs::read_to_string(p).with_context(|| format!("读取设置失败: {}", p.display()))?;
-        let mut value: serde_json::Value =
-            serde_json::from_str(&s).with_context(|| format!("解析设置失败: {}", p.display()))?;
-        let obj = value
-            .as_object_mut()
-            .with_context(|| format!("设置文件必须是 JSON 对象: {}", p.display()))?;
-        let removed_fields = ["borderless_window", "monitor_auto_region"]
-            .into_iter()
-            .filter(|field| obj.remove(*field).is_some())
-            .collect::<Vec<_>>();
-        reject_unknown_fields(obj)?;
-
-        let mut repaired = !removed_fields.is_empty();
-        if !removed_fields.is_empty() {
-            log::info!("已从设置文件删除废弃字段: {}", removed_fields.join(", "));
-        }
-        let mut settings = Settings {
-            config_root: load_field(obj, "config_root", String::new(), &mut repaired)?,
-            config_root_cn: load_field(obj, "config_root_cn", String::new(), &mut repaired)?,
-            config_root_intl: load_field(obj, "config_root_intl", String::new(), &mut repaired)?,
-            config_region: load_field(obj, "config_region", 0, &mut repaired)?,
-            manual_config_region: load_field(obj, "manual_config_region", 0, &mut repaired)?,
-            monitor_auto_target_mode_id: load_field(
-                obj,
-                "monitor_auto_target_mode_id",
-                String::new(),
-                &mut repaired,
-            )?,
-            monitor_auto_guide_delay_ms: load_field(
-                obj,
-                "monitor_auto_guide_delay_ms",
-                DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS,
-                &mut repaired,
-            )?,
-            width: load_field(obj, "width", 1440, &mut repaired)?,
-            height: load_field(obj, "height", 1080, &mut repaired)?,
-            resolution_route: load_field(obj, "resolution_route", 1, &mut repaired)?,
-            auto_mode: load_field(obj, "auto_mode", false, &mut repaired)?,
-            mode: load_field(obj, "mode", 0, &mut repaired)?,
-            show_log: load_field(obj, "show_log", false, &mut repaired)?,
-            dark_mode: load_field(obj, "dark_mode", true, &mut repaired)?,
-            language: load_field(obj, "language", default_language(), &mut repaired)?,
-            launch_at_startup: load_field(obj, "launch_at_startup", false, &mut repaired)?,
-            startup_minimized_to_tray: load_field(
-                obj,
-                "startup_minimized_to_tray",
-                false,
-                &mut repaired,
-            )?,
-            close_to_tray: load_field(obj, "close_to_tray", false, &mut repaired)?,
-            notify_enabled: load_field(obj, "notify_enabled", true, &mut repaired)?,
-            notify_position: load_field(
-                obj,
-                "notify_position",
-                DEFAULT_NOTIFY_POSITION,
-                &mut repaired,
-            )?,
-            notify_duration_secs: load_field(obj, "notify_duration_secs", 3, &mut repaired)?,
-            poll_interval_ms: load_field(
-                obj,
-                "poll_interval_ms",
-                DEFAULT_POLL_INTERVAL_MS,
-                &mut repaired,
-            )?,
-            scaling_method: load_field(obj, "scaling_method", 2, &mut repaired)?,
-            scaling_device: load_field(obj, "scaling_device", 0, &mut repaired)?,
-            scaling_override: load_field(obj, "scaling_override", false, &mut repaired)?,
-            amd_scaling_method: load_field(obj, "amd_scaling_method", 0, &mut repaired)?,
-            amd_gpu_scaling: load_field(obj, "amd_gpu_scaling", true, &mut repaired)?,
-            amd_integer_scaling: load_field(obj, "amd_integer_scaling", false, &mut repaired)?,
-            amd_hdcp: load_field(obj, "amd_hdcp", true, &mut repaired)?,
-            disclaimer_seen: load_field(obj, "disclaimer_seen", false, &mut repaired)?,
-        };
-        if settings.resolution_route == 1
-            && settings.auto_mode
-            && (settings.mode != 0
-                || (settings.config_root_cn.is_empty() && settings.config_root_intl.is_empty())
-                || settings.monitor_auto_target_mode_id.is_empty())
-        {
-            settings.auto_mode = false;
-            repaired = true;
-            log::info!("Monitor 自动模式设置缺少完整前置字段，已关闭并等待用户重新开启");
-        }
+        let settings: Settings = serde_json::from_str(&text)
+            .with_context(|| format!("解析设置失败: {}", p.display()))?;
         settings
             .validate()
             .with_context(|| format!("设置文件校验失败: {}", p.display()))?;
-
-        if repaired {
-            if let Err(e) = settings.save_to_path(p) {
-                log::warn!("自动修复设置文件失败: {e:#}");
-            }
-        }
-
         Ok(settings)
     }
 
     /// 校验配置值。失败时返回错误，不修正、不兼容、不回退。
     pub fn validate(&self) -> Result<()> {
+        if self.schema_version != SETTINGS_SCHEMA_VERSION {
+            bail!(
+                "设置 schema 不兼容: expected {}, actual {}",
+                SETTINGS_SCHEMA_VERSION,
+                self.schema_version
+            );
+        }
         if self.resolution_route != 0 && self.resolution_route != 1 {
             return Err(SettingsValidationError::ResolutionRoute {
                 value: self.resolution_route,
@@ -456,85 +375,12 @@ impl Settings {
 
     /// 保存设置。保存前先校验，失败时不写入。
     pub fn save(&self) -> Result<()> {
-        let p = Self::path()?;
-        self.save_to_path(&p)
+        self.save_to_path(&app_paths::settings_path()?)
     }
 
-    fn save_to_path(&self, p: &Path) -> Result<()> {
+    pub fn save_to_path(&self, p: &Path) -> Result<()> {
         self.validate()?;
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("创建设置目录失败: {}", parent.display()))?;
-        }
-        let s = serde_json::to_string_pretty(self).context("序列化设置失败")?;
-        std::fs::write(p, s).with_context(|| format!("保存设置失败: {}", p.display()))?;
-        Ok(())
-    }
-}
-
-fn reject_unknown_fields(obj: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
-    const ALLOWED_FIELDS: &[&str] = &[
-        "config_root",
-        "config_root_cn",
-        "config_root_intl",
-        "config_region",
-        "manual_config_region",
-        "monitor_auto_target_mode_id",
-        "monitor_auto_guide_delay_ms",
-        "width",
-        "height",
-        "resolution_route",
-        "auto_mode",
-        "mode",
-        "show_log",
-        "dark_mode",
-        "language",
-        "launch_at_startup",
-        "startup_minimized_to_tray",
-        "close_to_tray",
-        "notify_enabled",
-        "notify_position",
-        "notify_duration_secs",
-        "poll_interval_ms",
-        "scaling_method",
-        "scaling_device",
-        "scaling_override",
-        "amd_scaling_method",
-        "amd_gpu_scaling",
-        "amd_integer_scaling",
-        "amd_hdcp",
-        "disclaimer_seen",
-    ];
-
-    for key in obj.keys() {
-        if !ALLOWED_FIELDS.contains(&key.as_str()) {
-            bail!("设置文件包含未知字段: {key}");
-        }
-    }
-
-    Ok(())
-}
-
-fn load_field<T>(
-    obj: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-    default: T,
-    repaired: &mut bool,
-) -> Result<T>
-where
-    T: DeserializeOwned,
-{
-    match obj.get(key) {
-        Some(serde_json::Value::Null) => bail!("{key} 不能为 null"),
-        Some(value) => {
-            let parsed: T = serde_json::from_value(value.clone())
-                .with_context(|| format!("{key} 类型不正确"))?;
-            Ok(parsed)
-        }
-        None => {
-            *repaired = true;
-            Ok(default)
-        }
+        atomic_file::write_json(p, self).with_context(|| format!("保存设置失败: {}", p.display()))
     }
 }
 
@@ -625,13 +471,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_fields_are_repaired_by_load() {
+    fn missing_fields_are_rejected_without_rewriting() {
         let dir = temp_settings_dir("repair");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        std::fs::write(
-            &path,
-            r#"{
+        let original = r#"{
             "config_root": "F:\\Riot Games\\VALORANT",
             "width": 1280,
             "height": 960,
@@ -641,41 +485,15 @@ mod tests {
             "dark_mode": false,
             "notify_enabled": true,
             "notify_duration_secs": 3
-        }"#,
-        )
-        .unwrap();
+        }"#;
+        std::fs::write(&path, original).unwrap();
 
-        let settings = Settings::load_from_path(&path).unwrap();
-        assert_eq!(settings.config_root_cn, "");
-        assert_eq!(settings.config_root_intl, "");
-        assert_eq!(settings.config_region, 0);
-        assert_eq!(settings.manual_config_region, 0);
-        assert_eq!(settings.monitor_auto_target_mode_id, "");
-        assert_eq!(
-            settings.monitor_auto_guide_delay_ms,
-            DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS
-        );
-        assert!(!settings.launch_at_startup);
-        assert!(!settings.startup_minimized_to_tray);
-        assert!(!settings.close_to_tray);
-        assert_eq!(settings.language, default_language());
-        assert_eq!(settings.scaling_method, 2);
-        assert_eq!(settings.scaling_device, 0);
-        assert!(!settings.scaling_override);
-        assert_eq!(settings.amd_scaling_method, 0);
-        assert!(settings.amd_gpu_scaling);
-        assert!(!settings.amd_integer_scaling);
-        assert!(settings.amd_hdcp);
-        assert_eq!(settings.resolution_route, 1);
-        assert_eq!(settings.notify_position, 4);
-
-        let repaired = std::fs::read_to_string(&path).unwrap();
-        let saved: Settings = serde_json::from_str(&repaired).unwrap();
-        assert_eq!(saved, settings);
+        assert!(Settings::load_from_path(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]
-    fn removed_settings_are_deleted_during_load() {
+    fn removed_settings_are_rejected_without_rewriting() {
         let dir = temp_settings_dir("removed-settings");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
@@ -685,19 +503,9 @@ mod tests {
         obj.insert("monitor_auto_region".into(), 1.into());
         std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
 
-        let settings = Settings::load_from_path(&path).unwrap();
-        let rewritten: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-
-        assert_eq!(settings, Settings::default());
-        assert!(!rewritten
-            .as_object()
-            .unwrap()
-            .contains_key("borderless_window"));
-        assert!(!rewritten
-            .as_object()
-            .unwrap()
-            .contains_key("monitor_auto_region"));
+        let original = std::fs::read_to_string(&path).unwrap();
+        assert!(Settings::load_from_path(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]
@@ -1026,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn upgraded_monitor_auto_without_target_is_disabled_and_rewritten() {
+    fn incomplete_monitor_auto_settings_are_rejected_without_rewriting() {
         let dir = temp_settings_dir("monitor-auto-upgrade");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
@@ -1045,12 +853,8 @@ mod tests {
             .remove("monitor_auto_target_mode_id");
         std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
 
-        let loaded = Settings::load_from_path(&path).unwrap();
-        assert!(!loaded.auto_mode);
-        assert!(loaded.monitor_auto_target_mode_id.is_empty());
-
-        let rewritten: Settings =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(rewritten, loaded);
+        let original = std::fs::read_to_string(&path).unwrap();
+        assert!(Settings::load_from_path(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 }

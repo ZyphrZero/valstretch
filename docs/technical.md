@@ -79,14 +79,16 @@ valstretch/
 - `src/driver_mode_hotkeys.rs`：校验并持久化驱动模式全局快捷键，以稳定模式 ID 关联快捷键和模式目录。
 - `src/manual_display_state.rs`：保存首次手动切换前的完整桌面模式，并仅在用户显式操作时恢复。
 - `src/nvcpl.rs`：`nvcpl.dll`（NVIDIA 控制面板 API）的唯一定位、加载与符号绑定入口，被 `scaling.rs` 与 `custom_resolution.rs` 共用，并负责按候选位置分类加载失败原因。
-- `src/runtime_log.rs`：保留 `env_logger` 终端输出，并把本项目日志同步到应用内运行日志。
+- `src/runtime_log.rs`：保留 `env_logger` 终端输出，把启用的日志追加到 `%APPDATA%\valstretch\valstretch.log`（最多保留 `.1`、`.2`、`.3` 轮转副本），并把本项目日志同步到应用内运行日志。
 - `src/scaling.rs`：通过 NVAPI 尝试应用每个显示目标的 GPU 全屏缩放；核心成功后尽力同步 NVIDIA 控制面板 API 的 `0x66`，失败只报告可操作警告，并通过同一 API 读写高级缩放模式、缩放设备与 `0x67` 覆盖状态。
 - `src/performance.rs`：查询和调整 Windows 游戏模式、控制器启动 Game Bar、Game DVR / 后台捕获和活动电源计划，并管理性能优化原值快照与内部回滚。
 - `src/sensitivity.rs`：提供 16:9 → 4:3 参考换算，以及同 DPI、同 `cm/360` 口径下基于视角旋转系数的 CS2 / VALORANT 双向灵敏度换算与结果格式化。
-- `src/settings.rs`：设置文件读写、默认值补齐和校验。
+- `src/app_paths.rs` / `src/atomic_file.rs`：统一 `%APPDATA%\valstretch` 数据路径，以及同目录临时文件、刷新和写穿透原子替换。
+- `src/autostart.rs`：唯一的 HKCU Run 自启动注册、StartupApproved 清理、兼容性标记检查和写后回读验证。
+- `src/settings.rs`：设置文件完整严格 schema、校验和原子保存。
 - `src/i18n.rs`：编译期嵌入并加载简体中文、英文、繁体中文（台湾/香港）、日语、韩语和俄语文案资源，按稳定语言索引提供查找与插值。
 - `src/main.rs`：Slint 界面绑定、事件处理、托盘、通知和设置持久化。
-- `src/tray_win.rs`：Windows 托盘图标和右键菜单。
+- `src/tray_win.rs`：Windows 托盘图标和右键菜单；登录早期 Explorer 未就绪时执行有限条件重试。
 
 ### Tips 顶层浮层
 
@@ -116,7 +118,7 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 
 主窗口永久使用无边框模式。Slint 固定 `no-frame: true`，winit 在创建标题为 `ValStretch` 的 HWND 时固定应用 `WindowAttributes::with_decorations(false)` 和 `with_resizable(false)`；设置、UI 和运行时均不存在原生标题栏模式或装饰切换入口。禁止调用 `Window::set_decorations()`、`SetWindowRgn`、DWM 圆角或手工改写 `WS_*`，避免 Win10/Win11 非客户区重算差异破坏 software renderer 的局部重绘缓存。
 
-应用内顶部栏始终显示标题、空白拖动区、最小化和关闭。空白区调用 winit `drag_window()`，最小化使用 Slint 窗口 API，自绘关闭与系统 `CloseRequested` 都复用 `request_close()`，因此关闭到托盘和退出恢复只有一套语义。旧开发版写入的 `borderless_window` 设置字段在加载时会被一次性删除并重写，此后不再序列化。
+应用内顶部栏始终显示标题、空白拖动区、最小化和关闭。空白区调用 winit `drag_window()`，最小化使用 Slint 窗口 API，自绘关闭与系统 `CloseRequested` 都复用 `request_close()`，因此关闭到托盘和退出恢复只有一套语义。旧开发版写入的 `borderless_window` 不属于新 schema，加载时会明确拒绝整个旧文件，不会删除字段并重写。
 
 四个圆角完全由 Slint 客户区绘制：Window 底色透明，根客户区用 `Theme.radius-window` 绘制四角，工具栏以圆角帽加矩形下半段只保留顶部两角，页面与 Dialog 之后再覆盖一圈 1px 圆角描边。工具栏与客户区统一使用 `Theme.background` 且不绘制底部分隔线，不能形成独立灰色标题带。该路径不对整窗子项使用圆角 `clip`，也不修改 HWND region，因此不会把 Win10 的按钮重绘问题重新带回。
 
@@ -337,7 +339,7 @@ FullscreenMode=1
 
 Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子更新。Windows 安全软件或只读扫描句柄短暂占用目标文件时，仅对 `ACCESS_DENIED`、`SHARING_VIOLATION` 和 `LOCK_VIOLATION` 做最长 2 秒的条件重试；文件可替换后立即继续，其他错误立即进入恢复。
 
-开启前同步预检管理员权限、自动 Monitor journal 与两个手动状态域的冲突、稳定目标模式，以及至少一个已检测到且可自动修正通过的区服配置。遗留的自动 Monitor journal 不再直接阻止开启：开启时先以同一恢复入口就地恢复（成功即删除 journal 并继续），恢复失败才拒绝开启并保留 journal，错误说明失败原因与重试方式；未提权时则要求以管理员身份重启由启动恢复完成。配置修正失败会保留具体文件与系统错误并阻止开启；配置准备完成后才创建或复用 `1280x882` 引导模式。引导模式按当前主显示器刷新率发布到 Windows 模式目录后与目标一起精确验证。预检结束直接把最终模式目录交给 UI，运行期间禁止异步目录刷新。
+开启前同步预检管理员权限、自动 Monitor journal 与两个手动状态域的冲突、稳定目标模式，以及至少一个已检测到且可自动修正通过的区服配置。遗留的自动 Monitor journal 不再直接阻止开启：开启时先以同一恢复入口就地恢复（成功即删除 journal 并继续），恢复失败才拒绝开启并保留 journal，错误说明失败原因与重试方式；未提权时先弹出 UAC 确认，用户同意后关闭当前实例并用 `runas` 启动管理员实例，旧实例释放单实例锁后管理员实例继续启动。配置修正失败会保留具体文件与系统错误并阻止开启；配置准备完成后才创建或复用 `1280x882` 引导模式。引导模式按当前主显示器刷新率发布到 Windows 模式目录后与目标一起精确验证。预检结束直接把最终模式目录交给 UI，运行期间禁止异步目录刷新。
 
 检测到游戏进程后，状态机先从进程路径显式识别区服。国服使用该进程解析出的 `live_root`，国际服使用已检测的本地配置目录；未知布局明确失败，不默认区服，也不在两区目录间 fallback。通过对应区服配置复检后，状态机枚举全部 present Monitor，并要求它们都处于 started 状态。Monitor 自动模式会自行禁用和恢复设备；若用户已在设备管理器中手动禁用任一 Monitor，本局会在创建 journal、启动 watchdog 或改变显示状态之前失败，错误明确要求先重新启用全部 Monitor、完全退出 VALORANT 后重新启动游戏。门禁通过后仍不会立即禁用 Monitor：必须先等待该 PID 创建可见、非最小化且客户区稳定的顶层游戏窗口。精确应用并回读验证 `1280x882` 后，状态机还会等待游戏窗口客户区连续三次精确采用 `1280x882`，执行 `DwmFlush`，并重新读取 Windows 模式确认设备名、宽高、色深和刷新率仍精确匹配。随后进入持久化的 `WaitingForGuideDelay` 阶段，按 `monitor_auto_guide_delay_ms` 停留后才切换最终目标。停留等待按短间隔检查游戏退出与自动模式停止信号；60 秒窗口就绪超时和 15 秒引导采用超时只作为失败上限。窗口未就绪、未采用引导模式、游戏提前退出或用户停止时不调用目标模式并立即走完整恢复。
 
@@ -543,7 +545,7 @@ cargo build --profile dist
 %APPDATA%\valstretch\settings.json
 ```
 
-新增字段时，`Settings::load` 会补齐默认值并回写。
+`0.5.x` 使用 `schema_version = 1` 的完整严格 schema：只在文件不存在时使用内置默认值；文件存在时，缺失字段、未知字段、旧 schema、损坏 JSON 或非法值都会被拒绝，不做字段补齐、迁移或兼容改写。常规启动会在原生 Windows 对话框中显示文件路径和完整原因，只有用户明确确认后才把原文件隔离为同目录的 `.invalid-*` 诊断副本，并原子创建全新默认文件。
 
 `resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线，`1` 为禁用设备管理器中全部 present Monitor + NVIDIA/AMD 驱动模式管理路线，并且是当前默认值。两条路线并列存在，不互相 fallback；路线 1 同时允许 `mode = 0` 自动视图和 `mode = 1` 手动视图。
 
@@ -554,11 +556,11 @@ monitor_auto_target_mode_id  # 用户明确选择的稳定驱动模式 ID
 monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms，范围 100..=30000ms
 ```
 
-旧开发版写入的 `borderless_window` 和 `monitor_auto_region` 都是已删除字段。加载器在严格未知字段检查前一次性移除它们并原子回写；当前 `Settings`、校验、UI 和 `current_settings()` 均不再包含这两个字段。目标 ID 首次升级默认为空，不从旧宽高或现有同尺寸模式推断。引导停留时间缺失时补齐为 `3000ms`，UI 以 `100ms` 为步进调整，自动模式运行期间锁定。已保存的路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，加载时会关闭 `auto_mode` 并回写；应用启动恢复自动状态时还会重新执行管理员、配置、模式和事务预检，失败后同样关闭并保存。
+旧开发版写入的 `borderless_window`、`monitor_auto_region` 或任何不属于当前 schema 的字段都会使整个文件被拒绝，不会被删除后回写。目标 ID 不从旧宽高或现有同尺寸模式推断；引导停留时间必须显式存在且合法。路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，同样直接报配置校验错误，不会静默关闭 `auto_mode` 或伪造可启动状态。
 
-开机自启动由 `launch_at_startup` 和 `startup_minimized_to_tray` 控制。`src/main.rs::set_launch_at_startup()` 将带引号的当前 exe 完整路径写到 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch`，托盘静默启动时追加 `/silent`。启用时还会删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\ValStretch`，清除用户此前在任务管理器“启动应用”留下的禁用标记；仅重写 Run 项不足以覆盖该标记。
+开机自启动由 `launch_at_startup` 和 `startup_minimized_to_tray` 控制，唯一实现集中在 `src/autostart.rs`。它将带引号的当前 exe 完整路径写到 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch`，托盘静默启动时追加 `/silent`；不会同时创建启动文件夹快捷方式或计划任务。启用时会删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\ValStretch`，随后回读并逐项验证 Run 命令完全一致、StartupApproved 值不存在且 exe 没有 `RUNASADMIN`。临时目录内的 exe 会被明确拒绝，用户必须先完整解压到固定目录。
 
-程序还读取 HKCU、HKLM 的 `Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`，检测以当前 exe 完整路径为名的值是否包含 `RUNASADMIN`。Windows 登录不会正常启动带该兼容性标记的 HKCU Run 程序，因此命中时通过状态/日志指导用户到“属性 -> 兼容性”取消；程序不自动删除用户或第三方设置的标记。注册表同步失败发生在 `settings.json` 保存之后，必须明确说明下次登录可能不会启动并提供重试方法，但不能终止当前 ValStretch 会话。
+程序还严格读取 HKCU、HKLM 的 `Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`，检测以当前 exe 完整路径为名的值是否包含 `RUNASADMIN`。Windows 登录不会正常启动带该兼容性标记的 HKCU Run 程序，因此命中时拒绝宣称自启成功，并指导用户到“属性 -> 兼容性”取消；程序不自动删除用户或第三方设置的标记。注册表同步失败发生在 `settings.json` 保存之后，会通过状态、日志和 Toast 明确说明下次登录可能不会启动及同一开关的重试方法，但不会终止当前 ValStretch 会话。登录早期 Explorer 尚未接受托盘图标时，托盘线程会在有限窗口内重试；最终失败会显示原生启动错误，而不是静默退出。
 
 路线 1 使用六个互不替代的状态文件：
 
@@ -573,7 +575,7 @@ monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms
 
 `monitor-disable-transaction.json` 只服务手动 Monitor 路线并保存原设备状态。`monitor-disable-auto-transaction.json` 只服务自动周期，保存事务 ID、游戏 PID、阶段、Monitor 状态、完整原始显示快照以及精确引导/目标模式；严格禁止包含任何 VALORANT INI 路径、内容或备份。自动 Monitor journal 与手动 Monitor journal、`manual-display-state.json` 互斥。当前进程正常持有的 `Active` 手动 Monitor journal 可与 `manual-display-state.json` 共存，应用模式时必须核对事务 ID；没有匹配活动 handle 的遗留 journal 会阻止切换。两种 watchdog 复用当前主程序，最多等待 15 秒完成冷启动握手，未就绪时严格中止事务，不会在缺少恢复进程时继续。自动 journal 的独立 watchdog 在 ValStretch 崩溃后按“逆序启用 Monitor，再恢复桌面模式”恢复。
 
-`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v1 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除显卡驱动或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次手动桌面模式切换前的完整快照；只有按完整快照显式恢复成功后才删除。应用不提供把当前桌面模式重设为恢复基准或直接清除快照的入口。
+`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v2 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除显卡驱动或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次手动桌面模式切换前的完整快照；只有按完整快照显式恢复成功后才删除。长期 JSON 均经统一的同目录临时文件、`sync_all` 与写穿透原子替换保存；Monitor journal 保留各自的事务重试语义。应用不提供把当前桌面模式重设为恢复基准或直接清除快照的入口。
 
 ## 注意事项
 

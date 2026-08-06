@@ -398,6 +398,7 @@ export component AppWindow inherits Window {
 
     // ---- 回调（名称保持不变） ----
     callback browse-folder();
+    callback open-config-directory();
     callback config-root-changed();
     callback config-region-changed();
     callback auto-configure();
@@ -2745,6 +2746,12 @@ export component AppWindow inherits Window {
                                         text: root.t("advanced.run_log");
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
+                                    }
+                                    ActionButton {
+                                        text: root.t("advanced.open_config_directory");
+                                        icon: "\u{E8B7}";
+                                        btn-height: 28px;
+                                        clicked => { root.open-config-directory(); }
                                     }
                                     ToggleSwitch {
                                         checked <=> root.show-log;

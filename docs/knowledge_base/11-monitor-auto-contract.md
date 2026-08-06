@@ -102,13 +102,13 @@ monitor_auto_target_mode_id
 路线 1 自动模式新增设置：
 
 ```text
-monitor_auto_target_mode_id  # 稳定模式 ID，首次升级默认为空
+monitor_auto_target_mode_id  # 稳定模式 ID，默认空
 monitor_auto_guide_delay_ms  # 引导模式稳定后的停留时间，默认 3000ms
 ```
 
 `monitor_auto_guide_delay_ms` 允许 `100..=30000ms`，自动页使用 `100ms` 步进器调整。自动模式开启后该控件与其他模式管理操作一起锁定，避免运行中的事务时序被改变。
 
-旧版本的 `monitor_auto_region` 字段已经从当前严格 schema 删除。加载器只在未知字段检查前识别、移除并回写这一废弃字段；UI、门禁、运行时选路和后续保存均不再包含它。首次升级不会根据旧 `width`、`height` 或现有 `1440x1080` 猜测目标。旧设置若保存了路线 1 `auto_mode=true`，但缺少至少一个区服路径、自动视图或目标 ID，加载时会关闭自动模式并回写设置。
+旧版本的 `monitor_auto_region` 字段已经从当前严格 schema 删除；包含该字段、缺少当前字段或使用旧 `schema_version` 的文件会被整体拒绝，不会被迁移、补齐或回写。用户确认重置时，原文件隔离为 `.invalid-*`，新默认设置不会根据旧 `width`、`height` 或现有 `1440x1080` 猜测目标。当前 schema 若保存路线 1 `auto_mode=true`，但缺少至少一个区服路径、自动视图或目标 ID，同样校验失败。
 
 应用启动时若保存了自动开启状态，必须重新执行完整预检。任一条件失败时关闭并保存自动模式状态，在 UI 显示具体原因；不会保持后台等待，也不会选择替代模式。
 
@@ -247,7 +247,7 @@ Monitor 自动流程不调用 NVIDIA scaling API，不读写 advanced scaling `0
 - 配置字段存在、缺失、注释、相似键、目标节、幂等和 CRLF/LF。
 - 必需的 `FullscreenMode=1`、不生成 `.valbak`、多文件内存回滚及错误聚合。
 - 国服账户快照与顶层同步文件、国际服顶层文件定位。
-- 新设置默认补齐、稳定 ID 持久化、至少一个区服目录门禁和旧设置升级关闭自动模式。
+- 新设置完整严格 schema、稳定 ID 持久化、至少一个区服目录门禁，以及旧/缺失字段拒绝且不改写原文件。
 - 目标稳定 ID 精确选择、同尺寸不同刷新率、Windows 模式发布与引导模式复用。
 - 成功顺序、部分禁用、引导/目标失败、提前停止和 best-effort 恢复。
 - journal 所有持久化阶段、严格 schema 和不包含 INI 内容。

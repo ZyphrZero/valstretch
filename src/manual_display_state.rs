@@ -4,6 +4,7 @@ use crate::display::{self, AvailableDisplayMode, DisplayModeSnapshot};
 use crate::display_target::RationalRefreshRate;
 use crate::driver_modes;
 use crate::monitor_disable_route::MonitorDisablePhase;
+use crate::{app_paths, atomic_file};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -190,9 +191,7 @@ fn round_refresh_rate(refresh: RationalRefreshRate) -> Result<u32> {
 }
 
 fn state_path() -> Result<PathBuf> {
-    dirs::config_dir()
-        .map(|root| root.join("valstretch").join(STATE_FILE_NAME))
-        .context("无法获取用户配置目录")
+    app_paths::file(STATE_FILE_NAME)
 }
 
 fn load_state_from_path(path: &Path) -> Result<Option<ManualDisplayState>> {
@@ -209,12 +208,8 @@ fn load_state_from_path(path: &Path) -> Result<Option<ManualDisplayState>> {
 
 fn save_state_to_path(path: &Path, state: &ManualDisplayState) -> Result<()> {
     validate_state(state)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("创建手动显示状态目录失败: {}", parent.display()))?;
-    }
-    let text = serde_json::to_string_pretty(state).context("序列化手动显示状态失败")?;
-    fs::write(path, text).with_context(|| format!("保存手动显示状态失败: {}", path.display()))
+    atomic_file::write_json(path, state)
+        .with_context(|| format!("保存手动显示状态失败: {}", path.display()))
 }
 
 fn validate_state(state: &ManualDisplayState) -> Result<()> {
@@ -344,10 +339,8 @@ mod tests {
     #[ignore = "creates, switches, restores, and deletes a primary-driver custom mode"]
     fn primary_driver_mode_lifecycle_probe() {
         let state_path = state_path().expect("resolve manual display state path");
-        let registry_path = dirs::config_dir()
-            .expect("resolve user config directory")
-            .join("valstretch")
-            .join("custom-mode-registry.json");
+        let registry_path = app_paths::file("custom-mode-registry.json")
+            .expect("resolve custom mode registry path");
         assert!(
             !state_path.exists(),
             "refusing to overwrite an existing manual display state"
