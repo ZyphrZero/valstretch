@@ -37,6 +37,9 @@ valstretch/
 └── src/
     ├── lib.rs
     ├── main.rs
+    ├── app_controller.rs
+    ├── app_runtime.rs
+    ├── slint_adapter.rs
     ├── bin/
     │   └── display-probe.rs
     ├── config.rs
@@ -51,6 +54,10 @@ valstretch/
     ├── amd_adl.rs
     ├── amd_adlx.rs
     ├── driver_modes.rs
+    ├── driver_modes/
+    │   ├── catalog.rs
+    │   ├── store.rs
+    │   └── provisioning.rs
     ├── driver_mode_hotkeys.rs
     ├── manual_display_state.rs
     ├── nvapi.rs
@@ -76,7 +83,10 @@ valstretch/
 - `src/monitor_disable_route.rs`：禁用全部 present 且 started 的 Monitor devnode，持久化原设备状态，并通过正常退出、`Drop` 与独立 watchdog 尽力恢复本次禁用的设备。
 - `src/monitor_device.rs` / `src/custom_resolution.rs`：管理 Monitor devnode，并通过 NVAPI 枚举和保存 NVIDIA custom catalog；有完整 `nvcpl.dll` CT 能力时额外发布 Windows unsupported-resolution cache，否则保留 NVAPI catalog 并明确引导用户在控制面板测试/保存。
 - `src/amd_adl.rs`：通过官方 ADL2 timing override API 枚举、创建和删除 AMD 自定义模式。
-- `src/driver_modes.rs`：统一 NVIDIA/AMD 主显示模式目录、批量创建回滚、精确删除和 ValStretch 所有权登记。
+- `src/driver_modes.rs`：保留统一的 crate 级驱动模式 API、稳定 ID/模式描述和跨后端验证规则；具体职责通过下列私有子模块分层，公共函数签名和持久化 schema 不变。
+- `src/driver_modes/catalog.rs`：目录查询边界，负责取得当前主显示器会话并组装可供 UI/自动路线消费的稳定模式目录。
+- `src/driver_modes/store.rs`：custom mode registry 与拖拽排序文件的严格校验和原子保存；不改变文件名、schema 或排序合并规则。
+- `src/driver_modes/provisioning.rs`：创建、发布、删除驱动模式的工作流边界；批量失败仍由父模块的后端 cleanup guard 逆序补偿，外部模式确认语义保持不变。
 - `src/driver_mode_hotkeys.rs`：校验并持久化驱动模式全局快捷键，以稳定模式 ID 关联快捷键和模式目录。
 - `src/manual_display_state.rs`：保存首次手动切换前的完整桌面模式，并仅在用户显式操作时恢复。
 - `src/nvcpl.rs`：`nvcpl.dll`（NVIDIA 控制面板 API）的唯一定位、加载与符号绑定入口，被 `scaling.rs` 与 `custom_resolution.rs` 共用，并负责按候选位置分类加载失败原因。
@@ -89,7 +99,10 @@ valstretch/
 - `src/autostart.rs`：唯一的 HKCU Run 自启动注册、StartupApproved 清理、兼容性标记检查和写后回读验证。
 - `src/settings.rs`：设置文件完整严格 schema、校验和原子保存。
 - `src/i18n.rs`：编译期嵌入并加载简体中文、英文、繁体中文（台湾/香港）、日语、韩语和俄语文案资源，按稳定语言索引提供查找与插值。
-- `src/main.rs`：Slint 界面绑定、事件处理、托盘、通知和设置持久化。
+- `src/app_controller.rs`：启动阶段载入的 `Settings` 所有者。Slint 回调仍生成并校验新的设置快照后保存；控制器不持有 UI 或 Monitor 线程，避免跨线程共享可变设置。
+- `src/app_runtime.rs`：后台 Monitor 运行时所有者，集中维护 cfg/ini 与 Monitor-disabled 两条自动句柄及手动 Monitor 槽位；停止和完成状态通过同一 handle API 管理。
+- `src/slint_adapter.rs`：仅负责字体、版本、Toast 主题等 Rust 运行时对象到 Slint 的初始化绑定，不承载业务状态、设置持久化或 Monitor 调度。
+- `src/main.rs`：Slint 事件适配、托盘、通知和 UI 层业务编排；设置状态由 `AppController` 持有，后台生命周期由 `AppRuntime` 持有，窗口绑定由 `SlintAdapter` 收口。
 - `src/tray_win.rs`：Windows 托盘图标和右键菜单；登录早期 Explorer 未就绪时执行有限条件重试。
 
 ### Tips 顶层浮层

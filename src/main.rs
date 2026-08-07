@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -33,7 +33,7 @@ use vs::monitor_disable_auto::{
     self, MonitorDisableAuto, MonitorDisableAutoConfig, MonitorDisableAutoEvent,
     MonitorDisableAutoPhase,
 };
-use vs::monitor_disable_route::{self, ActiveMonitorDisableRoute};
+use vs::monitor_disable_route;
 use vs::performance::{self, PerformanceOption, PerformanceStatus};
 use vs::runtime_log::{self, RuntimeLogBuffer, RuntimeLogEntry, UI_MIRROR_TARGET};
 use vs::scaling::{
@@ -45,6 +45,14 @@ use vs::settings::{Settings, SettingsValidationError};
 use vs::{app_paths, atomic_file, autostart, elevation};
 
 slint::include_modules!();
+
+mod app_controller;
+mod app_runtime;
+mod slint_adapter;
+
+use app_controller::AppController;
+use app_runtime::{lock_manual_monitor_slot, AppRuntime, AutoMonitorHandle, ManualMonitorSlot};
+use slint_adapter::SlintAdapter;
 
 const MAX_LOG_CHARS: usize = 8 * 1024;
 const MAIN_WINDOW_WIDTH: f32 = 400.0;
@@ -80,35 +88,6 @@ mod ui_compatibility_tests {
     }
 }
 
-enum AutoMonitorHandle {
-    Config(Monitor),
-    MonitorDisabled(MonitorDisableAuto),
-}
-
-impl AutoMonitorHandle {
-    fn stop(&mut self) {
-        match self {
-            Self::Config(monitor) => monitor.stop(),
-            Self::MonitorDisabled(monitor) => monitor.stop(),
-        }
-    }
-
-    fn is_finished(&self) -> bool {
-        match self {
-            Self::Config(_) => false,
-            Self::MonitorDisabled(monitor) => monitor.is_finished(),
-        }
-    }
-}
-
-type ManualMonitorSlot = Arc<Mutex<Option<ActiveMonitorDisableRoute>>>;
-
-fn lock_manual_monitor_slot(
-    slot: &ManualMonitorSlot,
-) -> MutexGuard<'_, Option<ActiveMonitorDisableRoute>> {
-    slot.lock()
-        .expect("手动 Monitor 事务锁损坏（持锁线程 panic）")
-}
 #[cfg(windows)]
 const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ValStretch.SingleInstance.Mutex";
 #[cfg(windows)]
@@ -629,7 +608,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let mut saved = load_settings_with_recovery()?;
+    let mut controller = AppController::new(load_settings_with_recovery()?);
+    // 保留稳定的 `saved` 局部名称；状态的所有权仍由 AppController 持有。
+    let saved = &mut controller.settings;
 
     // 当前 UI 不依赖 GPU 渲染能力；固定使用软件渲染可显著降低空载内存占用。
     // Toast 必须在 HWND 创建时就带上“不进任务栏”的属性，否则首次 show() 会先让
@@ -704,14 +685,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let ui = AppWindow::new()?;
-    if let Some(font) = icon_font {
-        ui.set_icon_font(font.into());
-        log::info!("图标字体已选择: {font}");
-    } else {
-        log::warn!(
-            "系统缺少 Segoe Fluent Icons 和 Segoe MDL2 Assets，标题栏与提示图标无法正常显示。请先通过 Windows Update 安装系统更新；若问题仍存在，请以管理员身份运行 sfc /scannow 修复系统字体，重启 Windows 后再启动 ValStretch。"
-        );
-    }
     ui.on_translate(|language, key, args| {
         let args = args.iter().collect::<Vec<_>>();
         i18n::tr(Language::from_index(language), key.as_str(), &args).into()
@@ -720,12 +693,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // 独立的屏幕通知窗口（懒显示；创建时已设为不激活、不进入任务栏）。
     let toast = ToastWindow::new()?;
-    if let Some(font) = icon_font {
-        toast.set_icon_font(font.into());
-    }
-
-    // 关于页面：注入编译期版本号。
-    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
+    SlintAdapter::initialize_window(&ui, &toast, icon_font);
 
     // 将创建主窗口前载入的设置同步到界面。
     let mut config_root_cn = saved.config_root_cn.clone();
@@ -761,7 +729,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_startup_minimized_to_tray(saved.startup_minimized_to_tray);
     ui.set_close_to_tray(saved.close_to_tray);
     ui.set_dark_mode(saved.dark_mode);
-    toast.set_dark_mode(saved.dark_mode);
+    SlintAdapter::set_dark_mode(&toast, saved.dark_mode);
     ui.set_language(saved.language);
     ui.set_notify_enabled(saved.notify_enabled);
     ui.set_notify_position(saved.notify_position);
@@ -900,11 +868,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // 自动监控句柄（仅在 UI 线程访问）。
-    let monitor_slot: Rc<RefCell<Option<AutoMonitorHandle>>> = Rc::new(RefCell::new(None));
-
-    // 禁用 Monitor + custom display 路线的手动会话；与原有 cfg/ini 路线完全独立。
-    let monitor_disable_slot: ManualMonitorSlot = Arc::new(Mutex::new(None));
+    // 自动监控句柄：AppRuntime 持有所有后台 Monitor 槽位；与原有 cfg/ini 路线完全独立。
+    let app_runtime = AppRuntime::new();
+    let monitor_slot = app_runtime.monitor_slot.clone();
+    let monitor_disable_slot: ManualMonitorSlot = app_runtime.monitor_disable_slot.clone();
     ui.set_monitor_route_active(false);
 
     // 手动模式下，记录“应用前”的桌面分辨率，供「恢复原始配置」切回。

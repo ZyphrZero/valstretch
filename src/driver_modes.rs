@@ -1,11 +1,11 @@
 //! 当前主显示器的 NVIDIA/AMD 自定义模式管理。
 
+use crate::app_paths;
 use crate::custom_resolution::{
     self, CustomModeBackend, CustomModeFingerprint, CustomResolutionSpec, PreparedCustomMode,
 };
 use crate::display::{self, AvailableDisplayMode};
 use crate::display_target::{self, DisplayTargetProbe, ProbeMapping, RationalRefreshRate};
-use crate::{app_paths, atomic_file};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -26,6 +26,10 @@ const STARTUP_DISPLAY_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 const STARTUP_DISPLAY_MAX_ATTEMPTS: usize = 17;
 pub const MONITOR_AUTO_GUIDE_WIDTH: u32 = 1280;
 pub const MONITOR_AUTO_GUIDE_HEIGHT: u32 = 882;
+
+mod catalog;
+mod provisioning;
+mod store;
 
 pub const fn is_monitor_auto_target_eligible(width: u32, height: u32) -> bool {
     width != MONITOR_AUTO_GUIDE_WIDTH || height != MONITOR_AUTO_GUIDE_HEIGHT
@@ -398,6 +402,10 @@ impl Default for DriverModeOrder {
 }
 
 pub fn enumerate_primary_modes() -> Result<DriverModeCatalog> {
+    catalog::enumerate_primary_modes()
+}
+
+fn enumerate_primary_modes_impl() -> Result<DriverModeCatalog> {
     let mut session = open_primary_session()?;
     catalog_for_session(&mut session)
 }
@@ -550,10 +558,14 @@ pub fn save_primary_mode_order(mode_ids: &[String]) -> Result<()> {
         schema_version: MODE_ORDER_SCHEMA_VERSION,
         mode_ids: mode_ids.to_vec(),
     };
-    save_mode_order_to_path(&mode_order_path()?, &order)
+    store::save_mode_order(&mode_order_path()?, &order)
 }
 
 pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<CreateModesResult> {
+    provisioning::create_primary_modes(requests)
+}
+
+fn create_primary_modes_impl(requests: &[CustomModeRequest]) -> Result<CreateModesResult> {
     validate_requests(requests)?;
     let mut session = open_primary_session()?;
     let current_refresh_hz = round_refresh_rate(session.target.refresh_rate)?;
@@ -636,6 +648,10 @@ pub fn create_primary_modes(requests: &[CustomModeRequest]) -> Result<CreateMode
 /// 但 `EnumDisplaySettingsW` 看不到。应用前通过驱动的 unsupported-resolution cache
 /// 补发一次即可修复。
 pub fn ensure_primary_mode_published(mode_id: &str) -> Result<()> {
+    provisioning::ensure_primary_mode_published(mode_id)
+}
+
+fn ensure_primary_mode_published_impl(mode_id: &str) -> Result<()> {
     if mode_id.is_empty() {
         bail!("custom mode ID 不能为空");
     }
@@ -699,6 +715,10 @@ pub fn ensure_primary_mode_published(mode_id: &str) -> Result<()> {
 }
 
 pub fn delete_primary_mode(mode_id: &str, confirm_external: bool) -> Result<DeleteModeResult> {
+    provisioning::delete_primary_mode(mode_id, confirm_external)
+}
+
+fn delete_primary_mode_impl(mode_id: &str, confirm_external: bool) -> Result<DeleteModeResult> {
     if mode_id.is_empty() {
         bail!("显示模式 ID 不能为空");
     }
@@ -1448,9 +1468,7 @@ fn load_registry_from_path(path: &Path) -> Result<CustomModeRegistry> {
 }
 
 fn save_registry_to_path(path: &Path, registry: &CustomModeRegistry) -> Result<()> {
-    validate_registry(registry)?;
-    atomic_file::write_json(path, registry)
-        .with_context(|| format!("保存 custom mode registry 失败: {}", path.display()))
+    store::save_registry(path, registry)
 }
 
 fn load_mode_order_from_path(path: &Path) -> Result<DriverModeOrder> {
@@ -1465,10 +1483,9 @@ fn load_mode_order_from_path(path: &Path) -> Result<DriverModeOrder> {
     Ok(order)
 }
 
+#[cfg(test)]
 fn save_mode_order_to_path(path: &Path, order: &DriverModeOrder) -> Result<()> {
-    validate_mode_order(order)?;
-    atomic_file::write_json(path, order)
-        .with_context(|| format!("保存 driver mode 排序失败: {}", path.display()))
+    store::save_mode_order(path, order)
 }
 
 fn validate_mode_order(order: &DriverModeOrder) -> Result<()> {
