@@ -7,7 +7,9 @@ ValStretch 将可跨平台测试的业务逻辑放在 `vs` library crate，将�
 ```mermaid
 flowchart TB
     UI[ui/*.slint\n界面声明] --> MAIN[src/main.rs\nUI 桥接与应用编排]
+    MAIN --> APP[src/app_controller.rs / app_runtime.rs / slint_adapter.rs\n设置、后台生命周期与窗口绑定]
     MAIN --> CORE[src/lib.rs 导出的核心模块]
+    APP --> CORE
     CORE --> CFG[config / settings / i18n]
     CORE --> FLOW[monitor / monitor_disable_auto]
     CORE --> MODE[display / driver_modes / manual_display_state]
@@ -36,13 +38,18 @@ flowchart TB
 [`src/lib.rs`](../../src/lib.rs) 导出：
 
 ```text
+app_paths
+atomic_file
+autostart
 config
 custom_resolution
 display
 display_target
 driver_mode_hotkeys
 driver_modes
+elevation
 i18n
+legacy_route_recovery
 manual_display_state
 monitor
 monitor_device
@@ -56,7 +63,7 @@ sensitivity
 settings
 ```
 
-`nvcpl` 是 crate 内部模块；`amd_adl`、`amd_adlx` 和 `nvapi` 只在 Windows 编译且保持 `pub(crate)`。这避免 UI 或其他模块直接依赖厂商 ABI 细节。
+`recovery` 和 `nvcpl` 是 crate 内部模块；`amd_adl`、`amd_adlx` 和 `nvapi` 只在 Windows 编译且保持 `pub(crate)`。这避免 UI 或其他模块直接依赖恢复基础设施和厂商 ABI 细节。
 
 `lib.rs` 还包含大量 UI 契约测试。它们以 `include_str!` 检查 Slint 和 Rust 桥接源码中的结构性不变量，例如：
 
@@ -66,23 +73,24 @@ settings
 - 驱动模式应用、删除、排序、跨滚动区域拖拽和当前状态按钮符合约定。
 - 灵敏度换算三种模式、固定控件宽度和 callback 桥接保持可用。
 - 软件 renderer 下图标按钮颜色和渲染结构不退化。
-- 性能页草稿、已应用组合和 Windows 实际状态保持分离。
+- 性能页开关目标 `selected` 与 Windows 实际状态 `active` 保持分离。
 
 这些测试不是视觉快照，但会阻止关键 UI 架构被不经意改回已知有问题的实现。
 
 ### `valstretch` binary
 
-[`src/main.rs`](../../src/main.rs) 是应用 composition root：
+[`src/main.rs`](../../src/main.rs) 与三个私有子模块共同组成应用 composition root：
 
 - 初始化后端、日志、字体、窗口和单实例。
-- 读取设置并注入 UI 属性。
+- 通过 `AppController` 持有启动时严格载入的完整设置，并注入 UI 属性。
 - 注册 UI callback。
-- 创建后台线程并管理句柄生命周期。
+- 通过 `AppRuntime` 集中管理传统自动、Monitor 自动和手动 Monitor 句柄生命周期。
+- 通过 `SlintAdapter` 收口图标字体、版本和 Toast 主题等窗口绑定。
 - 把后台事件通过 `upgrade_in_event_loop` 送回 UI 线程。
 - 管理托盘、全局快捷键、永久无边框 winit 窗口事件、Toast HWND 和启动项。
 - 在退出时停止自动监控、恢复活动 Monitor 事务、注销快捷键并保存设置。
 
-它很大，但其职责是“编排和桥接”；可独立测试的规则应下沉到 library 模块，而不应继续堆在 callback 闭包里。
+`main.rs` 仍负责大量 UI 编排和桥接；可独立测试的规则应下沉到 library 模块，后台所有权和窗口初始化分别归入现有二进制子模块，不应重新复制到 callback 闭包里。
 
 ## 3. 业务子系统
 

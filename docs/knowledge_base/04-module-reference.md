@@ -23,11 +23,11 @@
 
 - GUI composition root 和 Slint callback 注册。
 - 单实例、软件 renderer、字体、永久无边框窗口和窗口图标。
-- 设置加载/保存及 UI 同步。
-- 传统自动、Monitor 自动、手动 Monitor 等句柄生命周期。
+- 设置加载/保存及 UI 同步；启动设置的所有权由 `AppController` 承担。
+- 编排传统自动、Monitor 自动和手动 Monitor；句柄槽位的所有权由 `AppRuntime` 承担。
 - 驱动模式后台任务、快捷键运行时和托盘。
 - Toast HWND 定位、DPI 尺寸和显示时长。
-- 性能优化的后台查询、应用、失败状态合并和 UI 三层状态同步。
+- 性能优化的后台查询、应用、失败状态合并，以及 `selected` / `active` 两层 UI 状态同步。
 - 文件夹选择 helper、启动项和外部 URL。
 - 日志格式化与 UI 事件分发。
 
@@ -44,6 +44,14 @@
 - `quit_application()`：正常退出和恢复编排。
 
 改动注意：后台线程必须通过 Slint event loop 更新 UI；面向用户的底层错误要在这里映射成一致的 i18n 引导文案。
+
+### `src/app_controller.rs` / `src/app_runtime.rs` / `src/slint_adapter.rs`
+
+- `AppController`：持有启动时完整加载的 `Settings`，不持有 UI 或后台线程。
+- `AppRuntime`：集中持有两条自动路线与手动 Monitor 的运行时槽位，并统一暴露停止/完成语义。
+- `SlintAdapter`：只绑定图标字体、版本和 Toast 主题等窗口属性，不承载设置持久化或 Monitor 调度。
+
+这三个模块属于 binary crate 的私有边界；可跨平台测试的业务规则仍应放在 `vs` library 中。
 
 ### `src/bin/display-probe.rs`
 
@@ -179,9 +187,16 @@ CCD adapter LUID/source/target
 - `MonitorEvent`
 - `Monitor`
 
-内部流程：`run_loop()` 选择配置根，`apply_all()` 备份/改写 INI 并切换分辨率，`restore_all()` 通过 `restore_components()` 尽力恢复所有组件。
+内部流程：`run_loop()` 一次定位并保存本局精确 INI 列表，`apply_all()` 使用该列表备份/改写并切换分辨率，正常退出和即时补偿通过 `legacy_route_recovery::restore_components_with()` 尽力恢复全部文件并始终恢复桌面分辨率。
 
 关键约束：`Drop` 会停止并 join；恢复任何 INI 失败时仍必须尝试剩余 INI 和桌面分辨率。
+
+### `src/legacy_route_recovery.rs` / `src/recovery.rs`
+
+- `legacy_route_recovery.rs`：持久化旧 cfg/ini 自动事务的目标文件、已尝试文件、原始桌面分辨率与阶段；启动和 watchdog 恢复只处理精确记录对象。
+- `recovery.rs`：三种系统事务共用的严格 journal 读写、事务 ID、条件重试原子替换和 watchdog 冷启动握手。
+
+旧 cfg/ini 的正常退出、即时补偿和崩溃恢复复用同一个组件恢复聚合器；任何文件失败都不能阻止其他文件和桌面恢复。Journal 仅在全部外部状态恢复成功后删除。
 
 ### `src/monitor_device.rs`
 
@@ -280,6 +295,12 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 
 关键约束：registry 归属键使用 GPU vendor + GDI display source；Monitor device path 仅是诊断元数据，因为禁用 devnode 后它可能暂时为空。
 
+私有子模块按职责分层：
+
+- `driver_modes/catalog.rs`：主显示器会话和稳定模式目录组装。
+- `driver_modes/store.rs`：registry / 排序的严格校验与原子保存。
+- `driver_modes/provisioning.rs`：创建、发布和删除工作流入口；后端补偿仍由父模块统一维护。
+
 ### `src/custom_resolution.rs`
 
 职责：NVIDIA custom timing 的创建、发布、枚举和精确删除。
@@ -346,7 +367,7 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 - `driver_mode_hotkeys_path()`
 - `load()` / `save()`
 
-文件 schema 当前为 `1`，文件名 `driver-mode-hotkeys.json`。
+文件 schema 当前为 `2`，文件名 `driver-mode-hotkeys.json`。
 
 ### `src/tray_win.rs`
 

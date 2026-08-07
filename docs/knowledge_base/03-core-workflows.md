@@ -2,8 +2,9 @@
 
 ## 1. 启动与恢复
 
-启动阶段首先区分常规应用和内部 helper。Monitor watchdog 参数为：
+启动阶段首先区分常规应用和内部 helper。三个恢复 watchdog 参数为：
 
+- 旧 cfg/ini 事务：`--valstretch-legacy-route-watchdog`
 - 手动事务：`--valstretch-internal-monitor-watchdog`
 - 自动事务：`--valstretch-monitor-auto-watchdog`
 
@@ -12,19 +13,21 @@ Helper 分支只执行恢复职责，不进入完整 GUI 初始化。常规启�
 ```mermaid
 flowchart TD
     A[进程启动] --> B{内部 helper 参数?}
-    B -->|手动 watchdog| C[等待父进程并恢复手动 Monitor journal]
-    B -->|自动 watchdog| D[等待父进程并恢复 Monitor + 桌面模式]
-    B -->|否| E[单实例检查]
-    E --> F[初始化日志]
-    F --> G[严格加载 settings.json]
-    G -->|无效且用户确认| H[隔离为 .invalid-* 并创建全新默认文件]
-    G -->|有效| I[初始化软件渲染、字体和 UI]
-    H --> I
-    I --> J[恢复遗留自动/手动事务]
-    J --> K[初始化托盘/快捷键/窗口能力]
-    K -->|Explorer 未就绪| L[有限重试托盘注册]
-    K --> M[进入 Slint event loop]
-    L --> M
+    B -->|旧 cfg watchdog| C[等待父进程并恢复精确 INI 列表 + 桌面分辨率]
+    B -->|手动 watchdog| D[等待父进程并恢复手动 Monitor journal]
+    B -->|自动 watchdog| E[等待父进程并恢复 Monitor + 完整桌面模式]
+    B -->|否| F[单实例检查]
+    F --> G[初始化日志]
+    G --> H[严格加载 settings.json]
+    H -->|无效且用户确认| I[隔离为 .invalid-* 并创建全新默认文件]
+    H -->|有效| J[恢复遗留旧 cfg/ini journal]
+    I --> J
+    J --> K[初始化软件渲染、字体和 UI]
+    K --> L[恢复遗留 Monitor 自动/手动事务]
+    L --> M[初始化托盘/快捷键/窗口能力]
+    M -->|Explorer 未就绪| N[有限重试托盘注册]
+    M --> O[进入 Slint event loop]
+    N --> O
 ```
 
 遗留事务恢复失败时不能删除 journal 或继续宣称环境已恢复。错误必须保留 journal 路径、具体设备/模式错误和下一步操作。

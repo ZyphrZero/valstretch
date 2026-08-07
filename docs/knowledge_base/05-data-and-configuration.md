@@ -15,10 +15,11 @@
 | 文件 | Schema | 写入者 | 生命周期 | 删除条件 |
 |---|---:|---|---|---|
 | `settings.json` | `1`，完整严格字段集合 | `settings.rs` / `main.rs` | 长期 | 用户确认后隔离为 `.invalid-*` |
-| `custom-mode-registry.json` | `1` | `driver_modes.rs` | 长期 | registry 为空时可清理 |
-| `driver-mode-order.json` | `1` | `driver_modes.rs` | 长期 | 无自动恢复语义 |
+| `custom-mode-registry.json` | `1` | `driver_modes/store.rs` | 长期 | registry 为空时可清理 |
+| `driver-mode-order.json` | `1` | `driver_modes/store.rs` | 长期 | 无自动恢复语义 |
 | `driver-mode-hotkeys.json` | `2` | `driver_mode_hotkeys.rs` | 长期 | 用户确认后隔离无效文件 |
 | `manual-display-state.json` | `1` | `manual_display_state.rs` | 跨重启 | 用户显式恢复原模式成功 |
+| `legacy-route-transaction.json` | `1` | `legacy_route_recovery.rs` | 单局旧 cfg/ini 自动事务 | 已尝试 INI 和桌面全部恢复成功 |
 | `monitor-disable-transaction.json` | `3` | `monitor_disable_route.rs` | 手动 Monitor 事务 | Monitor 全部恢复成功 |
 | `monitor-disable-auto-transaction.json` | `1` | `monitor_disable_auto.rs` | 单局自动事务 | Monitor 和桌面全部恢复成功 |
 
@@ -286,6 +287,19 @@ GameUserSettings.ini.valbak
 
 ## 11. Journal 数据
 
+### 旧 cfg/ini 自动 journal
+
+概念字段：
+
+- `schema_version`
+- `transaction_id`
+- `phase`
+- 稳定排序后的目标 `GameUserSettings.ini` 绝对路径列表
+- 改写前已经持久化登记的“已尝试”路径列表
+- 原始桌面宽高
+
+它不复制 INI 内容；文件恢复仍使用相邻 `.valbak`，并保留最早原文不覆盖。恢复只处理“已尝试”列表，不重新扫描配置根，也不恢复尚未开始写入的目标文件；处理完所有文件后始终尝试恢复原桌面分辨率。
+
 ### 手动 Monitor journal
 
 概念字段：
@@ -314,7 +328,7 @@ GameUserSettings.ini.valbak
 
 ### 原子替换
 
-自动 journal 的同目录替换使用写临时文件、flush 和 `MoveFileExW` write-through。临时文件必须位于同一目录，以避免跨卷替换失去原子性。
+三种事务 journal 都通过 `recovery.rs` 在同目录写临时文件、flush，并使用 `MoveFileExW` write-through 原子替换。临时文件必须位于同一目录，以避免跨卷替换失去原子性；Windows 短暂文件锁只对已确认的共享/锁定错误做有界条件重试。
 
 ## 12. 驱动模式 registry 与排序
 

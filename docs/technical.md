@@ -40,6 +40,10 @@ valstretch/
     ├── app_controller.rs
     ├── app_runtime.rs
     ├── slint_adapter.rs
+    ├── app_paths.rs
+    ├── atomic_file.rs
+    ├── autostart.rs
+    ├── elevation.rs
     ├── bin/
     │   └── display-probe.rs
     ├── config.rs
@@ -47,6 +51,8 @@ valstretch/
     ├── display_target.rs
     ├── process.rs
     ├── monitor.rs
+    ├── legacy_route_recovery.rs
+    ├── recovery.rs
     ├── monitor_disable_auto.rs
     ├── monitor_disable_route.rs
     ├── monitor_device.rs
@@ -99,7 +105,7 @@ valstretch/
 - `src/autostart.rs`：唯一的 HKCU Run 自启动注册、StartupApproved 清理、兼容性标记检查和写后回读验证。
 - `src/settings.rs`：设置文件完整严格 schema、校验和原子保存。
 - `src/i18n.rs`：编译期嵌入并加载简体中文、英文、繁体中文（台湾/香港）、日语、韩语和俄语文案资源，按稳定语言索引提供查找与插值。
-- `src/app_controller.rs`：启动阶段载入的 `Settings` 所有者。Slint 回调仍生成并校验新的设置快照后保存；控制器不持有 UI 或 Monitor 线程，避免跨线程共享可变设置。
+- `src/app_controller.rs`：启动阶段载入的 `Settings` 所有者。Slint 回调仍生成并校验下一份完整设置后保存；控制器不持有 UI 或 Monitor 线程，避免跨线程共享可变设置。
 - `src/app_runtime.rs`：后台 Monitor 运行时所有者，集中维护 cfg/ini 与 Monitor-disabled 两条自动句柄及手动 Monitor 槽位；停止和完成状态通过同一 handle API 管理。
 - `src/slint_adapter.rs`：仅负责字体、版本、Toast 主题等 Rust 运行时对象到 Slint 的初始化绑定，不承载业务状态、设置持久化或 Monitor 调度。
 - `src/main.rs`：Slint 事件适配、托盘、通知和 UI 层业务编排；设置状态由 `AppController` 持有，后台生命周期由 `AppRuntime` 持有，窗口绑定由 `SlintAdapter` 收口。
@@ -521,7 +527,7 @@ dist\SHA256SUMS.txt
 
 发布工作流调用 `release.cmd` 时不会传入 `-Pack`，因此 ZIP 中发布的是 `target\dist\valstretch.exe`，即未经过 VMProtect 的普通构建。发布包校验只允许主程序 `valstretch.exe`，不会把 `display-probe.exe` 放入 ZIP。构建产物同时上传为 Actions artifact；工作流使用内置 `GITHUB_TOKEN` 创建或更新 GitHub Release，并上传 ZIP 与校验文件，不需要额外保存长期访问令牌。
 
-也可以在 Actions 页面手动运行 `Windows Release`，填写例如 `v0.4.1` 的 Tag，并选择 Draft / Prerelease。若该 Tag 尚不存在，Release 步骤会把它创建在本次手动运行所选提交上；若 Tag 已存在，工作流会切换到该 Tag 的提交重新构建，并创建 Release 或覆盖已有 Release 的资产，避免发布内容与 Tag 指向的源码不一致。预发布 Tag（例如 `v0.4.1-rc.1`）会自动标记为 prerelease，但仍要求 `Cargo.toml` 使用完全相同的版本号。
+也可以在 Actions 页面手动运行 `Windows Release`，填写与 `Cargo.toml` 完全一致的 Tag，例如当前版本使用 `v0.5.0`，并选择 Draft / Prerelease。若该 Tag 尚不存在，Release 步骤会把它创建在本次手动运行所选提交上；若 Tag 已存在，工作流会切换到该 Tag 的提交重新构建，并创建 Release 或覆盖已有 Release 的资产，避免发布内容与 Tag 指向的源码不一致。预发布版本使用与 package version 一致的 Tag（例如 package version 为 `0.5.1-rc.1` 时使用 `v0.5.1-rc.1`），并会自动标记为 prerelease。
 
 ## VMProtect 发布注意事项
 

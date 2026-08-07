@@ -162,20 +162,15 @@ fn restore_journal_with_ops<Ops: LegacyRecoveryOps>(
         errors.push(format!("写入 restoring journal 失败: {error:#}"));
     }
 
-    for file in &journal.attempted_files {
-        if let Err(error) = ops.restore_ini(file) {
-            errors.push(format!(
-                "从 .valbak 恢复 ini {} 失败: {error:#}",
-                file.display()
-            ));
-        }
-    }
     let original = (journal.original_width, journal.original_height);
-    if let Err(error) = ops.restore_resolution(original) {
-        errors.push(format!(
-            "恢复主显示器桌面分辨率到 {}x{} 失败: {error:#}",
-            journal.original_width, journal.original_height
-        ));
+    if let Err(error) = restore_components_with(
+        ops,
+        &journal.attempted_files,
+        original,
+        |ops, file| ops.restore_ini(file),
+        |ops, resolution| ops.restore_resolution(resolution),
+    ) {
+        errors.push(format!("{error:#}"));
     }
 
     if errors.is_empty() {
@@ -187,6 +182,46 @@ fn restore_journal_with_ops<Ops: LegacyRecoveryOps>(
             path.display(),
             errors.join("\n")
         )
+    }
+}
+
+/// 恢复旧 cfg 路线共同拥有的外部状态：先尽力恢复全部已尝试 INI，最后始终恢复桌面。
+///
+/// 正常退出、即时补偿和崩溃恢复都通过此边界聚合错误，避免三条路径的恢复顺序或
+/// 错误对象逐渐分叉。
+pub(crate) fn restore_components_with<Ops, RestoreIni, RestoreResolution>(
+    ops: &mut Ops,
+    files: &[PathBuf],
+    original: Res,
+    mut restore_ini: RestoreIni,
+    mut restore_resolution: RestoreResolution,
+) -> Result<Res>
+where
+    RestoreIni: FnMut(&mut Ops, &Path) -> Result<()>,
+    RestoreResolution: FnMut(&mut Ops, Res) -> Result<()>,
+{
+    let mut errors = Vec::new();
+
+    for file in files {
+        if let Err(error) = restore_ini(ops, file) {
+            errors.push(format!(
+                "从 .valbak 恢复 ini {} 失败: {error:#}",
+                file.display()
+            ));
+        }
+    }
+
+    if let Err(error) = restore_resolution(ops, original) {
+        errors.push(format!(
+            "恢复主显示器桌面分辨率到 {}x{} 失败: {error:#}",
+            original.0, original.1
+        ));
+    }
+
+    if errors.is_empty() {
+        Ok(original)
+    } else {
+        bail!(errors.join("\n"))
     }
 }
 

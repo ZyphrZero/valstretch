@@ -189,7 +189,7 @@ FFI struct、calling convention、函数序号或 query interface ID 的改动�
 使用 [数据与配置](05-data-and-configuration.md) 的十二项同步清单。额外注意：
 
 - `#[serde(deny_unknown_fields)]` 与手工 `reject_unknown_fields()` 都要保持一致。
-- 只对缺失的已知新字段补默认值；非法现有值必须失败。
+- 仅当整个 `settings.json` 不存在时使用 `Settings::default()`；文件存在时缺失字段、未知字段、旧 schema 和非法现有值都必须失败，不补字段、不迁移、不兼容改写。
 - 跨字段约束写进 `validate()`，不要只在 UI 禁用控件。
 - UI 写入失败时回滚，不能保存一个驱动未接受的值。
 - 设置错误面向用户时走 `SettingsValidationError` 的 i18n key/args。

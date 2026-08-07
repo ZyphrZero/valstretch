@@ -2,7 +2,7 @@
 //!
 //! - 检测到游戏启动（未运行 -> 运行）：根据游戏进程路径判断区服，备份并改写对应 ini 为拉伸配置，
 //!   保存当前桌面分辨率并切换到目标分辨率。
-//! - 检测到游戏退出（运行 -> 未运行）：从本次实际处理的配置根目录还原所有 ini，恢复桌面分辨率。
+//! - 检测到游戏退出（运行 -> 未运行）：按事务保存的精确文件列表还原 ini，恢复桌面分辨率。
 //! - 监控停止时若仍处于“已应用”状态，会自动做一次还原，避免残留。
 
 use std::path::{Path, PathBuf};
@@ -157,7 +157,7 @@ where
         if let Some(process) = failed_pid.process_to_apply(&processes) {
             match select_config_root(&cfg, process).and_then(|selected| {
                 let exit_watch = ProcessExitWatch::open(process.pid)?;
-                apply_all(&selected.root, selected.region, cfg.width, cfg.height)
+                apply_all(&selected, cfg.width, cfg.height)
                     .map(|components| (selected, components, exit_watch))
             }) {
                 Ok((selected, components, exit_watch)) => {
@@ -303,6 +303,7 @@ where
 struct SelectedConfigRoot {
     region: GameRegion,
     root: PathBuf,
+    files: Vec<PathBuf>,
 }
 
 fn select_config_root(
@@ -318,17 +319,26 @@ fn select_config_root(
         GameRegion::Cn => process
             .live_root
             .as_ref()
-            .and_then(|root| valid_config_root(root, region)),
-        GameRegion::Intl => valid_config_root(&cfg.config_root_intl, region),
-    };
+            .filter(|root| !root.as_os_str().is_empty())
+            .cloned(),
+        GameRegion::Intl => {
+            (!cfg.config_root_intl.as_os_str().is_empty()).then(|| cfg.config_root_intl.clone())
+        }
+    }
+    .ok_or_else(|| anyhow::anyhow!("{}", format_missing_config_root(lang, region)))?;
+    let files = config::find_ini_files(&root, region);
+    if files.is_empty() {
+        return Err(anyhow::anyhow!(
+            "{}",
+            format_missing_config_root(lang, region)
+        ));
+    }
 
-    root.map(|root| SelectedConfigRoot { region, root })
-        .ok_or_else(|| anyhow::anyhow!("{}", format_missing_config_root(lang, region)))
-}
-
-fn valid_config_root(root: &Path, region: GameRegion) -> Option<PathBuf> {
-    (!root.as_os_str().is_empty() && !config::find_ini_files(root, region).is_empty())
-        .then(|| root.to_path_buf())
+    Ok(SelectedConfigRoot {
+        region,
+        root,
+        files,
+    })
 }
 
 fn monitor_language(cfg: &MonitorConfig) -> Language {
@@ -466,15 +476,18 @@ struct AppliedLegacyComponents {
 
 /// 备份并应用拉伸配置 + 切换分辨率。
 fn apply_all(
-    config_root: &Path,
-    region: GameRegion,
+    selected: &SelectedConfigRoot,
     width: u32,
     height: u32,
 ) -> anyhow::Result<AppliedLegacyComponents> {
-    let files = config::find_ini_files(config_root, region);
     let mut ops = SystemLegacyRouteOps;
-    apply_legacy_components(&mut ops, files, (width, height))
-        .with_context(|| format!("处理 {} 的{}配置失败", config_root.display(), region.name()))
+    apply_legacy_components(&mut ops, selected.files.clone(), (width, height)).with_context(|| {
+        format!(
+            "处理 {} 的{}配置失败",
+            selected.root.display(),
+            selected.region.name()
+        )
+    })
 }
 
 fn apply_legacy_components<Ops: LegacyRouteOps>(
@@ -604,26 +617,13 @@ fn restore_legacy_components<Ops: LegacyRouteOps>(
     files: &[PathBuf],
     saved_res: Res,
 ) -> anyhow::Result<Res> {
-    let mut errors = Vec::new();
-
-    for file in files {
-        if let Err(error) = ops.restore_ini(file) {
-            errors.push(format!("恢复 ini {} 失败: {error:#}", file.display()));
-        }
-    }
-
-    if let Err(error) = ops.set_resolution(saved_res.0, saved_res.1) {
-        errors.push(format!(
-            "恢复主显示器桌面分辨率到 {}x{} 失败: {error:#}",
-            saved_res.0, saved_res.1
-        ));
-    }
-
-    if errors.is_empty() {
-        Ok(saved_res)
-    } else {
-        anyhow::bail!(errors.join("\n"))
-    }
+    legacy_route_recovery::restore_components_with(
+        ops,
+        files,
+        saved_res,
+        |ops, file| ops.restore_ini(file),
+        |ops, resolution| ops.set_resolution(resolution.0, resolution.1),
+    )
 }
 
 #[cfg(test)]
@@ -1147,6 +1147,8 @@ mod tests {
 
         assert_eq!(selected.region, GameRegion::Cn);
         assert_eq!(selected.root, live_root);
+        assert_eq!(selected.files.len(), 1);
+        assert!(selected.files[0].ends_with("GameUserSettings.ini"));
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1172,6 +1174,8 @@ mod tests {
 
         assert_eq!(selected.region, GameRegion::Intl);
         assert_eq!(selected.root, local_data);
+        assert_eq!(selected.files.len(), 1);
+        assert!(selected.files[0].ends_with("GameUserSettings.ini"));
         let _ = fs::remove_dir_all(&base);
     }
 }
