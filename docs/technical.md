@@ -71,6 +71,7 @@ valstretch/
 - `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备、主显示 GDI 名称与 NVIDIA display ID。
 - `src/process.rs`：检测 VALORANT 进程，并根据进程路径判断区服。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
+- `src/legacy_route_recovery.rs`：旧 cfg/ini 自动路线的持久化 journal、启动恢复与崩溃 watchdog。
 - `src/monitor_disable_auto.rs`：禁用 Monitor 路线的独立自动状态机、精确引导/目标模式切换、Monitor 与桌面恢复 journal，以及崩溃 watchdog。
 - `src/monitor_disable_route.rs`：禁用全部 present 且 started 的 Monitor devnode，持久化原设备状态，并通过正常退出、`Drop` 与独立 watchdog 尽力恢复本次禁用的设备。
 - `src/monitor_device.rs` / `src/custom_resolution.rs`：管理 Monitor devnode，并通过 NVAPI 枚举和保存 NVIDIA custom catalog；有完整 `nvcpl.dll` CT 能力时额外发布 Windows unsupported-resolution cache，否则保留 NVAPI catalog 并明确引导用户在控制面板测试/保存。
@@ -84,6 +85,7 @@ valstretch/
 - `src/performance.rs`：查询和即时调整 Windows 游戏模式、控制器启动 Game Bar、Game DVR / 后台捕获和活动电源计划；只写入选中目标并回读验证，不管理原值快照或内部回滚。
 - `src/sensitivity.rs`：提供 16:9 → 4:3 参考换算，以及同 DPI、同 `cm/360` 口径下基于视角旋转系数的 CS2 / VALORANT 双向灵敏度换算与结果格式化。
 - `src/app_paths.rs` / `src/atomic_file.rs`：统一 `%APPDATA%\valstretch` 数据路径，以及同目录临时文件、刷新和写穿透原子替换。
+- `src/recovery.rs`：系统事务共用的严格 journal 读写、事务 ID、Windows 原子替换条件重试和父进程 watchdog 握手。
 - `src/autostart.rs`：唯一的 HKCU Run 自启动注册、StartupApproved 清理、兼容性标记检查和写后回读验证。
 - `src/settings.rs`：设置文件完整严格 schema、校验和原子保存。
 - `src/i18n.rs`：编译期嵌入并加载简体中文、英文、繁体中文（台湾/香港）、日语、韩语和俄语文案资源，按稳定语言索引提供查找与插值。
@@ -311,6 +313,7 @@ FullscreenMode=1
   -> 检测区服和配置路径
   -> 稳定排序并保存本次目标配置文件列表
   -> 读取并校验当前桌面分辨率
+  -> 持久化精确 ini/原分辨率 journal 并启动 watchdog
   -> 备份并改写配置文件
   -> 切换到目标分辨率
   -> 等待游戏退出
@@ -318,9 +321,9 @@ FullscreenMode=1
   -> 恢复桌面分辨率
 ```
 
-原有 cfg 自动路线把 ini 与桌面模式作为一次进程内事务处理。目标 ini 为空时不读取或修改显示状态；读取原始桌面分辨率失败或返回无效尺寸时不修改任何 ini。逐个改写 ini 前会先把路径加入本次“已尝试”列表，因此即使备份或写入过程中失败，补偿也会尝试从保留最早原文的 `.valbak` 恢复该文件。任一 ini 改写或目标桌面模式切换失败后，补偿会继续恢复全部已尝试文件，并在所有文件处理结束后始终尝试恢复原始桌面分辨率；单项失败不会中断后续恢复，最终错误会同时包含应用根因、每个恢复失败的文件路径和桌面恢复错误。补偿不删除 `.valbak`，也不改走其他分辨率路线。
+原有 cfg 自动路线把 ini 与桌面模式作为一次持久化事务处理。目标 ini 为空时不读取或修改显示状态；读取原始桌面分辨率失败或返回无效尺寸时不修改任何 ini。分辨率快照有效后，程序先把稳定排序后的精确 ini 列表、原始桌面分辨率、事务 ID 和阶段写入 `legacy-route-transaction.json`，完成独立 watchdog 冷启动握手后才允许首次改写。逐个改写 ini 前会先把路径加入本次“已尝试”列表，因此即使备份或写入过程中失败，即时补偿也会尝试从保留最早原文的 `.valbak` 恢复该文件。任一 ini 改写、目标桌面模式切换或 active 阶段持久化失败后，补偿会继续恢复全部已尝试文件，并在所有文件处理结束后始终尝试恢复原始桌面分辨率；单项失败不会中断后续恢复，最终错误会同时包含应用根因、每个恢复失败的文件路径和桌面恢复错误。补偿不删除 `.valbak`，也不改走其他分辨率路线。
 
-事务成功后，活动状态保存本次实际修改的精确 ini 路径和原始桌面分辨率。游戏退出、关闭自动模式和程序退出均使用这份快照恢复，不重新扫描配置目录，避免账户切换、文件增删或目录变化导致恢复对象漂移。区服识别、进程退出句柄创建、ini 应用或桌面切换任一阶段失败时，状态机会锁定该游戏 PID，只发送一次错误并保持游戏运行状态；该 PID 存续期间不再修改 ini、桌面模式或 GPU 缩放。PID 退出后失败锁解除，新 PID 可以应用；关闭再重新开启自动模式会创建新的监控实例，因此也可以主动重试仍在运行的游戏。
+事务成功后，活动状态和持久化 journal 都保存本次实际目标的精确 ini 路径和原始桌面分辨率。游戏退出、关闭自动模式和程序退出均使用这份快照恢复，不重新扫描配置目录，避免账户切换、文件增删或目录变化导致恢复对象漂移；全部 ini 和桌面恢复成功后才删除 journal，任何恢复失败都会保留它。ValStretch 被强制终止时，watchdog 在父进程退出后按 journal 尽力恢复全部记录文件并始终恢复桌面分辨率；应用启动时也会在创建 UI 前处理遗留 journal，失败时保留准确对象、原因和重试步骤。区服识别、进程退出句柄创建、ini 应用或桌面切换任一阶段失败时，状态机会锁定该游戏 PID，只发送一次错误并保持游戏运行状态；该 PID 存续期间不再修改 ini、桌面模式或 GPU 缩放。PID 退出后失败锁解除，新 PID 可以应用；关闭再重新开启自动模式会创建新的监控实例，因此也可以主动重试仍在运行的游戏。
 
 禁用 Monitor 自动路线由 `src/monitor_disable_auto.rs` 管理。UI 不提供自动区服选择；状态机与 cfg 路线一样从实际启动的游戏进程路径识别区服：
 
@@ -567,9 +570,10 @@ monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms
 
 程序还严格读取 HKCU、HKLM 的 `Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`，检测以当前 exe 完整路径为名的值是否包含 `RUNASADMIN`。Windows 登录不会正常启动带该兼容性标记的 HKCU Run 程序，因此命中时拒绝宣称自启成功，并指导用户到“属性 -> 兼容性”取消；程序不自动删除用户或第三方设置的标记。注册表同步失败发生在 `settings.json` 保存之后，会通过状态、日志和 Toast 明确说明下次登录可能不会启动及同一开关的重试方法，但不会终止当前 ValStretch 会话。登录早期 Explorer 尚未接受托盘图标时，托盘线程会在有限窗口内重试；最终失败会显示原生启动错误，而不是静默退出。
 
-路线 1 使用六个互不替代的状态文件：
+持久化恢复与路线 1 使用七个互不替代的状态文件：
 
 ```text
+%APPDATA%\valstretch\legacy-route-transaction.json
 %APPDATA%\valstretch\monitor-disable-transaction.json
 %APPDATA%\valstretch\monitor-disable-auto-transaction.json
 %APPDATA%\valstretch\custom-mode-registry.json
@@ -578,7 +582,7 @@ monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms
 %APPDATA%\valstretch\manual-display-state.json
 ```
 
-`monitor-disable-transaction.json` 只服务手动 Monitor 路线并保存原设备状态。`monitor-disable-auto-transaction.json` 只服务自动周期，保存事务 ID、游戏 PID、阶段、Monitor 状态、完整原始显示快照以及精确引导/目标模式；严格禁止包含任何 VALORANT INI 路径、内容或备份。自动 Monitor journal 与手动 Monitor journal、`manual-display-state.json` 互斥。当前进程正常持有的 `Active` 手动 Monitor journal 可与 `manual-display-state.json` 共存，应用模式时必须核对事务 ID；没有匹配活动 handle 的遗留 journal 会阻止切换。两种 watchdog 复用当前主程序，最多等待 15 秒完成冷启动握手，未就绪时严格中止事务，不会在缺少恢复进程时继续。自动 journal 的独立 watchdog 在 ValStretch 崩溃后按“逆序启用 Monitor，再恢复桌面模式”恢复。
+`legacy-route-transaction.json` 只服务旧 cfg/ini 自动周期，保存事务 ID、阶段、精确 `GameUserSettings.ini` 绝对路径和原始桌面分辨率；不复制 ini 内容，也不改变 `.valbak` 保留最早原文的规则。`monitor-disable-transaction.json` 只服务手动 Monitor 路线并保存原设备状态。`monitor-disable-auto-transaction.json` 只服务自动周期，保存事务 ID、游戏 PID、阶段、Monitor 状态、完整原始显示快照以及精确引导/目标模式；严格禁止包含任何 VALORANT INI 路径、内容或备份。自动 Monitor journal 与手动 Monitor journal、`manual-display-state.json` 互斥。当前进程正常持有的 `Active` 手动 Monitor journal 可与 `manual-display-state.json` 共存，应用模式时必须核对事务 ID；没有匹配活动 handle 的遗留 journal 会阻止切换。三种 watchdog 都通过 `src/recovery.rs` 复用当前主程序、事务 ID 校验、同目录 ready 文件和父进程等待逻辑，最多等待 15 秒完成冷启动握手；未就绪时严格中止事务，不会在缺少恢复进程时继续。旧 cfg watchdog 按“恢复精确 ini 列表，再恢复原桌面分辨率”执行；自动 Monitor watchdog 按“逆序启用 Monitor，再恢复完整桌面模式”执行。
 
 `custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v2 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除显卡驱动或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次手动桌面模式切换前的完整快照；只有按完整快照显式恢复成功后才删除。长期 JSON 均经统一的同目录临时文件、`sync_all` 与写穿透原子替换保存；Monitor journal 保留各自的事务重试语义。应用不提供把当前桌面模式重设为恢复基准或直接清除快照的入口。
 

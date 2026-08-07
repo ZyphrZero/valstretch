@@ -16,6 +16,7 @@ use anyhow::Context as _;
 use crate::config::{self, ResolutionConfig};
 use crate::display;
 use crate::i18n::{self, Language};
+use crate::legacy_route_recovery;
 use crate::process::{self, GameRegion, ProcessWatcher, ValorantProcess};
 use crate::scaling::{self, ScalingReport};
 
@@ -103,6 +104,18 @@ where
     let mut failed_pid = FailedPidGuard::default();
     let mut game_running = false;
 
+    match legacy_route_recovery::restore_pending_transaction() {
+        Ok(Some(res)) => cb(MonitorEvent::Restored { res }),
+        Ok(None) => {}
+        Err(error) => {
+            cb(MonitorEvent::Error(format_restore_failed(
+                monitor_language(&cfg),
+                &error,
+            )));
+            return;
+        }
+    }
+
     cb(MonitorEvent::Log(format_monitor_started(
         monitor_language(&cfg),
         cfg.width,
@@ -154,6 +167,7 @@ where
                     let applied_state = AppliedState {
                         files: components.files,
                         saved_res: from,
+                        transaction_id: components.transaction_id,
                         exit_watch,
                     };
                     cb(MonitorEvent::Applied {
@@ -210,6 +224,7 @@ where
 struct AppliedState {
     files: Vec<PathBuf>,
     saved_res: Res,
+    transaction_id: String,
     exit_watch: ProcessExitWatch,
 }
 
@@ -257,7 +272,12 @@ fn restore_applied<F>(
     F: Fn(MonitorEvent),
 {
     let mut ops = SystemLegacyRouteOps;
-    match restore_legacy_components(&mut ops, &applied_state.files, applied_state.saved_res) {
+    match restore_legacy_transaction(
+        &mut ops,
+        &applied_state.files,
+        applied_state.saved_res,
+        &applied_state.transaction_id,
+    ) {
         Ok(res) => cb(MonitorEvent::Restored { res }),
         Err(e) => {
             let msg = match context {
@@ -386,6 +406,10 @@ trait LegacyRouteOps {
     fn apply_ini(&mut self, path: &Path, config: &ResolutionConfig) -> anyhow::Result<()>;
     fn restore_ini(&mut self, path: &Path) -> anyhow::Result<()>;
     fn set_resolution(&mut self, width: u32, height: u32) -> anyhow::Result<()>;
+    fn begin_recovery(&mut self, files: &[PathBuf], from_res: Res) -> anyhow::Result<String>;
+    fn mark_ini_attempted(&mut self, transaction_id: &str, file: &Path) -> anyhow::Result<()>;
+    fn mark_recovery_active(&mut self, transaction_id: &str) -> anyhow::Result<()>;
+    fn finish_recovery(&mut self, transaction_id: &str) -> anyhow::Result<()>;
 }
 
 struct SystemLegacyRouteOps;
@@ -410,6 +434,26 @@ impl LegacyRouteOps for SystemLegacyRouteOps {
         display::set_resolution(width, height)
             .with_context(|| format!("设置主显示器桌面分辨率为 {width}x{height} 失败"))
     }
+
+    fn begin_recovery(&mut self, files: &[PathBuf], from_res: Res) -> anyhow::Result<String> {
+        legacy_route_recovery::begin_transaction(files, from_res)
+            .context("持久化旧 cfg/ini 路线恢复快照并启动看门狗失败")
+    }
+
+    fn mark_recovery_active(&mut self, transaction_id: &str) -> anyhow::Result<()> {
+        legacy_route_recovery::mark_transaction_active(transaction_id)
+            .context("持久化旧 cfg/ini 路线 active 阶段失败")
+    }
+
+    fn mark_ini_attempted(&mut self, transaction_id: &str, file: &Path) -> anyhow::Result<()> {
+        legacy_route_recovery::mark_ini_attempted(transaction_id, file)
+            .with_context(|| format!("在改写前持久化已尝试 ini {} 失败", file.display()))
+    }
+
+    fn finish_recovery(&mut self, transaction_id: &str) -> anyhow::Result<()> {
+        legacy_route_recovery::finish_transaction(transaction_id)
+            .context("删除已恢复的旧 cfg/ini 路线 journal 失败")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -417,6 +461,7 @@ struct AppliedLegacyComponents {
     files: Vec<PathBuf>,
     from_res: Res,
     to_res: Res,
+    transaction_id: String,
 }
 
 /// 备份并应用拉伸配置 + 切换分辨率。
@@ -454,7 +499,21 @@ fn apply_legacy_components<Ops: LegacyRouteOps>(
 
     let resolution_config = ResolutionConfig::new(to_res.0, to_res.1);
     let mut attempted_files = Vec::with_capacity(files.len());
+    let transaction_id = ops.begin_recovery(&files, from_res)?;
     for file in &files {
+        if let Err(error) = ops.mark_ini_attempted(&transaction_id, file) {
+            let apply_error = anyhow::anyhow!(
+                "准备应用 ini {} 时更新恢复 journal 失败: {error:#}",
+                file.display()
+            );
+            return Err(compensate_apply_failure(
+                ops,
+                &attempted_files,
+                from_res,
+                &transaction_id,
+                apply_error,
+            ));
+        }
         attempted_files.push(file.clone());
         if let Err(error) = ops.apply_ini(file, &resolution_config) {
             let apply_error = anyhow::anyhow!("应用 ini {} 失败: {error:#}", file.display());
@@ -462,6 +521,7 @@ fn apply_legacy_components<Ops: LegacyRouteOps>(
                 ops,
                 &attempted_files,
                 from_res,
+                &transaction_id,
                 apply_error,
             ));
         }
@@ -477,6 +537,19 @@ fn apply_legacy_components<Ops: LegacyRouteOps>(
             ops,
             &attempted_files,
             from_res,
+            &transaction_id,
+            apply_error,
+        ));
+    }
+
+    if let Err(error) = ops.mark_recovery_active(&transaction_id) {
+        let apply_error =
+            anyhow::anyhow!("目标 ini 与桌面分辨率已应用，但持久化 active 恢复阶段失败: {error:#}");
+        return Err(compensate_apply_failure(
+            ops,
+            &attempted_files,
+            from_res,
+            &transaction_id,
             apply_error,
         ));
     }
@@ -485,6 +558,7 @@ fn apply_legacy_components<Ops: LegacyRouteOps>(
         files,
         from_res,
         to_res,
+        transaction_id,
     })
 }
 
@@ -492,18 +566,37 @@ fn compensate_apply_failure<Ops: LegacyRouteOps>(
     ops: &mut Ops,
     files: &[PathBuf],
     from_res: Res,
+    transaction_id: &str,
     apply_error: anyhow::Error,
 ) -> anyhow::Error {
     match restore_legacy_components(ops, files, from_res) {
-        Ok(_) => anyhow::anyhow!(
-            "{apply_error:#}；已自动恢复所有已尝试的 ini，并将桌面分辨率恢复到 {}x{}",
-            from_res.0,
-            from_res.1
-        ),
+        Ok(_) => match ops.finish_recovery(transaction_id) {
+            Ok(()) => anyhow::anyhow!(
+                "{apply_error:#}；已自动恢复所有已尝试的 ini，并将桌面分辨率恢复到 {}x{}",
+                from_res.0,
+                from_res.1
+            ),
+            Err(finish_error) => anyhow::anyhow!(
+                "{apply_error:#}；外部状态已恢复到 {}x{}，但清理恢复 journal 失败: {finish_error:#}。请关闭 VALORANT 后重新启动 ValStretch 再次确认恢复，请勿手动删除 journal",
+                from_res.0,
+                from_res.1
+            ),
+        },
         Err(restore_error) => {
             anyhow::anyhow!("{apply_error:#}；自动恢复未完整完成: {restore_error:#}")
         }
     }
+}
+
+fn restore_legacy_transaction<Ops: LegacyRouteOps>(
+    ops: &mut Ops,
+    files: &[PathBuf],
+    saved_res: Res,
+    transaction_id: &str,
+) -> anyhow::Result<Res> {
+    let restored = restore_legacy_components(ops, files, saved_res)?;
+    ops.finish_recovery(transaction_id)?;
+    Ok(restored)
 }
 
 fn restore_legacy_components<Ops: LegacyRouteOps>(
@@ -542,9 +635,13 @@ mod tests {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum LegacyCall {
         CurrentResolution,
+        BeginRecovery { files: Vec<PathBuf>, from_res: Res },
+        MarkIniAttempted(PathBuf),
         Apply(PathBuf),
         Restore(PathBuf),
         SetResolution(Res),
+        MarkRecoveryActive(String),
+        FinishRecovery(String),
     }
 
     struct FakeLegacyRouteOps {
@@ -554,6 +651,10 @@ mod tests {
         apply_errors: HashMap<PathBuf, String>,
         restore_errors: HashMap<PathBuf, String>,
         resolution_errors: HashMap<Res, String>,
+        begin_recovery_error: Option<String>,
+        mark_recovery_error: Option<String>,
+        mark_ini_error: Option<String>,
+        finish_recovery_error: Option<String>,
     }
 
     impl FakeLegacyRouteOps {
@@ -565,6 +666,10 @@ mod tests {
                 apply_errors: HashMap::new(),
                 restore_errors: HashMap::new(),
                 resolution_errors: HashMap::new(),
+                begin_recovery_error: None,
+                mark_recovery_error: None,
+                mark_ini_error: None,
+                finish_recovery_error: None,
             }
         }
     }
@@ -598,6 +703,44 @@ mod tests {
             let resolution = (width, height);
             self.calls.push(LegacyCall::SetResolution(resolution));
             if let Some(error) = self.resolution_errors.get(&resolution) {
+                anyhow::bail!(error.clone());
+            }
+            Ok(())
+        }
+
+        fn begin_recovery(&mut self, files: &[PathBuf], from_res: Res) -> anyhow::Result<String> {
+            self.calls.push(LegacyCall::BeginRecovery {
+                files: files.to_vec(),
+                from_res,
+            });
+            if let Some(error) = &self.begin_recovery_error {
+                anyhow::bail!(error.clone());
+            }
+            Ok("test-transaction".to_string())
+        }
+
+        fn mark_recovery_active(&mut self, transaction_id: &str) -> anyhow::Result<()> {
+            self.calls
+                .push(LegacyCall::MarkRecoveryActive(transaction_id.to_string()));
+            if let Some(error) = &self.mark_recovery_error {
+                anyhow::bail!(error.clone());
+            }
+            Ok(())
+        }
+
+        fn mark_ini_attempted(&mut self, _transaction_id: &str, file: &Path) -> anyhow::Result<()> {
+            self.calls
+                .push(LegacyCall::MarkIniAttempted(file.to_path_buf()));
+            if let Some(error) = &self.mark_ini_error {
+                anyhow::bail!(error.clone());
+            }
+            Ok(())
+        }
+
+        fn finish_recovery(&mut self, transaction_id: &str) -> anyhow::Result<()> {
+            self.calls
+                .push(LegacyCall::FinishRecovery(transaction_id.to_string()));
+            if let Some(error) = &self.finish_recovery_error {
                 anyhow::bail!(error.clone());
             }
             Ok(())
@@ -671,13 +814,21 @@ mod tests {
         assert_eq!(applied.files, [first.clone(), second.clone()]);
         assert_eq!(applied.from_res, (2560, 1440));
         assert_eq!(applied.to_res, (1440, 1080));
+        assert_eq!(applied.transaction_id, "test-transaction");
         assert_eq!(
             ops.calls,
             [
                 LegacyCall::CurrentResolution,
+                LegacyCall::BeginRecovery {
+                    files: vec![first.clone(), second.clone()],
+                    from_res: (2560, 1440),
+                },
+                LegacyCall::MarkIniAttempted(first.clone()),
                 LegacyCall::Apply(first),
+                LegacyCall::MarkIniAttempted(second.clone()),
                 LegacyCall::Apply(second),
                 LegacyCall::SetResolution((1440, 1080)),
+                LegacyCall::MarkRecoveryActive("test-transaction".to_string()),
             ]
         );
     }
@@ -714,6 +865,60 @@ mod tests {
     }
 
     #[test]
+    fn legacy_recovery_journal_failure_happens_before_ini_or_display_changes() {
+        let file = ini("a");
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+        ops.begin_recovery_error = Some("injected journal failure".to_string());
+
+        let error =
+            apply_legacy_components(&mut ops, vec![file.clone()], (1440, 1080)).unwrap_err();
+
+        assert!(error.to_string().contains("journal failure"));
+        assert_eq!(
+            ops.calls,
+            [
+                LegacyCall::CurrentResolution,
+                LegacyCall::BeginRecovery {
+                    files: vec![file],
+                    from_res: (2560, 1440),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn active_journal_failure_compensates_every_component_and_finishes_recovery() {
+        let files = [ini("a"), ini("b")];
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+        ops.mark_recovery_error = Some("injected active journal failure".to_string());
+
+        let error = apply_legacy_components(&mut ops, files.to_vec(), (1440, 1080)).unwrap_err();
+
+        assert!(error.to_string().contains("active journal failure"));
+        assert!(error.to_string().contains("已自动恢复"));
+        assert_eq!(
+            ops.calls,
+            [
+                LegacyCall::CurrentResolution,
+                LegacyCall::BeginRecovery {
+                    files: files.to_vec(),
+                    from_res: (2560, 1440),
+                },
+                LegacyCall::MarkIniAttempted(files[0].clone()),
+                LegacyCall::Apply(files[0].clone()),
+                LegacyCall::MarkIniAttempted(files[1].clone()),
+                LegacyCall::Apply(files[1].clone()),
+                LegacyCall::SetResolution((1440, 1080)),
+                LegacyCall::MarkRecoveryActive("test-transaction".to_string()),
+                LegacyCall::Restore(files[0].clone()),
+                LegacyCall::Restore(files[1].clone()),
+                LegacyCall::SetResolution((2560, 1440)),
+                LegacyCall::FinishRecovery("test-transaction".to_string()),
+            ]
+        );
+    }
+
+    #[test]
     fn first_and_middle_ini_failures_restore_every_attempted_file() {
         let files = [ini("a"), ini("b"), ini("c")];
 
@@ -727,28 +932,28 @@ mod tests {
             let error =
                 apply_legacy_components(&mut ops, files.to_vec(), (1440, 1080)).unwrap_err();
 
-            let expected_applies = files[..=failed_index]
-                .iter()
-                .cloned()
-                .map(LegacyCall::Apply)
-                .collect::<Vec<_>>();
-            let expected_restores = files[..=failed_index]
-                .iter()
-                .cloned()
-                .map(LegacyCall::Restore)
-                .collect::<Vec<_>>();
-            assert_eq!(
-                &ops.calls[1..=failed_index + 1],
-                expected_applies.as_slice()
+            let mut expected = vec![
+                LegacyCall::CurrentResolution,
+                LegacyCall::BeginRecovery {
+                    files: files.to_vec(),
+                    from_res: (2560, 1440),
+                },
+            ];
+            expected.extend(files[..=failed_index].iter().cloned().flat_map(|file| {
+                [
+                    LegacyCall::MarkIniAttempted(file.clone()),
+                    LegacyCall::Apply(file),
+                ]
+            }));
+            expected.extend(
+                files[..=failed_index]
+                    .iter()
+                    .cloned()
+                    .map(LegacyCall::Restore),
             );
-            assert_eq!(
-                &ops.calls[failed_index + 2..failed_index * 2 + 3],
-                expected_restores.as_slice()
-            );
-            assert_eq!(
-                ops.calls.last(),
-                Some(&LegacyCall::SetResolution((2560, 1440)))
-            );
+            expected.push(LegacyCall::SetResolution((2560, 1440)));
+            expected.push(LegacyCall::FinishRecovery("test-transaction".to_string()));
+            assert_eq!(ops.calls, expected);
             assert!(error.to_string().contains("已自动恢复所有已尝试的 ini"));
         }
     }
@@ -768,12 +973,19 @@ mod tests {
             ops.calls,
             [
                 LegacyCall::CurrentResolution,
+                LegacyCall::BeginRecovery {
+                    files: files.to_vec(),
+                    from_res: (2560, 1440),
+                },
+                LegacyCall::MarkIniAttempted(files[0].clone()),
                 LegacyCall::Apply(files[0].clone()),
+                LegacyCall::MarkIniAttempted(files[1].clone()),
                 LegacyCall::Apply(files[1].clone()),
                 LegacyCall::SetResolution((1440, 1080)),
                 LegacyCall::Restore(files[0].clone()),
                 LegacyCall::Restore(files[1].clone()),
                 LegacyCall::SetResolution((2560, 1440)),
+                LegacyCall::FinishRecovery("test-transaction".to_string()),
             ]
         );
         assert!(error.to_string().contains("target resolution failure"));
@@ -833,7 +1045,8 @@ mod tests {
         let unrelated_later_file = ini("account-created-later");
         let mut ops = FakeLegacyRouteOps::new((2560, 1440));
 
-        restore_legacy_components(&mut ops, &saved_files, (2560, 1440)).unwrap();
+        restore_legacy_transaction(&mut ops, &saved_files, (2560, 1440), "test-transaction")
+            .unwrap();
 
         assert_eq!(
             ops.calls,
@@ -841,6 +1054,7 @@ mod tests {
                 LegacyCall::Restore(saved_files[0].clone()),
                 LegacyCall::Restore(saved_files[1].clone()),
                 LegacyCall::SetResolution((2560, 1440)),
+                LegacyCall::FinishRecovery("test-transaction".to_string()),
             ]
         );
         assert!(!ops

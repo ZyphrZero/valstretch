@@ -25,6 +25,7 @@ use vs::driver_mode_hotkeys::{
 };
 use vs::driver_modes::{self, CustomModeRequest, DriverModeCatalog};
 use vs::i18n::{self, Language};
+use vs::legacy_route_recovery;
 use vs::manual_display_state;
 use vs::monitor::{Monitor, MonitorConfig, MonitorEvent};
 use vs::monitor_device;
@@ -584,6 +585,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 monitor_disable_auto::run_recovery_watchdog(parent_pid, &transaction_id)?;
                 return Ok(());
             }
+            Some(arg) if arg == OsStr::new(legacy_route_recovery::WATCHDOG_HELPER_ARG) => {
+                let parent_pid = args
+                    .next()
+                    .and_then(|value| value.to_string_lossy().parse::<u32>().ok())
+                    .ok_or("旧 cfg/ini 路线看门狗缺少有效的父进程 PID")?;
+                let transaction_id = args
+                    .next()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .filter(|value| !value.is_empty())
+                    .ok_or("旧 cfg/ini 路线看门狗缺少事务 ID")?;
+                legacy_route_recovery::run_recovery_watchdog(parent_pid, &transaction_id)?;
+                return Ok(());
+            }
             _ => {}
         }
     }
@@ -597,6 +611,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // 默认日志级别 info；同时屏蔽 icu_provider 的换行分词警告。
     // 严格设置加载放在日志初始化后；拒绝旧 schema，不补字段或改写原文件。
     let runtime_logs = runtime_log::init("info,icu_provider=off")?;
+
+    if let Some(resolution) = legacy_route_recovery::restore_pending_transaction().with_context(
+        || {
+            let path = legacy_route_recovery::journal_path()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| "<无法解析 journal 路径>".to_string());
+            format!(
+                "恢复上次未完成的旧 cfg/ini 自动路线失败，journal 已保留（{path}）。请先关闭 VALORANT，按具体错误修复所列 ini/.valbak 文件权限或桌面模式问题，然后重新启动 ValStretch 重试；请勿手动删除 journal"
+            )
+        },
+    )? {
+        log::info!(
+            "检测到上次未完成的旧 cfg/ini 自动路线，已恢复配置与桌面分辨率 {}x{}",
+            resolution.0,
+            resolution.1
+        );
+    }
 
     let mut saved = load_settings_with_recovery()?;
 

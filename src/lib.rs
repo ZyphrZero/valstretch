@@ -21,6 +21,7 @@ pub mod driver_mode_hotkeys;
 pub mod driver_modes;
 pub mod elevation;
 pub mod i18n;
+pub mod legacy_route_recovery;
 pub mod manual_display_state;
 pub mod monitor;
 pub mod monitor_device;
