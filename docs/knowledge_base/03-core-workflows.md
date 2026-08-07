@@ -50,9 +50,9 @@ WeGameApps\rail_apps\VALORANT(2001715)\live
 
 国际服通常不需要搜索安装盘，配置根固定从当前用户的 `%LOCALAPPDATA%\VALORANT` 推导。配置文件位于其 `Saved\Config` 层级中。
 
-### 运行进程判区服
+### 传统路线的运行进程判区服
 
-自动模式使用 `ProcessWatcher` 枚举 `VALORANT-Win64-Shipping.exe`，从可执行文件完整路径解析 `live_root` 和 `GameRegion`：
+传统 cfg 自动路线使用 `ProcessWatcher` 枚举 `VALORANT-Win64-Shipping.exe`，从可执行文件完整路径解析 `live_root` 和 `GameRegion`：
 
 - `Tencent Games\VALORANT\live`：国服。
 - `WeGameApps\VALORANT\live`：国服兼容布局。
@@ -60,7 +60,7 @@ WeGameApps\rail_apps\VALORANT(2001715)\live
 - `Riot Games\VALORANT\live`：国际服。
 - 其他发行方布局：未知，明确失败。
 
-未知布局不得默认成国服，也不得因为某个已保存目录存在就覆盖进程身份。
+未知布局不得默认成国服，也不得因为某个已保存目录存在就覆盖进程身份。禁用 Monitor 自动路线不走这条判定，而是使用自动页保存的显式区服绑定。
 
 ## 3. 传统路线：手动应用
 
@@ -259,12 +259,12 @@ Journal 只记录本次操作前需要恢复的 Monitor，不应启用用户在�
 
 同步预检按以下边界执行：
 
-1. 配置对象字段有效：区服目录、稳定目标 ID、轮询间隔、引导延迟。
+1. 配置对象字段有效：显式区服绑定、稳定目标 ID、轮询间隔、引导延迟；绑定区服目录可以为空。
 2. 当前进程具有管理员权限。
 3. 若存在遗留 Monitor 自动 journal，先调用与启动恢复相同的恢复入口：成功时删除 journal 并继续，失败时保留 journal、报告具体恢复错误并阻止开启。
 4. 不存在冲突的手动 Monitor journal 或手动桌面状态；能由当前句柄恢复的手动事务先完成恢复。
 5. 稳定目标 ID 能在当前主显示器模式目录精确解析。
-6. 至少一个区服的 Monitor 自动配置可定位、可写、可修复并复检合规。
+6. 尽力定位、写入并复检绑定区服的 Monitor 自动配置；目录缺失、不可写或复检失败只记录带路径的警告，不阻止后续显示事务。
 7. 创建或复用 `1280x882` 引导模式。
 8. 引导和目标属于同一 GDI 显示源，且都已发布到 Windows 模式目录。
 9. 重新解析目标，确认准备引导模式期间目标身份未变化。
@@ -281,7 +281,7 @@ Journal 只记录本次操作前需要恢复的 Monitor，不应启用用户在�
 ```mermaid
 stateDiagram-v2
     [*] --> Rechecking
-    Rechecking --> WaitingForGameWindow: 区服、配置、目标复检通过
+    Rechecking --> WaitingForGameWindow: 绑定区服、目标复检通过（配置仅告警）
     WaitingForGameWindow --> DisablingMonitors: 窗口可见且尺寸稳定
     DisablingMonitors --> SwitchingGuideMode: 全部目标 Monitor 已禁用
     SwitchingGuideMode --> WaitingForGuideWindow: 1280x882 精确应用成功
@@ -303,13 +303,13 @@ stateDiagram-v2
 
 ### 事务准备
 
-处理 PID 时重新从进程路径识别区服：
+处理 PID 时读取自动页的显式区服绑定：
 
-- 国服使用该进程解析出的 `live_root`。
-- 国际服使用已配置的 `%LOCALAPPDATA%\VALORANT` 根。
-- 区服未知或对应配置不可用时，本 PID 失败。
+- 国服使用已配置的国服配置根（若提供）。
+- 国际服使用已配置的 `%LOCALAPPDATA%\VALORANT` 根（若提供）。
+- 绑定区服配置不可用时，本 PID 仍可继续显示事务，并发出配置警告。
 
-随后重新修复并复检该区服的门禁配置、目标模式和显示源。应用外部状态前读取完整原显示模式，枚举所有 present Monitor，并要求全部处于 started。若用户在设备管理器中手动禁用了任一 Monitor，本局会在创建 journal 前停止。
+随后尽力修复并复检该区服配置，再复检目标模式和显示源。应用外部状态前读取完整原显示模式，枚举所有 present Monitor，并要求全部处于 started。若用户在设备管理器中手动禁用了任一 Monitor，本局会在创建 journal 前停止。
 
 ### Journal 与 watchdog
 
@@ -395,7 +395,7 @@ Monitor 自动开启后，以下入口必须锁定直到线程停止并完成恢
 
 | 失败位置 | 应用行为 |
 |---|---|
-| 配置目录/区服未知 | 阻止对应流程，提示检查路径或发行方布局 |
+| Monitor 自动绑定区服目录缺失、配置只读或进程路径不可查询 | 记录带具体对象和处理步骤的警告；不阻止 Monitor/桌面显示事务。传统 cfg 路线仍对未知进程布局明确失败 |
 | 传统 INI 改写部分失败 | 报告具体文件，不伪造完整成功 |
 | 传统恢复某 INI 失败 | 继续恢复其他 INI，并始终尝试桌面分辨率 |
 | 模式创建批次中途失败 | 逆序删除本批新建项，保留既有/复用项 |

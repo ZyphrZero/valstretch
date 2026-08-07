@@ -4,7 +4,7 @@
 
 ## 项目定位
 
-ValStretch 是一个 Windows 小工具，用于把 VALORANT 设置为真实拉伸分辨率。原有路线可在游戏启动 / 退出时自动切换桌面分辨率与游戏配置；禁用 Monitor 路线同时提供手动设备/驱动模式管理，以及以配置合规为门禁的独立自动 Monitor/显示事务。
+ValStretch 是一个 Windows 小工具，用于把 VALORANT 设置为真实拉伸分辨率。原有路线可在游戏启动 / 退出时自动切换桌面分辨率与游戏配置；禁用 Monitor 路线同时提供手动设备/驱动模式管理，以及由显式区服绑定驱动、配置协作为可选提示的独立自动 Monitor/显示事务。
 
 当前实现使用 Rust + Slint。核心逻辑和界面解耦，便于单独测试配置处理、进程检测、分辨率切换和设置持久化。
 
@@ -82,7 +82,7 @@ valstretch/
 - `src/config.rs`：查找、备份、恢复和改写 `GameUserSettings.ini`。
 - `src/display.rs`：读取和切换桌面分辨率。
 - `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备、主显示 GDI 名称与 NVIDIA display ID。
-- `src/process.rs`：检测 VALORANT 进程，并根据进程路径判断区服。
+- `src/process.rs`：检测 VALORANT 进程，并为传统路线尽力解析进程路径区服；禁用 Monitor 自动路线使用设置中的显式区服绑定。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
 - `src/legacy_route_recovery.rs`：旧 cfg/ini 自动路线的持久化 journal、启动恢复与崩溃 watchdog。
 - `src/monitor_disable_auto.rs`：禁用 Monitor 路线的独立自动状态机、精确引导/目标模式切换、Monitor 与桌面恢复 journal，以及崩溃 watchdog。
@@ -174,7 +174,7 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 
 国服与国际服实际加载的 `GameUserSettings.ini` 位置相反，不能把两个位置同时当作有效目标：
 
-- 国服读取账户快照：`Config\<账户目录>\WindowsClient\GameUserSettings.ini`。`<账户目录>` 通过 `Config\WindowsClient\RiotLocalMachine.ini` 的 `[UserInfo]` 节读取 `LastKnownUser`，再匹配以该 UUID 开头的目录，因此同时覆盖纯 UUID、`-ap`、`-alpha1` 等后缀。通用 `find_ini_files()` 不把国服顶层 `Config\WindowsClient\GameUserSettings.ini` 当作生效文件；Monitor 自动门禁会额外管理这个已存在的顶层同步文件，防止它在游戏周期中把宽屏状态重新传播到账户快照。
+- 国服读取账户快照：`Config\<账户目录>\WindowsClient\GameUserSettings.ini`。`<账户目录>` 通过 `Config\WindowsClient\RiotLocalMachine.ini` 的 `[UserInfo]` 节读取 `LastKnownUser`，再匹配以该 UUID 开头的目录，因此同时覆盖纯 UUID、`-ap`、`-alpha1` 等后缀。通用 `find_ini_files()` 不把国服顶层 `Config\WindowsClient\GameUserSettings.ini` 当作生效文件；Monitor 自动配置协作会额外管理这个已存在的顶层同步文件，防止它在游戏周期中把宽屏状态重新传播到账户快照。
 - 国际服读取 UE4 标准顶层位置：`Config\WindowsClient\GameUserSettings.ini`，不会改写账户快照目录中的同名文件。
 
 典型国服结构如下：
@@ -183,7 +183,7 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 Config
 ├── WindowsClient
 │   ├── RiotLocalMachine.ini
-│   └── GameUserSettings.ini          # 国服同步文件，Monitor 自动门禁同时维护
+│   └── GameUserSettings.ini          # 国服同步文件，Monitor 自动配置协作同时维护
 └── <LastKnownUser>-alpha1
     └── WindowsClient
         └── GameUserSettings.ini      # 国服实际加载的账户快照
@@ -208,7 +208,7 @@ LastKnownUser=0609fd24-2dad-5c63-8da5-22c4854ef1f8
 |---|---|---|
 | `ResolutionSizeX/Y` | 当前游戏渲染或窗口分辨率 | 核心目标宽高，例如 `1440x1080` |
 | `LastUserConfirmedResolutionSizeX/Y` | 用户最后确认成功的分辨率，供游戏确认和回滚 | 必须与目标宽高一致，避免游戏恢复旧值 |
-| `FullscreenMode` | 当前 UE 窗口模式 | 原有 cfg 路线固定为 `2`；Monitor 自动门禁要求该字段存在且为 `1` |
+| `FullscreenMode` | 当前 UE 窗口模式 | 原有 cfg 路线固定为 `2`；Monitor 自动配置协作时尽力设为 `1`，失败不阻断显示事务 |
 | `LastConfirmedFullscreenMode` | 最后确认成功的窗口模式 | 原有 cfg 路线固定为 `2`；Monitor 自动路线不检查、不修改 |
 | `PreferredFullscreenMode` | 游戏偏好的窗口模式 | 原有 cfg 路线固定为 `2`；Monitor 自动路线明确不检查、不修改 |
 | `WindowPosX/Y` | 窗口左上角坐标 | ValStretch 固定为 `0,0` |
@@ -303,9 +303,9 @@ FullscreenMode=2
 
 ValStretch 不修改显示器设备 ID、`DesiredScreenWidth/Height`、VSync、帧率上限、HDR 开关、音频质量、硬件基准结果或 `[ScalabilityGroups]` 画质等级。原有 cfg/ini 路线会先创建 `.valbak` 再改写；禁用 Monitor 手动路线与驱动模式管理不会读取或修改 `GameUserSettings.ini`。
 
-### 禁用 Monitor 自动路线的配置门禁
+### 禁用 Monitor 自动路线的配置协作提示
 
-禁用 Monitor 自动路线使用独立的 `inspect_monitor_auto_config()`、`repair_monitor_auto_content()` 和 `repair_monitor_auto_config_files()`，不调用 `apply_stretched()`。合规条件只有：
+禁用 Monitor 自动路线使用独立的 `inspect_monitor_auto_config()`、`repair_monitor_auto_content()` 和 `repair_monitor_auto_config_files()`，不调用 `apply_stretched()`。这些字段是可选的配置协作提示，不是 Monitor、桌面模式或自动流程的开启门禁：
 
 ```ini
 bShouldLetterbox=False
@@ -313,17 +313,17 @@ bLastConfirmedShouldLetterbox=False
 FullscreenMode=1
 ```
 
-这三个门禁字段必须位于 `[/Script/ShooterGame.ShooterGameUserSettings]`。检查函数只读取该节；`[/Script/Engine.GameUserSettings]` 中的同名键不参与合规判断。三个门禁字段缺失时修复函数会补入 ShooterGame 节，已有精确字段在原位置改值。
+如果用户配置了对应区服目录并且文件可读，程序会检查这三个字段是否位于 `[/Script/ShooterGame.ShooterGameUserSettings]`；`[/Script/Engine.GameUserSettings]` 中的同名键不参与判断。三个字段缺失或值不符时，程序会尽力调用修复函数，但修复失败、目录未配置、配置文件不存在或无法读取都只产生警告，不阻止自动拉伸开启或本局显示事务。
 
-早期开发版本曾把这三个字段错误写入 Engine 节。当前修复函数会删除 Engine 节中的三个精确门禁键，只保留 ShooterGame 节中的合规值；Engine 节其他字段不变。分辨率、确认分辨率、窗口位置、动态分辨率、`LastConfirmedFullscreenMode`、`PreferredFullscreenMode` 及其他字段全部不检查、不修改。修复保留 CRLF/LF 并保持幂等。
+早期开发版本曾把这三个字段错误写入 Engine 节。当前修复函数会删除 Engine 节中的三个精确协作键，只保留 ShooterGame 节中的合规值；Engine 节其他字段不变。分辨率、确认分辨率、窗口位置、动态分辨率、`LastConfirmedFullscreenMode`、`PreferredFullscreenMode` 及其他字段全部不检查、不修改。修复保留 CRLF/LF 并保持幂等。
 
-国服 Monitor 自动门禁同时检查并修复 `LastKnownUser` 账户快照和已存在的顶层 `WindowsClient\GameUserSettings.ini` 同步文件。两份文件都必须在 ShooterGame 节满足三个门禁字段；顶层同步文件不再保留 `True/True` 去覆盖下一次游戏周期。国际服仍只处理标准顶层文件。
+国服 Monitor 自动路线在能够定位配置时同时检查并修复 `LastKnownUser` 账户快照和已存在的顶层 `WindowsClient\GameUserSettings.ini` 同步文件；国际服仍只处理标准顶层文件。两份文件不合规时报告具体路径和原因，但不影响 Monitor/桌面事务。
 
-配置修复是永久操作：不创建 `.valbak`、不写持久化 INI 快照、不进入 Monitor 自动 journal，也不在游戏退出、关闭自动模式或退出程序时恢复。多文件修复先把全部原文保存在内存中；写入前同时检查配置文件及其所在目录的只读属性，并按“文件”“目录”或“两者”明确报告阻塞路径；任一原子写入失败时回写此前已修改文件，并聚合写入与回滚错误。目标 ShooterGame 配置节整体缺失时不自行创建，也不把门禁字段写入其他节；检查摘要和修复错误统一引导用户退出游戏与 Riot Client、将异常文件改名备份、启动对应区服并保存一次设置、正常退出以重新生成完整配置。进程在修复期间崩溃不承诺恢复。
+配置修复仍是永久操作：不创建 `.valbak`、不写持久化 INI 快照、不进入 Monitor 自动 journal，也不在游戏退出、关闭自动模式或退出程序时恢复。多文件修复先把全部原文保存在内存中；写入前同时检查配置文件及其所在目录的只读属性，并按“文件”“目录”或“两者”明确报告阻塞路径；任一原子写入失败时回写此前已修改文件并聚合错误。修复失败只通过警告、日志和 Toast 引导用户处理对应路径，随后可在游戏内手动设置“全屏无边框窗口”和“填充”；处理后可关闭并重新开启自动模式重试。
 
 ## 自动模式流程
 
-两条路线使用独立状态机。区服都从 `VALORANT-Win64-Shipping.exe` 完整路径中的官方发行方目录或 WeGame 固定应用 ID/目录中显式判定，不对未知目录做默认推断。
+两条路线使用独立状态机。传统 cfg/ini 路线仍从 `VALORANT-Win64-Shipping.exe` 完整路径中的官方发行方目录或 WeGame 固定应用 ID/目录中显式判定；禁用 Monitor 自动路线使用设置中的 `monitor_auto_region` 显式绑定，不依赖进程路径区服识别。
 
 原有 cfg 自动路线由 `src/monitor.rs` 管理：
 
@@ -344,11 +344,11 @@ FullscreenMode=1
 
 事务成功后，活动状态和持久化 journal 都保存本次实际目标的精确 ini 路径和原始桌面分辨率。游戏退出、关闭自动模式和程序退出均使用这份快照恢复，不重新扫描配置目录，避免账户切换、文件增删或目录变化导致恢复对象漂移；全部 ini 和桌面恢复成功后才删除 journal，任何恢复失败都会保留它。ValStretch 被强制终止时，watchdog 在父进程退出后按 journal 尽力恢复全部记录文件并始终恢复桌面分辨率；应用启动时也会在创建 UI 前处理遗留 journal，失败时保留准确对象、原因和重试步骤。区服识别、进程退出句柄创建、ini 应用或桌面切换任一阶段失败时，状态机会锁定该游戏 PID，只发送一次错误并保持游戏运行状态；该 PID 存续期间不再修改 ini、桌面模式或 GPU 缩放。PID 退出后失败锁解除，新 PID 可以应用；关闭再重新开启自动模式会创建新的监控实例，因此也可以主动重试仍在运行的游戏。
 
-禁用 Monitor 自动路线由 `src/monitor_disable_auto.rs` 管理。UI 不提供自动区服选择；状态机与 cfg 路线一样从实际启动的游戏进程路径识别区服：
+禁用 Monitor 自动路线由 `src/monitor_disable_auto.rs` 管理。自动页的国服/国际服状态条同时承担“本局绑定区服”选择；用户选择的 `monitor_auto_region` 会在自动模式启动期间锁定。发现进程阶段只要求本机能检测到 VALORANT PID，不再根据该 PID 的 exe 路径猜测区服；权限、窗口、目标模式和 Monitor 状态仍是独立的硬条件：
 
 ```text
-等待游戏进程并从路径识别区服
-  -> 选择该进程对应的配置根并再次检查配置、1280x882 和稳定目标 mode_id
+等待游戏进程并使用已绑定区服
+  -> 选择绑定区服配置根（可为空）并尽力检查配置、1280x882 和稳定目标 mode_id
   -> 保存完整原始 DisplayModeSnapshot
   -> 要求全部 present Monitor 均处于 started 状态；检测到手动禁用时明确报错并停止本局
   -> 持久化 Monitor/显示 journal 并启动 watchdog
@@ -362,21 +362,21 @@ FullscreenMode=1
   -> 恢复完整原始桌面模式
 ```
 
-该路线不备份或恢复任何旧 INI 内容；开启自动模式时会自动修正已检测到配置的三个门禁字段并立即复检，处理新 PID 前也会对该进程实际区服再次检查和自动修正。由于游戏退出保存会把两个 Letterbox 字段重新写成 `True`，状态机在进程退出句柄明确确认游戏已退出、Monitor 与桌面模式完整恢复后，再调用无备份修正 API 永久固化本周期由进程识别出的实际区服配置并立即复检。复检通过后才等待下一局；失败则关闭自动模式。用户关闭自动模式、退出 ValStretch 或退出状态不确定时不写运行中游戏的 INI。每次显示模式切换仍按设备名、宽、高、色深和刷新率精确验证，不使用同尺寸或刷新率 fallback。恢复时会把完整快照提交给 `ChangeDisplaySettingsExW`；回读验证只豁免 `dmDisplayFixedOutput`，因为 NVIDIA 等驱动会按当前独立持久化的缩放策略把 `DMDFO_DEFAULT` 规范化为 `DMDFO_STRETCH`。设备名、分辨率、色深、刷新率、显示 flags、方向和坐标仍必须与快照一致。应用失败的 PID 进入 `FailedForPid` 并等待该 PID 退出，避免轮询重试导致反复闪屏。
+该路线不备份或恢复任何旧 INI 内容；如果绑定区服目录可用，开启自动模式时会尽力修正三个配置字段，处理新 PID 前和确认退出后也会再次尽力检查。目录缺失、文件不可读、字段不合规或修复失败只发出带具体路径和重试步骤的警告，自动模式、Monitor 操作和桌面模式事务继续执行；用户仍可直接在游戏内手动改变这些字段。用户关闭自动模式、退出 ValStretch 或退出状态不确定时不写运行中游戏的 INI。每次显示模式切换仍按设备名、宽、高、色深和刷新率精确验证，不使用同尺寸或刷新率 fallback。恢复时会把完整快照提交给 `ChangeDisplaySettingsExW`；回读验证只豁免 `dmDisplayFixedOutput`，因为 NVIDIA 等驱动会按当前独立持久化的缩放策略把 `DMDFO_DEFAULT` 规范化为 `DMDFO_STRETCH`。设备名、分辨率、色深、刷新率、显示 flags、方向和坐标仍必须与快照一致。应用失败的 PID 进入 `FailedForPid` 并等待该 PID 退出，避免轮询重试导致反复闪屏。
 
 Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子更新。Windows 安全软件或只读扫描句柄短暂占用目标文件时，仅对 `ACCESS_DENIED`、`SHARING_VIOLATION` 和 `LOCK_VIOLATION` 做最长 2 秒的条件重试；文件可替换后立即继续，其他错误立即进入恢复。
 
-开启前同步预检管理员权限、自动 Monitor journal 与两个手动状态域的冲突、稳定目标模式，以及至少一个已检测到且可自动修正通过的区服配置。遗留的自动 Monitor journal 不再直接阻止开启：开启时先以同一恢复入口就地恢复（成功即删除 journal 并继续），恢复失败才拒绝开启并保留 journal，错误说明失败原因与重试方式；未提权时先弹出 UAC 确认，用户同意后关闭当前实例并用 `runas` 启动管理员实例，旧实例释放单实例锁后管理员实例继续启动。配置修正失败会保留具体文件与系统错误并阻止开启；配置准备完成后才创建或复用 `1280x882` 引导模式。引导模式按当前主显示器刷新率发布到 Windows 模式目录后与目标一起精确验证。预检结束直接把最终模式目录交给 UI，运行期间禁止异步目录刷新。
+开启前同步预检管理员权限、自动 Monitor journal 与两个手动状态域的冲突、显式绑定区服和稳定目标模式。遗留的自动 Monitor journal 不再直接阻止开启：开启时先以同一恢复入口就地恢复（成功即删除 journal 并继续），恢复失败才拒绝开启并保留 journal，错误说明失败原因与重试方式；未提权时先弹出 UAC 确认，用户同意后关闭当前实例并用 `runas` 启动管理员实例，旧实例释放单实例锁后管理员实例继续启动。绑定区服目录和配置修正属于可选协作：不可用时保留具体目录、文件与系统错误并显示警告，但不阻止创建或复用 `1280x882` 引导模式。引导模式按当前主显示器刷新率发布到 Windows 模式目录后与目标一起精确验证。预检结束直接把最终模式目录交给 UI，运行期间禁止异步目录刷新。
 
-检测到游戏进程后，状态机先从进程路径显式识别区服。国服使用该进程解析出的 `live_root`，国际服使用已检测的本地配置目录；未知布局明确失败，不默认区服，也不在两区目录间 fallback。通过对应区服配置复检后，状态机枚举全部 present Monitor，并要求它们都处于 started 状态。Monitor 自动模式会自行禁用和恢复设备；若用户已在设备管理器中手动禁用任一 Monitor，本局会在创建 journal、启动 watchdog 或改变显示状态之前失败，错误明确要求先重新启用全部 Monitor、完全退出 VALORANT 后重新启动游戏。门禁通过后仍不会立即禁用 Monitor：必须先等待该 PID 创建可见、非最小化且客户区稳定的顶层游戏窗口。精确应用并回读验证 `1280x882` 后，状态机还会等待游戏窗口客户区连续三次精确采用 `1280x882`，执行 `DwmFlush`，并重新读取 Windows 模式确认设备名、宽高、色深和刷新率仍精确匹配。随后进入持久化的 `WaitingForGuideDelay` 阶段，按 `monitor_auto_guide_delay_ms` 停留后才切换最终目标。停留等待按短间隔检查游戏退出与自动模式停止信号；60 秒窗口就绪超时和 15 秒引导采用超时只作为失败上限。窗口未就绪、未采用引导模式、游戏提前退出或用户停止时不调用目标模式并立即走完整恢复。
+检测到游戏进程后，状态机使用自动页保存的显式区服绑定，不再依赖进程可执行文件路径识别区服；因此网吧网络盘、云盘或受权限限制而无法查询映像路径时，只要本机仍能枚举到游戏 PID，自动周期就可以继续。绑定区服的配置目录若可用则尽力检查和修正，不可用只显示警告。随后状态机枚举全部 present Monitor，并要求它们都处于 started 状态。Monitor 自动模式会自行禁用和恢复设备；若用户已在设备管理器中手动禁用任一 Monitor，本局会在创建 journal、启动 watchdog 或改变显示状态之前失败，错误明确要求先重新启用全部 Monitor、完全退出 VALORANT 后重新启动游戏。显示硬条件通过后仍不会立即禁用 Monitor：必须先等待该 PID 创建可见、非最小化且客户区稳定的顶层游戏窗口。精确应用并回读验证 `1280x882` 后，状态机还会等待游戏窗口客户区连续三次精确采用 `1280x882`，执行 `DwmFlush`，并重新读取 Windows 模式确认设备名、宽高、色深和刷新率仍精确匹配。随后进入持久化的 `WaitingForGuideDelay` 阶段，按 `monitor_auto_guide_delay_ms` 停留后才切换最终目标。停留等待按短间隔检查游戏退出与自动模式停止信号；60 秒窗口就绪超时和 15 秒引导采用超时只作为失败上限。窗口未就绪、未采用引导模式、游戏提前退出或用户停止时不调用目标模式并立即走完整恢复。
 
 游戏退出、关闭自动模式、切换路线和退出程序复用同一停止/恢复入口。任一 Monitor 启用失败时仍继续启用其他设备并始终尝试恢复桌面模式，最后聚合错误；恢复失败时保留 journal。
 
 ## 禁用 Monitor 路线
 
-`resolution_route = 1` 同时支持自动和手动视图。两者复用驱动模式目录、预设/自定义创建、稳定模式 ID、排序和状态列表，但拥有不同事务边界：手动视图由用户分别控制 Monitor 与桌面模式；自动视图由进程区服识别和配置合规门禁驱动完整游戏周期。
+`resolution_route = 1` 同时支持自动和手动视图。两者复用驱动模式目录、预设/自定义创建、稳定模式 ID、排序和状态列表，但拥有不同事务边界：手动视图由用户分别控制 Monitor 与桌面模式；自动视图由显式区服绑定和本地游戏 PID 驱动完整游戏周期，配置检查只提供非阻断协作。
 
-自动页与 cfg 路线复用同一只读区服状态条，只展示国服和国际服安装/配置目录是否检测到，不再额外展示“符合要求/不符合要求”，也不提供“修改配置”按钮。用户开启自动拉伸后，状态机自动修正当前已检测到的不合规配置；目录和失败详情由高级设置、日志和错误通知负责。用户不选择自动区服；引导状态始终明确显示 `1280x882`，用户仍需从已登记模式中明确选择稳定目标 ID。自动模式开启后，目录、路线、视图、创建、删除、立即应用、目标重选、排序、模式快捷键和手动 Monitor 操作全部锁定，直到停止线程完成当前恢复。
+自动页与 cfg 路线复用区服状态条，用户可在国服和国际服之间明确选择本路线绑定的区服；状态条同时展示对应安装/配置目录是否检测到，但目录不是开启自动模式的前置条件，也不提供“修改配置”按钮。状态机只对绑定区服已检测到的配置做尽力修正，目录和失败详情由高级设置、日志和警告通知负责。引导状态始终明确显示 `1280x882`，用户仍需从已登记模式中明确选择稳定目标 ID。自动模式开启后，区服绑定、目录、路线、视图、创建、删除、立即应用、目标重选、排序、模式快捷键和手动 Monitor 操作全部锁定，直到停止线程完成当前恢复。
 
 手动视图把四类状态作为相互独立的操作域：
 
@@ -581,9 +581,10 @@ cargo build --profile dist
 ```text
 monitor_auto_target_mode_id  # 用户明确选择的稳定驱动模式 ID
 monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms，范围 100..=30000ms
+monitor_auto_region          # 显式绑定区服：0=国服，1=国际服
 ```
 
-旧开发版写入的 `borderless_window`、`monitor_auto_region` 或任何不属于当前 schema 的字段都会使整个文件被拒绝，不会被删除后回写。目标 ID 不从旧宽高或现有同尺寸模式推断；引导停留时间必须显式存在且合法。路线 1 自动模式若缺少自动视图、至少一个区服路径或目标 ID，同样直接报配置校验错误，不会静默关闭 `auto_mode` 或伪造可启动状态。
+旧开发版写入的 `borderless_window` 或任何不属于当前 schema 的字段都会使整个文件被拒绝，不会被删除后回写。`monitor_auto_region` 是当前严格 schema 的必填字段，只允许 `0` 或 `1`。目标 ID 不从旧宽高或现有同尺寸模式推断；引导停留时间必须显式存在且合法。路线 1 自动模式若缺少自动视图或目标 ID会直接报配置校验错误；不再要求存在区服配置路径，缺少路径或配置修正失败会给出警告并允许自动周期继续。
 
 开机自启动由 `launch_at_startup` 和 `startup_minimized_to_tray` 控制，唯一实现集中在 `src/autostart.rs`。它将带引号的当前 exe 完整路径写到 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch`，托盘静默启动时追加 `/silent`；不会同时创建启动文件夹快捷方式或计划任务。启用时会删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\ValStretch`，随后回读并逐项验证 Run 命令完全一致、StartupApproved 值不存在且 exe 没有 `RUNASADMIN`。临时目录内的 exe 会被明确拒绝，用户必须先完整解压到固定目录。
 

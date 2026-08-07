@@ -1,7 +1,7 @@
 //! 禁用 Monitor 路线的独立自动状态机与崩溃恢复事务。
 //!
 //! 本模块只拥有 Monitor devnode 和桌面显示模式；VALORANT INI 在开启和每个游戏周期
-//! 开始前自动修正门禁字段，但不进入 journal，也不会在关闭自动模式或程序退出时恢复。
+//! 开始前尽力修正配置协作字段，但不进入 journal，也不会在关闭自动模式或程序退出时恢复。
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,7 @@ pub struct MonitorDisableAutoJournal {
 pub struct MonitorDisableAutoConfig {
     pub config_root_cn: PathBuf,
     pub config_root_intl: PathBuf,
+    pub monitor_auto_region: GameRegion,
     pub target_mode_id: String,
     pub guide_delay: Duration,
     pub poll_interval: Duration,
@@ -111,6 +112,10 @@ pub enum MonitorDisableAutoEvent {
     },
     ConfigReasserted {
         files: usize,
+    },
+    ConfigWarning {
+        region: GameRegion,
+        detail: String,
     },
     FailedForPid {
         pid: u32,
@@ -156,6 +161,12 @@ impl MonitorDisableAuto {
             }
         }
         let prepared = prepare_session(&cfg)?;
+        for warning in &prepared.config_warnings {
+            callback(MonitorDisableAutoEvent::ConfigWarning {
+                region: warning.region,
+                detail: warning.detail.clone(),
+            });
+        }
         let catalog = driver_modes::enumerate_primary_modes()?;
         callback(MonitorDisableAutoEvent::ModesPrepared(catalog));
         let stop = Arc::new(AtomicBool::new(false));
@@ -189,6 +200,13 @@ impl Drop for MonitorDisableAuto {
 struct PreparedSession {
     guide_mode: ResolvedDriverMode,
     target_mode: ResolvedDriverMode,
+    config_warnings: Vec<ConfigWarningDetail>,
+}
+
+#[derive(Debug, Clone)]
+struct ConfigWarningDetail {
+    region: GameRegion,
+    detail: String,
 }
 
 #[derive(Debug)]
@@ -196,14 +214,14 @@ struct ActiveCycle {
     pid: u32,
     transaction_id: String,
     original: DisplayModeSnapshot,
-    config_root: PathBuf,
+    config_root: Option<PathBuf>,
     region: GameRegion,
     exit_watch: ProcessExitWatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SelectedProcessConfig {
-    config_root: PathBuf,
+    config_root: Option<PathBuf>,
     region: GameRegion,
 }
 
@@ -213,9 +231,6 @@ enum BeginCycleError {
 }
 
 fn validate_runtime_config(cfg: &MonitorDisableAutoConfig) -> Result<()> {
-    if cfg.config_root_cn.as_os_str().is_empty() && cfg.config_root_intl.as_os_str().is_empty() {
-        bail!("国服和国际服目录均未设置");
-    }
     if cfg.target_mode_id.is_empty() {
         bail!(AUTO_TARGET_REQUIRED_GUIDANCE);
     }
@@ -256,7 +271,7 @@ fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
     ) {
         bail!("1280x882 是引导分辨率，不能设为自动目标；请创建并选择其他拉伸分辨率");
     }
-    ensure_any_config_ready(cfg)?;
+    let config_warnings = collect_bound_config_warnings(cfg);
     let guide_mode = driver_modes::ensure_monitor_auto_guide_mode()?;
     let verified_target = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)
         .context(AUTO_TARGET_REQUIRED_GUIDANCE)?;
@@ -267,41 +282,45 @@ fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
     Ok(PreparedSession {
         guide_mode,
         target_mode: verified_target,
+        config_warnings,
     })
 }
 
-fn ensure_any_config_ready(cfg: &MonitorDisableAutoConfig) -> Result<()> {
-    let mut ready_regions = 0;
-    let mut unavailable_regions = Vec::new();
-    let mut errors = Vec::new();
-
-    for (region, root) in [
-        (GameRegion::Cn, cfg.config_root_cn.as_path()),
-        (GameRegion::Intl, cfg.config_root_intl.as_path()),
-    ] {
-        match ensure_region_config_ready(root, region) {
-            Ok(Some(_)) => ready_regions += 1,
-            Ok(None) => unavailable_regions.push(region.name()),
-            Err(error) => errors.push(format!("{}: {error:#}", region.name())),
-        }
-    }
-
-    if !errors.is_empty() {
-        bail!("自动修改 VALORANT 配置失败: {}", errors.join(" | "));
-    }
-    if ready_regions == 0 {
-        bail!(
-            "未检测到可供自动拉伸使用的配置文件: {}",
-            unavailable_regions.join(" / ")
-        );
-    }
-    Ok(())
+fn collect_bound_config_warnings(cfg: &MonitorDisableAutoConfig) -> Vec<ConfigWarningDetail> {
+    let selected = SelectedProcessConfig {
+        config_root: configured_region_root(cfg, cfg.monitor_auto_region),
+        region: cfg.monitor_auto_region,
+    };
+    optional_config_warning(&selected).into_iter().collect()
 }
 
-fn ensure_config_ready(selected: &SelectedProcessConfig) -> Result<()> {
-    ensure_region_config_ready(&selected.config_root, selected.region)?
-        .with_context(|| format!("检测到{}进程，但未找到生效配置", selected.region.name()))?;
-    Ok(())
+fn configured_region_root(cfg: &MonitorDisableAutoConfig, region: GameRegion) -> Option<PathBuf> {
+    let root = match region {
+        GameRegion::Cn => &cfg.config_root_cn,
+        GameRegion::Intl => &cfg.config_root_intl,
+    };
+    (!root.as_os_str().is_empty()).then(|| root.clone())
+}
+
+fn optional_config_warning(selected: &SelectedProcessConfig) -> Option<ConfigWarningDetail> {
+    let Some(root) = selected.config_root.as_deref() else {
+        return Some(ConfigWarningDetail {
+            region: selected.region,
+            detail: "未配置对应区服目录，已跳过自动配置检查与修改".to_string(),
+        });
+    };
+
+    match ensure_region_config_ready(root, selected.region) {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(ConfigWarningDetail {
+            region: selected.region,
+            detail: "未找到游戏实际使用的 GameUserSettings.ini，已跳过自动配置修改".to_string(),
+        }),
+        Err(error) => Some(ConfigWarningDetail {
+            region: selected.region,
+            detail: format!("自动配置检查或修改失败: {error:#}"),
+        }),
+    }
 }
 
 fn ensure_region_config_ready(
@@ -324,12 +343,7 @@ fn ensure_region_config_ready(
     }
 }
 
-fn recheck_session(
-    cfg: &MonitorDisableAutoConfig,
-    prepared: &PreparedSession,
-    selected: &SelectedProcessConfig,
-) -> Result<()> {
-    ensure_config_ready(selected)?;
+fn recheck_session(cfg: &MonitorDisableAutoConfig, prepared: &PreparedSession) -> Result<()> {
     let guide = driver_modes::resolve_primary_mode_for_auto(&prepared.guide_mode.mode_id)?;
     let target = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)?;
     if guide != prepared.guide_mode {
@@ -358,27 +372,13 @@ fn ensure_same_display_source(
     Ok(())
 }
 
-fn select_process_config(
-    cfg: &MonitorDisableAutoConfig,
-    process: &ValorantProcess,
-) -> Result<SelectedProcessConfig> {
-    let region = process
-        .region
-        .ok_or_else(|| anyhow!("无法根据游戏进程路径识别区服: {}", process.exe.display()))?;
-    let config_root = match region {
-        GameRegion::Cn => process
-            .live_root
-            .clone()
-            .ok_or_else(|| anyhow!("国服进程路径缺少可识别的 live 目录"))?,
-        GameRegion::Intl => cfg.config_root_intl.clone(),
-    };
-    if config_root.as_os_str().is_empty() {
-        bail!("检测到{}进程，但该区服配置目录未设置", region.name());
-    }
-    Ok(SelectedProcessConfig {
+fn select_process_config(cfg: &MonitorDisableAutoConfig) -> SelectedProcessConfig {
+    let region = cfg.monitor_auto_region;
+    let config_root = configured_region_root(cfg, region);
+    SelectedProcessConfig {
         config_root,
         region,
-    })
+    }
 }
 
 fn run_loop<F>(
@@ -426,15 +426,17 @@ fn run_loop<F>(
                         original: cycle.original,
                     });
                     if confirmed_game_exit {
-                        if let Err(error) = reassert_monitor_auto_config_after_exit(
-                            &cycle.config_root,
-                            cycle.region,
-                            &callback,
-                        ) {
-                            callback(MonitorDisableAutoEvent::Fatal(format!(
-                                "游戏退出后重新固化 Monitor 自动配置失败: {error:#}"
-                            )));
-                            return;
+                        if let Some(config_root) = cycle.config_root.as_deref() {
+                            if let Err(error) = reassert_monitor_auto_config_after_exit(
+                                config_root,
+                                cycle.region,
+                                &callback,
+                            ) {
+                                callback(MonitorDisableAutoEvent::ConfigWarning {
+                                    region: cycle.region,
+                                    detail: format!("游戏退出后重新固化配置失败: {error:#}"),
+                                });
+                            }
                         }
                     }
                     if !stop.load(Ordering::SeqCst) {
@@ -466,20 +468,20 @@ fn run_loop<F>(
             continue;
         };
 
-        let selected = match select_process_config(&cfg, &process) {
-            Ok(selected) => selected,
-            Err(error) => {
-                callback(MonitorDisableAutoEvent::Fatal(format!("{error:#}")));
-                return;
-            }
-        };
+        let selected = select_process_config(&cfg);
 
         emit_phase(
             &callback,
             MonitorDisableAutoPhase::RecheckingPrerequisites,
             Some(process.pid),
         );
-        if let Err(error) = recheck_session(&cfg, &prepared, &selected) {
+        if let Some(warning) = optional_config_warning(&selected) {
+            callback(MonitorDisableAutoEvent::ConfigWarning {
+                region: warning.region,
+                detail: warning.detail,
+            });
+        }
+        if let Err(error) = recheck_session(&cfg, &prepared) {
             callback(MonitorDisableAutoEvent::Fatal(format!("{error:#}")));
             return;
         }
@@ -1210,12 +1212,13 @@ FullscreenMode=0\n",
         let cfg = MonitorDisableAutoConfig {
             config_root_cn: PathBuf::new(),
             config_root_intl: root.clone(),
+            monitor_auto_region: GameRegion::Intl,
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(500),
         };
 
-        ensure_any_config_ready(&cfg).unwrap();
+        assert!(collect_bound_config_warnings(&cfg).is_empty());
 
         let report = config::inspect_monitor_auto_config(&root, GameRegion::Intl);
         assert!(report.is_compliant());
@@ -1235,20 +1238,38 @@ FullscreenMode=0\n",
         let cfg = MonitorDisableAutoConfig {
             config_root_cn: PathBuf::new(),
             config_root_intl: root.clone(),
+            monitor_auto_region: GameRegion::Intl,
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(500),
         };
 
-        let error = ensure_any_config_ready(&cfg).unwrap_err();
-        let detail = format!("{error:#}");
-        assert!(detail.contains("自动修改 VALORANT 配置失败"));
-        assert!(detail.contains("自动修改国际服配置失败"));
-        assert!(detail.contains("配置文件为只读，无法修改"));
-        assert!(detail.contains(&ini.display().to_string()));
+        let warnings = collect_bound_config_warnings(&cfg);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].detail.contains("自动配置检查或修改失败"));
+        assert!(warnings[0].detail.contains("配置文件为只读，无法修改"));
+        assert!(warnings[0].detail.contains(&ini.display().to_string()));
 
         make_test_file_writable(&ini);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn missing_bound_config_is_a_warning_and_does_not_block_auto() {
+        let cfg = MonitorDisableAutoConfig {
+            config_root_cn: PathBuf::new(),
+            config_root_intl: PathBuf::new(),
+            monitor_auto_region: GameRegion::Cn,
+            target_mode_id: "target".to_string(),
+            guide_delay: Duration::from_secs(1),
+            poll_interval: Duration::from_millis(250),
+        };
+
+        validate_runtime_config(&cfg).unwrap();
+        let warnings = collect_bound_config_warnings(&cfg);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].region, GameRegion::Cn);
+        assert!(warnings[0].detail.contains("未配置对应区服目录"));
     }
 
     #[derive(Default)]
@@ -1658,46 +1679,20 @@ bLastConfirmedShouldLetterbox=True\r\n",
     }
 
     #[test]
-    fn process_path_selects_region_without_a_saved_region_choice() {
+    fn explicit_region_binding_selects_config_without_process_path() {
         let cfg = MonitorDisableAutoConfig {
             config_root_cn: PathBuf::from("stale-cn-selection"),
             config_root_intl: PathBuf::from("local-intl-config"),
+            monitor_auto_region: GameRegion::Cn,
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
         };
-        let cn_live = PathBuf::from(r"F:\Tencent Games\VALORANT\live");
-        let cn = ValorantProcess {
-            pid: 10,
-            exe: cn_live
-                .join("ShooterGame")
-                .join("Binaries")
-                .join("Win64")
-                .join(process::VALORANT_PROCESS),
-            live_root: Some(cn_live.clone()),
-            region: Some(GameRegion::Cn),
-        };
-        let intl = ValorantProcess {
-            pid: 11,
-            exe: PathBuf::from(
-                r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe",
-            ),
-            live_root: Some(PathBuf::from(r"C:\Riot Games\VALORANT\live")),
-            region: Some(GameRegion::Intl),
-        };
-
         assert_eq!(
-            select_process_config(&cfg, &cn).unwrap(),
+            select_process_config(&cfg),
             SelectedProcessConfig {
-                config_root: cn_live,
+                config_root: Some(PathBuf::from("stale-cn-selection")),
                 region: GameRegion::Cn,
-            }
-        );
-        assert_eq!(
-            select_process_config(&cfg, &intl).unwrap(),
-            SelectedProcessConfig {
-                config_root: PathBuf::from("local-intl-config"),
-                region: GameRegion::Intl,
             }
         );
     }
@@ -1721,12 +1716,13 @@ bLastConfirmedShouldLetterbox=False\n",
         let cfg = MonitorDisableAutoConfig {
             config_root_cn: PathBuf::new(),
             config_root_intl: root.clone(),
+            monitor_auto_region: GameRegion::Intl,
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
         };
 
-        ensure_any_config_ready(&cfg).unwrap();
+        assert!(collect_bound_config_warnings(&cfg).is_empty());
         let _ = fs::remove_dir_all(root);
     }
 

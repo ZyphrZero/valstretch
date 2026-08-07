@@ -716,6 +716,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_config_root_intl(config_root_intl.clone().into());
     ui.set_config_region(saved.config_region);
     ui.set_manual_config_region(saved.manual_config_region);
+    ui.set_monitor_auto_region(saved.monitor_auto_region);
     ui.set_monitor_auto_target_mode_id(saved.monitor_auto_target_mode_id.clone().into());
     ui.set_monitor_auto_guide_delay_ms(saved.monitor_auto_guide_delay_ms as i32);
     ui.set_config_root(active_config_root.clone().into());
@@ -3766,7 +3767,7 @@ fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, no
             return;
         }
 
-        if !refresh_all_region_config_status(ui) {
+        if ui.get_resolution_route() == 0 && !refresh_all_region_config_status(ui) {
             block_auto_mode(
                 ui,
                 &t(ui, "runtime.auto_mode_block_hint"),
@@ -3811,6 +3812,7 @@ fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, no
             let cfg = MonitorDisableAutoConfig {
                 config_root_cn: PathBuf::from(&settings.config_root_cn),
                 config_root_intl: PathBuf::from(&settings.config_root_intl),
+                monitor_auto_region: game_region(settings.monitor_auto_region),
                 target_mode_id: settings.monitor_auto_target_mode_id.clone(),
                 guide_delay: Duration::from_millis(settings.monitor_auto_guide_delay_ms as u64),
                 poll_interval: Duration::from_millis(settings.poll_interval_ms as u64),
@@ -5065,6 +5067,19 @@ fn handle_monitor_auto_event(ui: &AppWindow, event: MonitorDisableAutoEvent) {
             push_log(ui, &message);
             set_status(ui, &message, ToastKind::Success);
         }
+        MonitorDisableAutoEvent::ConfigWarning { region, detail } => {
+            let region_index = match region {
+                vs::process::GameRegion::Cn => 0,
+                vs::process::GameRegion::Intl => 1,
+            };
+            let message = tr(
+                ui,
+                "runtime.monitor_auto_config_optional_warning",
+                [config_region_name(ui, region_index), detail],
+            );
+            push_log(ui, &message);
+            set_status(ui, &message, ToastKind::Warning);
+        }
         MonitorDisableAutoEvent::ConfigReasserted { files } => {
             refresh_all_region_config_status(ui);
             push_log(
@@ -5146,6 +5161,7 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         config_root_intl: ui.get_config_root_intl().to_string(),
         config_region: ui.get_config_region(),
         manual_config_region: ui.get_manual_config_region(),
+        monitor_auto_region: ui.get_monitor_auto_region(),
         monitor_auto_target_mode_id: ui.get_monitor_auto_target_mode_id().to_string(),
         monitor_auto_guide_delay_ms: ui.get_monitor_auto_guide_delay_ms() as u32,
         width: ui.get_target_width() as u32,

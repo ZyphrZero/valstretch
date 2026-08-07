@@ -221,7 +221,7 @@ Monitor 自动通过 `MonitorDisableAutoEvent` 报告模式目录、阶段、应
 | 状态域 | 拥有者 | 写入时机 | 恢复责任 |
 |---|---|---|---|
 | 传统 INI 原文 | `.valbak` | 传统路线首次应用 | 传统路线退出/停止 |
-| Monitor 自动 INI 门禁 | `config` 永久修复 | 开启、处理 PID、确认退出后 | 不恢复旧值 |
+| Monitor 自动 INI 配置协作 | `config` 尽力修复 | 开启、处理 PID、确认退出后 | 不恢复旧值；失败只告警 |
 | 手动 Monitor 状态 | `monitor-disable-transaction.json` | 用户禁用前 | 用户启用、退出、Drop、watchdog |
 | 自动 Monitor + 显示状态 | `monitor-disable-auto-transaction.json` | 每局改变外部状态前 | 游戏退出、停止、失败、watchdog |
 | 手动桌面原模式 | `manual-display-state.json` | 第一次手动切换前 | 仅用户显式恢复 |

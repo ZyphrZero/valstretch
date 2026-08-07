@@ -36,7 +36,9 @@ impl GameRegion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValorantProcess {
     pub pid: u32,
-    pub exe: PathBuf,
+    /// 进程可执行文件路径。某些网吧/虚拟化环境会拒绝或隐藏该路径，
+    /// 这时仍保留进程用于显式区服绑定的自动路线。
+    pub exe: Option<PathBuf>,
     pub live_root: Option<PathBuf>,
     pub region: Option<GameRegion>,
 }
@@ -73,14 +75,15 @@ impl ProcessWatcher {
         self.is_running(VALORANT_PROCESS)
     }
 
-    /// 返回正在运行的 VALORANT 进程 PID / 路径，并根据固定安装后缀判断区服。
+    /// 返回正在运行的 VALORANT 进程 PID / 路径，并尽力根据固定安装后缀判断区服。
     pub fn valorant_process(&mut self) -> Option<ValorantProcess> {
         self.valorant_processes().into_iter().next()
     }
 
     /// 返回全部正在运行的 VALORANT 进程，按 PID 稳定排序。
     ///
-    /// Monitor 自动路线用它按进程路径识别实际启动的区服。
+    /// 传统 cfg 自动路线仍按进程路径识别区服；禁用 Monitor 自动路线使用显式绑定时，
+    /// 即使路径不可读也可以继续获得进程 PID。
     pub fn valorant_processes(&mut self) -> Vec<ValorantProcess> {
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -110,8 +113,9 @@ impl ProcessWatcher {
         let mut processes = pids
             .into_iter()
             .filter_map(|pid| {
-                let exe = self.sys.process(pid)?.exe()?.to_path_buf();
-                let live_root = live_root_from_process_path(&exe);
+                let process = self.sys.process(pid)?;
+                let exe = process.exe().map(Path::to_path_buf);
+                let live_root = exe.as_deref().and_then(live_root_from_process_path);
                 let region = live_root.as_deref().and_then(game_region_from_live_root);
                 Some(ValorantProcess {
                     pid: pid.as_u32(),

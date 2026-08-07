@@ -604,7 +604,7 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn both_auto_routes_guide_missing_configs_to_advanced_settings() {
+    fn legacy_auto_route_guides_missing_configs_to_advanced_settings() {
         let blocker = MAIN
             .split_once("fn block_auto_mode(ui: &AppWindow, hint: &str, log: &str) {")
             .unwrap()
@@ -624,10 +624,10 @@ mod ui_contract_tests {
             .split_once("fn request_close(")
             .unwrap()
             .0;
-        assert!(auto_mode.contains("if !refresh_all_region_config_status(ui) {"));
-        assert!(!auto_mode.contains(
+        assert!(auto_mode.contains(
             "if ui.get_resolution_route() == 0 && !refresh_all_region_config_status(ui) {"
         ));
+        assert!(!auto_mode.contains("if !refresh_all_region_config_status(ui) {"));
 
         let directory_hint = APP_WINDOW
             .split_once("if root.need-dir-hint: Dialog")
@@ -1066,27 +1066,29 @@ mod ui_contract_tests {
             .split_once("FieldLabel {")
             .unwrap()
             .0;
-        assert!(auto_panel.contains("selectable: false;"));
+        assert!(auto_panel.contains("current: root.monitor-auto-region;"));
+        assert!(auto_panel.contains("selectable: !root.monitor-auto-locked;"));
         assert!(auto_panel.contains("detected-label: root.detected-label;"));
         assert!(auto_panel.contains("not-detected-label: root.not-detected-label;"));
+        assert!(auto_panel.contains("selected-label: root.t(\"monitor_auto.region_bound\");"));
+        assert!(auto_panel.contains("changed(i) => { root.monitor-auto-region = i; }"));
         assert!(auto_panel.contains("cn-ready: root.config-ready-cn;"));
         assert!(auto_panel.contains("intl-ready: root.config-ready-intl;"));
-        assert!(!auto_panel.contains("changed(i)"));
         assert!(!APP_WINDOW.contains("monitor-auto-config-compliant-cn"));
         assert!(!APP_WINDOW.contains("monitor-auto-config-compliant-intl"));
         assert!(!APP_WINDOW.contains("monitor-auto-config-repairable-cn"));
         assert!(!APP_WINDOW.contains("monitor-auto-config-repairable-intl"));
         assert!(!MAIN.contains("refresh_monitor_auto_config_status"));
-        assert!(!APP_WINDOW.contains("monitor-auto-region"));
-        assert!(!MAIN.contains("set_monitor_auto_region"));
-        assert!(!MAIN.contains("get_monitor_auto_region"));
-        assert!(!MAIN.contains("monitor_auto_region:"));
-        assert!(!SETTINGS.contains("pub monitor_auto_region"));
+        assert!(APP_WINDOW.contains("monitor-auto-region"));
+        assert!(MAIN.contains("set_monitor_auto_region"));
+        assert!(MAIN.contains("get_monitor_auto_region"));
+        assert!(MAIN.contains("monitor_auto_region:"));
+        assert!(SETTINGS.contains("pub monitor_auto_region"));
 
         assert!(MAIN.contains("config_root_cn: PathBuf::from(&settings.config_root_cn),"));
         assert!(MAIN.contains("config_root_intl: PathBuf::from(&settings.config_root_intl),"));
-        assert!(!MAIN.contains("region: game_region(settings.monitor_auto_region),"));
-        assert!(MONITOR_AUTO.contains("select_process_config(&cfg, &process)"));
+        assert!(MAIN.contains("monitor_auto_region: game_region(settings.monitor_auto_region),"));
+        assert!(MONITOR_AUTO.contains("select_process_config(&cfg)"));
     }
 
     #[test]
@@ -1160,19 +1162,19 @@ mod ui_contract_tests {
             .split_once("fn prepare_session(")
             .unwrap()
             .1
-            .split_once("fn ensure_any_config_ready(")
+            .split_once("fn collect_bound_config_warnings(")
             .unwrap()
             .0;
-        assert!(prepare.contains("ensure_any_config_ready(cfg)?;"));
+        assert!(prepare.contains("let config_warnings = collect_bound_config_warnings(cfg);"));
 
         let ensure_any = MONITOR_AUTO
-            .split_once("fn ensure_any_config_ready(")
+            .split_once("fn collect_bound_config_warnings(")
             .unwrap()
             .1
-            .split_once("fn ensure_config_ready(")
+            .split_once("fn recheck_session(")
             .unwrap()
             .0;
-        assert!(ensure_any.contains("ensure_region_config_ready("));
+        assert!(ensure_any.contains("optional_config_warning("));
 
         let ensure_region = MONITOR_AUTO
             .split_once("fn ensure_region_config_ready(")
@@ -1191,7 +1193,8 @@ mod ui_contract_tests {
             .split_once("fn ensure_same_display_source(")
             .unwrap()
             .0;
-        assert!(recheck.contains("ensure_config_ready(selected)?;"));
+        assert!(!recheck.contains("ensure_config_ready(selected)?;"));
+        assert!(MONITOR_AUTO.contains("MonitorDisableAutoEvent::ConfigWarning"));
     }
 
     #[test]
@@ -1505,7 +1508,7 @@ mod ui_contract_tests {
 
         assert!(COMPONENTS.contains("in property <bool> detecting: false;"));
         assert!(COMPONENTS.contains(
-            "text: root.detecting ? root.detecting-label\n                    : (ready ? root.detected-label : root.not-detected-label);"
+            "text: selected && root.selected-label != \"\" ? root.selected-label\n                    : root.detecting ? root.detecting-label"
         ));
         assert!(COMPONENTS.contains("in property <bool> spinning: false;"));
         assert!(COMPONENTS.contains("if !root.spinning: Text {"));
@@ -1584,11 +1587,13 @@ mod ui_contract_tests {
             .split_once("fn prepare_session(")
             .unwrap()
             .1
-            .split_once("fn ensure_any_config_ready")
+            .split_once("fn collect_bound_config_warnings")
             .unwrap()
             .0;
         let reject = prepare.find("is_monitor_auto_target_eligible").unwrap();
-        let repair = prepare.find("ensure_any_config_ready(cfg)?;").unwrap();
+        let repair = prepare
+            .find("let config_warnings = collect_bound_config_warnings(cfg);")
+            .unwrap();
         let create_guide = prepare.find("ensure_monitor_auto_guide_mode()").unwrap();
         assert!(reject < repair && repair < create_guide);
         assert!(prepare.contains("1280x882 是引导分辨率，不能设为自动目标"));

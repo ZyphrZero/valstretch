@@ -61,18 +61,18 @@ git status --short
 - `.valbak` 只创建一次。
 - 恢复测试覆盖存在/不存在备份。
 
-### Monitor 自动门禁
+### Monitor 自动配置协作
 
 修改 `inspect_monitor_auto_config()` 或 repair API 时检查：
 
-- 只要求 `False/False/FullscreenMode=1`。
+- 只尝试修正 `False/False/FullscreenMode=1`；检查或写入失败必须降为带路径的非阻断警告。
 - 不修改分辨率、窗口位置、动态分辨率和 preferred/confirmed mode。
-- ShooterGame 节缺失明确失败，不创建伪完整节。
+- ShooterGame 节缺失明确报告，不创建伪完整节；该报告不能阻断 Monitor/桌面事务。
 - Engine 节只删除三个历史错误键。
 - 国服账户快照和已存在顶层同步文件一起处理。
 - 顶层文件不成为账户快照 fallback。
 - 多文件写入失败有内存回滚和错误聚合。
-- 游戏确认退出后再次固化，停止状态不确定时不写。
+- 游戏确认退出后再次尽力固化，停止状态不确定时不写；失败只能产生警告。
 
 ### 区服路径
 

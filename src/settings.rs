@@ -38,6 +38,8 @@ pub struct Settings {
     pub config_region: i32,
     /// 主页手动模式当前操作区服：0=国服 1=国际服。
     pub manual_config_region: i32,
+    /// 禁用 Monitor 自动模式显式绑定的区服：0=国服 1=国际服。
+    pub monitor_auto_region: i32,
     /// 禁用 Monitor 自动模式最终目标的稳定驱动模式 ID。
     pub monitor_auto_target_mode_id: String,
     /// 1280x882 被游戏窗口稳定采用后，到切换目标模式前的停留时间（毫秒）。
@@ -98,6 +100,7 @@ pub enum SettingsValidationError {
     Language { value: i32 },
     ConfigRegion { value: i32 },
     ManualConfigRegion { value: i32 },
+    MonitorAutoRegion { value: i32 },
     MonitorAutoGuideDelay { value: u32 },
     NotifyPosition { value: i32 },
     NotifyDuration { value: u32 },
@@ -107,7 +110,6 @@ pub enum SettingsValidationError {
     AmdScalingMethod { value: i32 },
     AbsolutePath { name: &'static str, value: String },
     AutoModeRequiresRegionPath,
-    MonitorAutoModeRequiresRegionPath,
     MonitorAutoModeRequiresTarget,
     StartupMinimizedRequiresStartup,
 }
@@ -121,6 +123,7 @@ impl SettingsValidationError {
             Self::Language { .. } => "validation.language",
             Self::ConfigRegion { .. } => "validation.config_region",
             Self::ManualConfigRegion { .. } => "validation.manual_config_region",
+            Self::MonitorAutoRegion { .. } => "validation.monitor_auto_region",
             Self::MonitorAutoGuideDelay { .. } => "validation.monitor_auto_guide_delay",
             Self::NotifyPosition { .. } => "validation.notify_position",
             Self::NotifyDuration { .. } => "validation.notify_duration",
@@ -130,9 +133,6 @@ impl SettingsValidationError {
             Self::AmdScalingMethod { .. } => "validation.amd_scaling_method",
             Self::AbsolutePath { .. } => "validation.absolute_path",
             Self::AutoModeRequiresRegionPath => "validation.auto_mode_requires_region_path",
-            Self::MonitorAutoModeRequiresRegionPath => {
-                "validation.monitor_auto_mode_requires_region_path"
-            }
             Self::MonitorAutoModeRequiresTarget => "validation.monitor_auto_mode_requires_target",
             Self::StartupMinimizedRequiresStartup => {
                 "validation.startup_minimized_requires_startup"
@@ -148,6 +148,7 @@ impl SettingsValidationError {
             | Self::Language { value }
             | Self::ConfigRegion { value }
             | Self::ManualConfigRegion { value }
+            | Self::MonitorAutoRegion { value }
             | Self::NotifyPosition { value }
             | Self::ScalingMethod { value }
             | Self::ScalingDevice { value }
@@ -157,7 +158,6 @@ impl SettingsValidationError {
             Self::MonitorAutoGuideDelay { value } => vec![value.to_string()],
             Self::AbsolutePath { name, value } => vec![name.to_string(), value.clone()],
             Self::AutoModeRequiresRegionPath
-            | Self::MonitorAutoModeRequiresRegionPath
             | Self::MonitorAutoModeRequiresTarget
             | Self::StartupMinimizedRequiresStartup => Vec::new(),
         }
@@ -186,6 +186,7 @@ impl Default for Settings {
             config_root_intl: String::new(),
             config_region: 0,
             manual_config_region: 0,
+            monitor_auto_region: 0,
             // 首次升级必须由用户明确选择，不能按旧宽高猜测某个同尺寸模式。
             monitor_auto_target_mode_id: String::new(),
             monitor_auto_guide_delay_ms: DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS,
@@ -281,6 +282,13 @@ impl Settings {
             .into());
         }
 
+        if self.monitor_auto_region != 0 && self.monitor_auto_region != 1 {
+            return Err(SettingsValidationError::MonitorAutoRegion {
+                value: self.monitor_auto_region,
+            }
+            .into());
+        }
+
         if !(0..=5).contains(&self.notify_position) {
             return Err(SettingsValidationError::NotifyPosition {
                 value: self.notify_position,
@@ -357,9 +365,6 @@ impl Settings {
         } else if self.auto_mode {
             if self.mode != 0 {
                 bail!("禁用 Monitor 自动模式开启时首页必须处于自动视图");
-            }
-            if self.config_root_cn.is_empty() && self.config_root_intl.is_empty() {
-                return Err(SettingsValidationError::MonitorAutoModeRequiresRegionPath.into());
             }
             if self.monitor_auto_target_mode_id.is_empty() {
                 return Err(SettingsValidationError::MonitorAutoModeRequiresTarget.into());
@@ -500,7 +505,6 @@ mod tests {
         let mut value = serde_json::to_value(Settings::default()).unwrap();
         let obj = value.as_object_mut().unwrap();
         obj.insert("borderless_window".into(), false.into());
-        obj.insert("monitor_auto_region".into(), 1.into());
         std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
 
         let original = std::fs::read_to_string(&path).unwrap();
@@ -658,6 +662,12 @@ mod tests {
         .validate()
         .is_err());
         assert!(Settings {
+            monitor_auto_region: 2,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
             notify_position: 6,
             ..Settings::default()
         }
@@ -794,6 +804,16 @@ mod tests {
             mode: 0,
             auto_mode: true,
             config_root_intl: absolute.clone(),
+            monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(Settings {
+            resolution_route: 1,
+            mode: 0,
+            auto_mode: true,
+            monitor_auto_region: 1,
             monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
             ..Settings::default()
         }

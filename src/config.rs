@@ -19,7 +19,7 @@ const RIOT_LOCAL_MACHINE_SUBPATH: &[&str] = &["WindowsClient", "RiotLocalMachine
 /// 这些键所在的节（section），用于在键缺失时补插。
 const TARGET_SECTION: &str = "[/Script/Engine.GameUserSettings]";
 
-/// 禁用 Monitor 自动路线的三个配置门禁实际所在节。
+/// 禁用 Monitor 自动路线的三个配置协作字段实际所在节。
 const MONITOR_AUTO_TARGET_SECTION: &str = "[/Script/ShooterGame.ShooterGameUserSettings]";
 
 /// `RiotLocalMachine.ini` 中 `LastKnownUser` 所在节。
@@ -42,7 +42,7 @@ pub enum MonitorAutoConfigStatus {
     Compliant,
 }
 
-/// 单个配置文本不满足自动路线门禁的原因。
+/// 单个配置文本不满足自动路线协作目标的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MonitorAutoContentIssue {
     MissingTargetSection,
@@ -415,7 +415,7 @@ fn find_account_snapshot_ini(config_root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// 检查所选区服当前生效的配置是否满足禁用 Monitor 自动路线门禁。
+/// 检查所选区服当前生效的配置是否满足禁用 Monitor 自动路线的协作目标。
 ///
 /// 本检查读取账户实际生效配置，以及国服用于跨游戏周期同步的顶层配置；不检查
 /// 分辨率、窗口位置或 `PreferredFullscreenMode` 等原 cfg 路线字段。
@@ -476,7 +476,7 @@ pub fn inspect_monitor_auto_config(
     }
 }
 
-/// 返回配置文本中不满足 Monitor 自动路线门禁的精确字段。
+/// 返回配置文本中不满足 Monitor 自动路线协作目标的精确字段。
 pub fn monitor_auto_content_issues(content: &str) -> Vec<MonitorAutoContentIssue> {
     let newline = detect_newline(content);
     let lines = content.split(newline).collect::<Vec<_>>();
@@ -513,9 +513,9 @@ pub fn monitor_auto_content_issues(content: &str) -> Vec<MonitorAutoContentIssue
     issues
 }
 
-/// 纯函数：只修正 Monitor 自动路线门禁字段。
+/// 纯函数：只修正 Monitor 自动路线协作字段。
 ///
-/// 目标节存在但三个门禁字段缺失时插入字段；`FullscreenMode` 固定为 `1`。
+/// 目标节存在但三个协作字段缺失时插入字段；`FullscreenMode` 固定为 `1`。
 /// 同时清理旧版本误写到 Engine 配置节的三个精确键。分辨率、窗口位置、确认模式
 /// 和偏好模式均保持不变。目标节整体缺失时返回带配置生成步骤的引导错误。
 pub fn repair_monitor_auto_content(content: &str) -> Result<String> {

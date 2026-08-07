@@ -1222,6 +1222,7 @@ export component RegionStatusSwitch inherits Rectangle {
     in property <string> detected-label: "";
     in property <string> not-detected-label: "";
     in property <string> detecting-label: "";
+    in property <string> selected-label: "";
     in property <bool> detecting: false;
     in property <bool> cn-ready: false;
     in property <bool> intl-ready: false;
@@ -1309,7 +1310,8 @@ export component RegionStatusSwitch inherits Rectangle {
                 }
 
                 Text {
-                    text: root.detecting ? root.detecting-label
+                    text: selected && root.selected-label != "" ? root.selected-label
+                    : root.detecting ? root.detecting-label
                     : (ready ? root.detected-label : root.not-detected-label);
                     color: root.detecting ? Theme.accent
                         : (ready ? Theme.success : Theme.text-muted);

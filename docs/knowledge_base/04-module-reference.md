@@ -92,7 +92,7 @@
 - `backup_path()` / `create_backup()` / `restore_backup()`
 - `apply_to_file()` / `apply_with_backup()` / `apply_stretched()`
 
-关键约束：传统改写和 Monitor 自动门禁是两套 API；国服顶层同步文件不能替代缺失的账户快照。
+关键约束：传统改写和 Monitor 自动配置协作是两套 API；国服顶层同步文件不能替代缺失的账户快照，且配置协作失败不阻断显示事务。
 
 ### `src/process.rs`
 
@@ -232,7 +232,7 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 
 ### `src/monitor_disable_auto.rs`
 
-职责：路线 1 自动模式的配置门禁、窗口门禁、Monitor/显示事务、journal 和 watchdog。
+职责：路线 1 自动模式的显式区服绑定、可选配置协作、窗口门禁、Monitor/显示事务、journal 和 watchdog。
 
 主要类型：
 

@@ -22,7 +22,7 @@
 | [08. 构建、测试与发布](08-build-test-release.md) | 开发命令、profile、CI、打包、VMProtect | 验证或发布版本 |
 | [09. 排障手册](09-troubleshooting.md) | 按症状定位根因、检查文件、恢复步骤 | 处理用户或实机问题 |
 | [10. 开发与变更指南](10-development-guide.md) | 常见改动清单、测试策略、提交要求 | 开始编码和交付前 |
-| [11. Monitor 自动模式合同](11-monitor-auto-contract.md) | 固定流程、配置门禁、事务阶段、恢复顺序与实机验收 | 修改自动状态机或验收硬件流程 |
+| [11. Monitor 自动模式合同](11-monitor-auto-contract.md) | 固定流程、区服绑定、配置协作、事务阶段、恢复顺序与实机验收 | 修改自动状态机或验收硬件流程 |
 | [12. Windows 性能优化](12-performance-optimization.md) | 四项系统设置、即时写入、两层 UI 状态与失败重试 | 修改性能页或排查应用失败 |
 
 ## 按角色阅读

@@ -754,7 +754,7 @@ mod tests {
     fn fake_process(pid: u32) -> ValorantProcess {
         ValorantProcess {
             pid,
-            exe: PathBuf::from(format!("VALORANT-{pid}.exe")),
+            exe: Some(PathBuf::from(format!("VALORANT-{pid}.exe"))),
             live_root: None,
             region: None,
         }
@@ -1134,11 +1134,13 @@ mod tests {
         let cfg = monitor_cfg(stale_cn, intl);
         let process = ValorantProcess {
             pid: 1,
-            exe: live_root
-                .join("ShooterGame")
-                .join("Binaries")
-                .join("Win64")
-                .join(process::VALORANT_PROCESS),
+            exe: Some(
+                live_root
+                    .join("ShooterGame")
+                    .join("Binaries")
+                    .join("Win64")
+                    .join(process::VALORANT_PROCESS),
+            ),
             live_root: Some(live_root.clone()),
             region: Some(GameRegion::Cn),
         };
@@ -1161,11 +1163,13 @@ mod tests {
         let cfg = monitor_cfg(base.join("cn"), local_data.clone());
         let process = ValorantProcess {
             pid: 1,
-            exe: riot_live
-                .join("ShooterGame")
-                .join("Binaries")
-                .join("Win64")
-                .join(process::VALORANT_PROCESS),
+            exe: Some(
+                riot_live
+                    .join("ShooterGame")
+                    .join("Binaries")
+                    .join("Win64")
+                    .join(process::VALORANT_PROCESS),
+            ),
             live_root: Some(riot_live),
             region: Some(GameRegion::Intl),
         };
