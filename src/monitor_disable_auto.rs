@@ -6,13 +6,12 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::config;
 use crate::display::{self, DisplayModeSnapshot};
@@ -21,6 +20,7 @@ use crate::manual_display_state;
 use crate::monitor_device::{self, MonitorDeviceState};
 use crate::monitor_disable_route;
 use crate::process::{self, GameRegion, ProcessWatcher, ValorantProcess};
+use crate::recovery::{self, JournalStore, WatchdogSpec};
 use crate::settings::{MAX_MONITOR_AUTO_GUIDE_DELAY_MS, MIN_MONITOR_AUTO_GUIDE_DELAY_MS};
 
 const JOURNAL_SCHEMA_VERSION: u32 = 1;
@@ -33,21 +33,12 @@ const GAME_WINDOW_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const GAME_WINDOW_STABLE_SAMPLES: usize = 3;
 const CONFIG_MANAGER_PROBLEM_DISABLED: u32 = 22;
 const AUTO_TARGET_REQUIRED_GUIDANCE: &str = "所选自动目标已不存在或不可用。请先创建需要的拉伸分辨率，再在“可应用分辨率”列表中点击“设为目标”；1280x882 是引导分辨率";
-#[cfg(windows)]
-// 看门狗复用主程序，冷启动需覆盖 Windows 安全扫描；超时后仍严格中止事务。
-const WATCHDOG_READY_TIMEOUT: Duration = Duration::from_secs(15);
-#[cfg(windows)]
-const JOURNAL_REPLACE_TIMEOUT: Duration = Duration::from_secs(2);
-#[cfg(windows)]
-const JOURNAL_REPLACE_RETRY_INTERVAL: Duration = Duration::from_millis(10);
-#[cfg(windows)]
-const HRESULT_ACCESS_DENIED: u32 = 0x8007_0005;
-#[cfg(windows)]
-const HRESULT_SHARING_VIOLATION: u32 = 0x8007_0020;
-#[cfg(windows)]
-const HRESULT_LOCK_VIOLATION: u32 = 0x8007_0021;
-
 pub const WATCHDOG_HELPER_ARG: &str = "--valstretch-monitor-auto-watchdog";
+const WATCHDOG: WatchdogSpec = WatchdogSpec {
+    helper_arg: WATCHDOG_HELPER_ARG,
+    ready_file_prefix: "monitor-disable-auto-watchdog",
+    label: "Monitor 自动恢复看门狗",
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -966,7 +957,10 @@ pub fn restore_pending_transaction() -> Result<bool> {
 }
 
 pub fn run_recovery_watchdog(parent_pid: u32, transaction_id: &str) -> Result<()> {
-    imp_watchdog::run(parent_pid, transaction_id)
+    let path = journal_path()?;
+    recovery::run_watchdog(parent_pid, &path, transaction_id, WATCHDOG, || {
+        restore_transaction_if(transaction_id)
+    })
 }
 
 fn restore_transaction_if(transaction_id: &str) -> Result<()> {
@@ -991,9 +985,7 @@ fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableAutoJournal)
     let mut ops = SystemTransactionOps;
     errors.extend(restore_external_state(journal, &mut ops));
     if errors.is_empty() {
-        fs::remove_file(path).with_context(|| {
-            format!("删除已恢复的 Monitor 自动 journal 失败: {}", path.display())
-        })?;
+        JournalStore::new(path, "Monitor 自动 journal").remove()?;
         Ok(())
     } else {
         bail!(errors.join("\n"))
@@ -1008,7 +1000,7 @@ fn validate_journal(journal: &MonitorDisableAutoJournal) -> Result<()> {
             journal.schema_version
         );
     }
-    if !valid_transaction_id(&journal.transaction_id) {
+    if !recovery::valid_transaction_id(&journal.transaction_id) {
         bail!("Monitor 自动 journal 事务 ID 无效");
     }
     if journal.game_pid == 0 {
@@ -1033,266 +1025,19 @@ fn validate_journal(journal: &MonitorDisableAutoJournal) -> Result<()> {
 }
 
 fn load_journal_from_path(path: &Path) -> Result<Option<MonitorDisableAutoJournal>> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let content = fs::read_to_string(path)
-        .with_context(|| format!("读取 Monitor 自动 journal 失败: {}", path.display()))?;
-    let journal = serde_json::from_str::<MonitorDisableAutoJournal>(&content)
-        .with_context(|| format!("解析 Monitor 自动 journal 失败: {}", path.display()))?;
-    validate_journal(&journal)?;
-    Ok(Some(journal))
+    JournalStore::new(path, "Monitor 自动 journal").load(validate_journal)
 }
 
 fn save_journal_to_path(path: &Path, journal: &MonitorDisableAutoJournal) -> Result<()> {
-    validate_journal(journal)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("创建 Monitor 自动 journal 目录失败: {}", parent.display()))?;
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("Monitor 自动 journal 文件名不是有效 UTF-8")?;
-    let temp = path.with_file_name(format!(
-        ".{file_name}.{}.{}.tmp",
-        journal.transaction_id,
-        write_nonce()
-    ));
-    let content = serde_json::to_vec_pretty(journal).context("序列化 Monitor 自动 journal 失败")?;
-    let result = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .with_context(|| format!("创建临时 Monitor 自动 journal 失败: {}", temp.display()))?;
-        file.write_all(&content)
-            .context("写入临时 Monitor 自动 journal 失败")?;
-        file.write_all(b"\n")
-            .context("写入 Monitor 自动 journal 换行失败")?;
-        file.sync_all()
-            .context("刷新临时 Monitor 自动 journal 失败")?;
-        replace_file(&temp, path)
-    })();
-    if result.is_err() && temp.exists() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
-}
-
-#[cfg(windows)]
-fn replace_file(from: &Path, to: &Path) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::time::Instant;
-    use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-
-    let from = from
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let to = to
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let deadline = Instant::now() + JOURNAL_REPLACE_TIMEOUT;
-    loop {
-        match unsafe {
-            MoveFileExW(
-                windows::core::PCWSTR(from.as_ptr()),
-                PCWSTR(to.as_ptr()),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        } {
-            Ok(()) => return Ok(()),
-            Err(error)
-                if is_retryable_journal_replace_error(&error) && Instant::now() < deadline =>
-            {
-                thread::sleep(JOURNAL_REPLACE_RETRY_INTERVAL);
-            }
-            Err(error) => {
-                return Err(error).context("原子替换 Monitor 自动 journal 失败");
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-fn is_retryable_journal_replace_error(error: &windows::core::Error) -> bool {
-    matches!(
-        error.code().0 as u32,
-        HRESULT_ACCESS_DENIED | HRESULT_SHARING_VIOLATION | HRESULT_LOCK_VIOLATION
-    )
-}
-
-#[cfg(not(windows))]
-fn replace_file(from: &Path, to: &Path) -> Result<()> {
-    fs::rename(from, to).with_context(|| {
-        format!(
-            "原子替换 Monitor 自动 journal 失败: {} -> {}",
-            from.display(),
-            to.display()
-        )
-    })
+    JournalStore::new(path, "Monitor 自动 journal").save(journal, validate_journal)
 }
 
 fn transaction_id() -> String {
-    format!("{}-{}", std::process::id(), write_nonce())
+    recovery::transaction_id()
 }
 
-fn write_nonce() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
-}
-
-fn valid_transaction_id(value: &str) -> bool {
-    let Some((pid, nanos)) = value.split_once('-') else {
-        return false;
-    };
-    !pid.is_empty()
-        && !nanos.is_empty()
-        && pid.bytes().all(|byte| byte.is_ascii_digit())
-        && nanos.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-#[cfg(windows)]
 fn start_recovery_watchdog(journal: &MonitorDisableAutoJournal) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    use std::time::Instant;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let ready_path = watchdog_ready_path(&journal.transaction_id)?;
-    if ready_path.exists() {
-        bail!("Monitor 自动看门狗就绪文件已存在: {}", ready_path.display());
-    }
-    let executable = std::env::current_exe().context("无法获取当前 ValStretch 路径")?;
-    let mut child = Command::new(executable)
-        .arg(WATCHDOG_HELPER_ARG)
-        .arg(std::process::id().to_string())
-        .arg(&journal.transaction_id)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .context("启动 Monitor 自动恢复看门狗失败")?;
-    let deadline = Instant::now() + WATCHDOG_READY_TIMEOUT;
-    loop {
-        if ready_path.exists() {
-            let ready_id = fs::read_to_string(&ready_path)
-                .with_context(|| format!("读取自动看门狗就绪文件失败: {}", ready_path.display()))?;
-            if ready_id.trim() != journal.transaction_id {
-                let _ = child.kill();
-                bail!("Monitor 自动看门狗就绪文件事务 ID 不匹配");
-            }
-            fs::remove_file(&ready_path)
-                .with_context(|| format!("删除自动看门狗就绪文件失败: {}", ready_path.display()))?;
-            return Ok(());
-        }
-        if let Some(status) = child.try_wait().context("读取自动看门狗进程状态失败")? {
-            bail!("Monitor 自动恢复看门狗在就绪前退出: {status}");
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            bail!("等待 Monitor 自动恢复看门狗就绪超时");
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-}
-
-#[cfg(not(windows))]
-fn start_recovery_watchdog(_journal: &MonitorDisableAutoJournal) -> Result<()> {
-    bail!("Monitor 自动恢复看门狗仅支持 Windows")
-}
-
-fn watchdog_ready_path(transaction_id: &str) -> Result<PathBuf> {
-    if !valid_transaction_id(transaction_id) {
-        bail!("无效的 Monitor 自动看门狗事务 ID");
-    }
-    let journal = journal_path()?;
-    let parent = journal
-        .parent()
-        .context("Monitor 自动 journal 没有父目录")?;
-    Ok(parent.join(format!(
-        ".monitor-disable-auto-watchdog-{transaction_id}.ready"
-    )))
-}
-
-#[cfg(windows)]
-mod imp_watchdog {
-    use super::*;
-    use windows::Win32::Foundation::{CloseHandle, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows::Win32::System::Threading::{
-        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
-    };
-
-    struct ProcessHandle(windows::Win32::Foundation::HANDLE);
-
-    impl Drop for ProcessHandle {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-
-    pub(super) fn run(parent_pid: u32, transaction_id: &str) -> Result<()> {
-        if !valid_transaction_id(transaction_id) {
-            bail!("无效的 Monitor 自动看门狗事务 ID");
-        }
-        let parent = ProcessHandle(unsafe {
-            OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid)
-                .with_context(|| format!("自动看门狗无法打开父进程 PID {parent_pid}"))?
-        });
-        let ready_path = watchdog_ready_path(transaction_id)?;
-        if let Some(parent_dir) = ready_path.parent() {
-            fs::create_dir_all(parent_dir)
-                .with_context(|| format!("创建自动看门狗就绪目录失败: {}", parent_dir.display()))?;
-        }
-        let mut ready = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&ready_path)
-            .with_context(|| format!("创建自动看门狗就绪文件失败: {}", ready_path.display()))?;
-        ready
-            .write_all(transaction_id.as_bytes())
-            .context("写入自动看门狗事务 ID 失败")?;
-        ready.sync_all().context("刷新自动看门狗就绪文件失败")?;
-        drop(ready);
-
-        let journal = journal_path()?;
-        loop {
-            if !journal.exists() {
-                return Ok(());
-            }
-            let wait = unsafe { WaitForSingleObject(parent.0, 100) };
-            if wait == WAIT_OBJECT_0 {
-                restore_transaction_if(transaction_id)?;
-                return Ok(());
-            }
-            if wait == WAIT_TIMEOUT {
-                thread::yield_now();
-                continue;
-            }
-            if wait == WAIT_FAILED {
-                bail!("自动看门狗等待父进程 PID {parent_pid} 失败");
-            }
-            bail!("自动看门狗 WaitForSingleObject 返回未知状态 {}", wait.0);
-        }
-    }
-}
-
-#[cfg(not(windows))]
-mod imp_watchdog {
-    use anyhow::{bail, Result};
-
-    pub(super) fn run(_parent_pid: u32, _transaction_id: &str) -> Result<()> {
-        bail!("Monitor 自动恢复看门狗仅支持 Windows")
-    }
+    recovery::start_watchdog(&journal_path()?, &journal.transaction_id, WATCHDOG)
 }
 
 #[cfg(windows)]
@@ -1373,7 +1118,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "valstretch_{tag}_{}_{}",
             std::process::id(),
-            write_nonce()
+            transaction_id()
         ));
         let ini_dir = config::config_dir(&root).join("WindowsClient");
         std::fs::create_dir_all(&ini_dir).unwrap();
@@ -2009,7 +1754,7 @@ bLastConfirmedShouldLetterbox=False\n",
         let mut journal = sample_journal();
         save_journal_to_path(&path, &journal).unwrap();
 
-        let lock = OpenOptions::new()
+        let lock = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
             .open(&path)

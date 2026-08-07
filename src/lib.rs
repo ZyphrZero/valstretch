@@ -29,6 +29,7 @@ pub mod monitor_disable_route;
 mod nvcpl;
 pub mod performance;
 pub mod process;
+pub(crate) mod recovery;
 pub mod runtime_log;
 pub mod scaling;
 pub mod sensitivity;
