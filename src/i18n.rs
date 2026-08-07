@@ -73,13 +73,13 @@ pub fn option_list(language: Language, keys: &[&str]) -> Vec<String> {
 
 fn resource(language: Language) -> &'static [(&'static str, &'static str)] {
     match language {
-        Language::ZhCn => &ZH_CN,
-        Language::En => &EN,
-        Language::ZhTw => &ZH_TW,
-        Language::ZhHk => &ZH_HK,
-        Language::Ja => &JA,
-        Language::Ko => &KO,
-        Language::Ru => &RU,
+        Language::ZhCn => ZH_CN,
+        Language::En => EN,
+        Language::ZhTw => ZH_TW,
+        Language::ZhHk => ZH_HK,
+        Language::Ja => JA,
+        Language::Ko => KO,
+        Language::Ru => RU,
     }
 }
 

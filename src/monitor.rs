@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use anyhow::Context as _;
+
 use crate::config::{self, ResolutionConfig};
 use crate::display;
 use crate::i18n::{self, Language};
@@ -98,6 +100,7 @@ where
 {
     let mut watcher = ProcessWatcher::new();
     let mut applied: Option<AppliedState> = None;
+    let mut failed_pid = FailedPidGuard::default();
     let mut game_running = false;
 
     cb(MonitorEvent::Log(format_monitor_started(
@@ -135,17 +138,21 @@ where
             continue;
         }
 
-        if let Some(process) = watcher.valorant_process() {
-            set_game_running(&cb, &mut game_running, true);
-            match select_config_root(&cfg, &process).and_then(|selected| {
+        let processes = watcher.valorant_processes();
+        set_game_running(&cb, &mut game_running, !processes.is_empty());
+
+        if let Some(process) = failed_pid.process_to_apply(&processes) {
+            match select_config_root(&cfg, process).and_then(|selected| {
                 let exit_watch = ProcessExitWatch::open(process.pid)?;
                 apply_all(&selected.root, selected.region, cfg.width, cfg.height)
-                    .map(|(files, from, to)| (selected, files, from, to, exit_watch))
+                    .map(|components| (selected, components, exit_watch))
             }) {
-                Ok((selected, files, from, to, exit_watch)) => {
+                Ok((selected, components, exit_watch)) => {
+                    let files = components.files.len();
+                    let from = components.from_res;
+                    let to = components.to_res;
                     let applied_state = AppliedState {
-                        config_root: selected.root.clone(),
-                        region: selected.region,
+                        files: components.files,
                         saved_res: from,
                         exit_watch,
                     };
@@ -173,13 +180,15 @@ where
 
                     applied = Some(applied_state);
                 }
-                Err(e) => cb(MonitorEvent::Error(format_apply_failed(
-                    monitor_language(&cfg),
-                    &e,
-                ))),
+                Err(e) => {
+                    if failed_pid.record_failure(process.pid) {
+                        cb(MonitorEvent::Error(format_apply_failed(
+                            monitor_language(&cfg),
+                            &e,
+                        )));
+                    }
+                }
             }
-        } else {
-            set_game_running(&cb, &mut game_running, false);
         }
 
         sleep_responsive(cfg.poll_interval, &stop);
@@ -199,10 +208,38 @@ where
 
 #[derive(Debug)]
 struct AppliedState {
-    config_root: PathBuf,
-    region: GameRegion,
+    files: Vec<PathBuf>,
     saved_res: Res,
     exit_watch: ProcessExitWatch,
+}
+
+#[derive(Debug, Default)]
+struct FailedPidGuard {
+    pid: Option<u32>,
+}
+
+impl FailedPidGuard {
+    fn process_to_apply<'a>(
+        &mut self,
+        processes: &'a [ValorantProcess],
+    ) -> Option<&'a ValorantProcess> {
+        if let Some(pid) = self.pid {
+            if processes.iter().any(|process| process.pid == pid) {
+                return None;
+            }
+            self.pid = None;
+        }
+
+        processes.first()
+    }
+
+    fn record_failure(&mut self, pid: u32) -> bool {
+        if self.pid == Some(pid) {
+            return false;
+        }
+        self.pid = Some(pid);
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -219,11 +256,8 @@ fn restore_applied<F>(
 ) where
     F: Fn(MonitorEvent),
 {
-    match restore_all(
-        &applied_state.config_root,
-        applied_state.region,
-        Some(applied_state.saved_res),
-    ) {
+    let mut ops = SystemLegacyRouteOps;
+    match restore_legacy_components(&mut ops, &applied_state.files, applied_state.saved_res) {
         Ok(res) => cb(MonitorEvent::Restored { res }),
         Err(e) => {
             let msg = match context {
@@ -325,7 +359,7 @@ fn format_missing_config_root(lang: Language, region: GameRegion) -> String {
 }
 
 fn format_apply_failed(lang: Language, err: &anyhow::Error) -> String {
-    i18n::tr(lang, "monitor.apply_failed", &[err.to_string()])
+    i18n::tr(lang, "monitor.apply_failed", &[format!("{err:#}")])
 }
 
 fn format_restore_failed(lang: Language, err: &anyhow::Error) -> String {
@@ -347,78 +381,241 @@ fn region_name(lang: Language, region: GameRegion) -> String {
     }
 }
 
-/// 备份并应用拉伸配置 + 切换分辨率。返回（处理的文件数，原分辨率，目标分辨率）。
+trait LegacyRouteOps {
+    fn current_resolution(&mut self) -> anyhow::Result<Res>;
+    fn apply_ini(&mut self, path: &Path, config: &ResolutionConfig) -> anyhow::Result<()>;
+    fn restore_ini(&mut self, path: &Path) -> anyhow::Result<()>;
+    fn set_resolution(&mut self, width: u32, height: u32) -> anyhow::Result<()>;
+}
+
+struct SystemLegacyRouteOps;
+
+impl LegacyRouteOps for SystemLegacyRouteOps {
+    fn current_resolution(&mut self) -> anyhow::Result<Res> {
+        display::get_current_resolution().context("读取主显示器当前桌面分辨率失败")
+    }
+
+    fn apply_ini(&mut self, path: &Path, config: &ResolutionConfig) -> anyhow::Result<()> {
+        config::apply_with_backup(path, config)
+            .with_context(|| format!("备份或改写 ini {} 失败", path.display()))
+    }
+
+    fn restore_ini(&mut self, path: &Path) -> anyhow::Result<()> {
+        config::restore_backup(path)
+            .map(|_| ())
+            .with_context(|| format!("从 .valbak 恢复 ini {} 失败", path.display()))
+    }
+
+    fn set_resolution(&mut self, width: u32, height: u32) -> anyhow::Result<()> {
+        display::set_resolution(width, height)
+            .with_context(|| format!("设置主显示器桌面分辨率为 {width}x{height} 失败"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppliedLegacyComponents {
+    files: Vec<PathBuf>,
+    from_res: Res,
+    to_res: Res,
+}
+
+/// 备份并应用拉伸配置 + 切换分辨率。
 fn apply_all(
     config_root: &Path,
     region: GameRegion,
     width: u32,
     height: u32,
-) -> anyhow::Result<(usize, Res, Res)> {
+) -> anyhow::Result<AppliedLegacyComponents> {
     let files = config::find_ini_files(config_root, region);
-    let res = ResolutionConfig::new(width, height);
+    let mut ops = SystemLegacyRouteOps;
+    apply_legacy_components(&mut ops, files, (width, height))
+        .with_context(|| format!("处理 {} 的{}配置失败", config_root.display(), region.name()))
+}
 
-    for f in &files {
-        config::apply_with_backup(f, &res)?;
+fn apply_legacy_components<Ops: LegacyRouteOps>(
+    ops: &mut Ops,
+    mut files: Vec<PathBuf>,
+    to_res: Res,
+) -> anyhow::Result<AppliedLegacyComponents> {
+    files.sort();
+    files.dedup();
+    anyhow::ensure!(
+        !files.is_empty(),
+        "未找到要修改的 GameUserSettings.ini；尚未读取或修改桌面显示状态"
+    );
+
+    let from_res = ops.current_resolution()?;
+    anyhow::ensure!(
+        from_res.0 > 0 && from_res.1 > 0,
+        "主显示器返回无效的原始桌面分辨率 {}x{}；尚未修改任何 ini 或桌面显示状态",
+        from_res.0,
+        from_res.1
+    );
+
+    let resolution_config = ResolutionConfig::new(to_res.0, to_res.1);
+    let mut attempted_files = Vec::with_capacity(files.len());
+    for file in &files {
+        attempted_files.push(file.clone());
+        if let Err(error) = ops.apply_ini(file, &resolution_config) {
+            let apply_error = anyhow::anyhow!("应用 ini {} 失败: {error:#}", file.display());
+            return Err(compensate_apply_failure(
+                ops,
+                &attempted_files,
+                from_res,
+                apply_error,
+            ));
+        }
     }
 
-    let from = display::get_current_resolution().unwrap_or((0, 0));
-    display::set_resolution(width, height)?;
+    if let Err(error) = ops.set_resolution(to_res.0, to_res.1) {
+        let apply_error = anyhow::anyhow!(
+            "切换主显示器到目标桌面分辨率 {}x{} 失败: {error:#}",
+            to_res.0,
+            to_res.1
+        );
+        return Err(compensate_apply_failure(
+            ops,
+            &attempted_files,
+            from_res,
+            apply_error,
+        ));
+    }
 
-    Ok((files.len(), from, (width, height)))
+    Ok(AppliedLegacyComponents {
+        files,
+        from_res,
+        to_res,
+    })
 }
 
-/// 还原所有 ini 并恢复分辨率。
-fn restore_all(
-    config_root: &Path,
-    region: GameRegion,
-    saved_res: Option<Res>,
-) -> anyhow::Result<Res> {
-    let files = config::find_ini_files(config_root, region);
-    restore_components(
-        &files,
-        saved_res,
-        |file| config::restore_backup(file).map(|_| ()).map_err(Into::into),
-        display::set_resolution,
-    )
-}
-
-fn restore_components<RestoreFile, SetResolution>(
+fn compensate_apply_failure<Ops: LegacyRouteOps>(
+    ops: &mut Ops,
     files: &[PathBuf],
-    saved_res: Option<Res>,
-    mut restore_file: RestoreFile,
-    mut set_resolution: SetResolution,
-) -> anyhow::Result<Res>
-where
-    RestoreFile: FnMut(&Path) -> anyhow::Result<()>,
-    SetResolution: FnMut(u32, u32) -> anyhow::Result<()>,
-{
+    from_res: Res,
+    apply_error: anyhow::Error,
+) -> anyhow::Error {
+    match restore_legacy_components(ops, files, from_res) {
+        Ok(_) => anyhow::anyhow!(
+            "{apply_error:#}；已自动恢复所有已尝试的 ini，并将桌面分辨率恢复到 {}x{}",
+            from_res.0,
+            from_res.1
+        ),
+        Err(restore_error) => {
+            anyhow::anyhow!("{apply_error:#}；自动恢复未完整完成: {restore_error:#}")
+        }
+    }
+}
+
+fn restore_legacy_components<Ops: LegacyRouteOps>(
+    ops: &mut Ops,
+    files: &[PathBuf],
+    saved_res: Res,
+) -> anyhow::Result<Res> {
     let mut errors = Vec::new();
 
     for file in files {
-        if let Err(e) = restore_file(file) {
-            errors.push(format!("恢复 {} 失败: {e}", file.display()));
+        if let Err(error) = ops.restore_ini(file) {
+            errors.push(format!("恢复 ini {} 失败: {error:#}", file.display()));
         }
     }
 
-    if let Some((w, h)) = saved_res {
-        if w > 0 && h > 0 {
-            if let Err(e) = set_resolution(w, h) {
-                errors.push(format!("恢复桌面分辨率到 {w}x{h} 失败: {e}"));
-            }
-        }
+    if let Err(error) = ops.set_resolution(saved_res.0, saved_res.1) {
+        errors.push(format!(
+            "恢复主显示器桌面分辨率到 {}x{} 失败: {error:#}",
+            saved_res.0, saved_res.1
+        ));
     }
 
     if errors.is_empty() {
-        Ok(saved_res.unwrap_or((0, 0)))
+        Ok(saved_res)
     } else {
-        anyhow::bail!(errors.join("; "))
+        anyhow::bail!(errors.join("\n"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::fs;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum LegacyCall {
+        CurrentResolution,
+        Apply(PathBuf),
+        Restore(PathBuf),
+        SetResolution(Res),
+    }
+
+    struct FakeLegacyRouteOps {
+        calls: Vec<LegacyCall>,
+        current_res: Res,
+        current_error: Option<String>,
+        apply_errors: HashMap<PathBuf, String>,
+        restore_errors: HashMap<PathBuf, String>,
+        resolution_errors: HashMap<Res, String>,
+    }
+
+    impl FakeLegacyRouteOps {
+        fn new(current_res: Res) -> Self {
+            Self {
+                calls: Vec::new(),
+                current_res,
+                current_error: None,
+                apply_errors: HashMap::new(),
+                restore_errors: HashMap::new(),
+                resolution_errors: HashMap::new(),
+            }
+        }
+    }
+
+    impl LegacyRouteOps for FakeLegacyRouteOps {
+        fn current_resolution(&mut self) -> anyhow::Result<Res> {
+            self.calls.push(LegacyCall::CurrentResolution);
+            if let Some(error) = &self.current_error {
+                anyhow::bail!(error.clone());
+            }
+            Ok(self.current_res)
+        }
+
+        fn apply_ini(&mut self, path: &Path, _config: &ResolutionConfig) -> anyhow::Result<()> {
+            self.calls.push(LegacyCall::Apply(path.to_path_buf()));
+            if let Some(error) = self.apply_errors.get(path) {
+                anyhow::bail!(error.clone());
+            }
+            Ok(())
+        }
+
+        fn restore_ini(&mut self, path: &Path) -> anyhow::Result<()> {
+            self.calls.push(LegacyCall::Restore(path.to_path_buf()));
+            if let Some(error) = self.restore_errors.get(path) {
+                anyhow::bail!(error.clone());
+            }
+            Ok(())
+        }
+
+        fn set_resolution(&mut self, width: u32, height: u32) -> anyhow::Result<()> {
+            let resolution = (width, height);
+            self.calls.push(LegacyCall::SetResolution(resolution));
+            if let Some(error) = self.resolution_errors.get(&resolution) {
+                anyhow::bail!(error.clone());
+            }
+            Ok(())
+        }
+    }
+
+    fn ini(name: &str) -> PathBuf {
+        PathBuf::from(name).join("GameUserSettings.ini")
+    }
+
+    fn fake_process(pid: u32) -> ValorantProcess {
+        ValorantProcess {
+            pid,
+            exe: PathBuf::from(format!("VALORANT-{pid}.exe")),
+            live_root: None,
+            region: None,
+        }
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("vsg_monitor_{}_{}", tag, std::process::id()));
@@ -462,22 +659,252 @@ mod tests {
     }
 
     #[test]
-    fn resolution_restore_is_attempted_when_config_restore_fails() {
-        let files = vec![PathBuf::from("locked/GameUserSettings.ini")];
-        let mut restored_resolution = None;
+    fn legacy_apply_reads_resolution_then_applies_sorted_files_then_switches_resolution() {
+        let first = ini("a");
+        let second = ini("b");
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
 
-        let result = restore_components(
-            &files,
-            Some((2560, 1440)),
-            |_| anyhow::bail!("配置文件仍被占用"),
-            |width, height| {
-                restored_resolution = Some((width, height));
-                Ok(())
-            },
+        let applied =
+            apply_legacy_components(&mut ops, vec![second.clone(), first.clone()], (1440, 1080))
+                .unwrap();
+
+        assert_eq!(applied.files, [first.clone(), second.clone()]);
+        assert_eq!(applied.from_res, (2560, 1440));
+        assert_eq!(applied.to_res, (1440, 1080));
+        assert_eq!(
+            ops.calls,
+            [
+                LegacyCall::CurrentResolution,
+                LegacyCall::Apply(first),
+                LegacyCall::Apply(second),
+                LegacyCall::SetResolution((1440, 1080)),
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_apply_with_no_files_does_not_read_or_change_display_state() {
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+
+        let error = apply_legacy_components(&mut ops, Vec::new(), (1440, 1080)).unwrap_err();
+
+        assert!(error.to_string().contains("未找到"));
+        assert!(ops.calls.is_empty());
+    }
+
+    #[test]
+    fn legacy_apply_resolution_read_failure_makes_no_system_changes() {
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+        ops.current_error = Some("injected resolution read failure".to_string());
+
+        let error = apply_legacy_components(&mut ops, vec![ini("a")], (1440, 1080)).unwrap_err();
+
+        assert!(error.to_string().contains("resolution read failure"));
+        assert_eq!(ops.calls, [LegacyCall::CurrentResolution]);
+    }
+
+    #[test]
+    fn legacy_apply_invalid_original_resolution_makes_no_system_changes() {
+        let mut ops = FakeLegacyRouteOps::new((0, 1440));
+
+        let error = apply_legacy_components(&mut ops, vec![ini("a")], (1440, 1080)).unwrap_err();
+
+        assert!(error.to_string().contains("无效的原始桌面分辨率"));
+        assert_eq!(ops.calls, [LegacyCall::CurrentResolution]);
+    }
+
+    #[test]
+    fn first_and_middle_ini_failures_restore_every_attempted_file() {
+        let files = [ini("a"), ini("b"), ini("c")];
+
+        for failed_index in [0, 1] {
+            let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+            ops.apply_errors.insert(
+                files[failed_index].clone(),
+                format!("injected apply failure {failed_index}"),
+            );
+
+            let error =
+                apply_legacy_components(&mut ops, files.to_vec(), (1440, 1080)).unwrap_err();
+
+            let expected_applies = files[..=failed_index]
+                .iter()
+                .cloned()
+                .map(LegacyCall::Apply)
+                .collect::<Vec<_>>();
+            let expected_restores = files[..=failed_index]
+                .iter()
+                .cloned()
+                .map(LegacyCall::Restore)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                &ops.calls[1..=failed_index + 1],
+                expected_applies.as_slice()
+            );
+            assert_eq!(
+                &ops.calls[failed_index + 2..failed_index * 2 + 3],
+                expected_restores.as_slice()
+            );
+            assert_eq!(
+                ops.calls.last(),
+                Some(&LegacyCall::SetResolution((2560, 1440)))
+            );
+            assert!(error.to_string().contains("已自动恢复所有已尝试的 ini"));
+        }
+    }
+
+    #[test]
+    fn target_resolution_failure_restores_all_files_and_original_resolution() {
+        let files = [ini("a"), ini("b")];
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+        ops.resolution_errors.insert(
+            (1440, 1080),
+            "injected target resolution failure".to_string(),
         );
 
+        let error = apply_legacy_components(&mut ops, files.to_vec(), (1440, 1080)).unwrap_err();
+
+        assert_eq!(
+            ops.calls,
+            [
+                LegacyCall::CurrentResolution,
+                LegacyCall::Apply(files[0].clone()),
+                LegacyCall::Apply(files[1].clone()),
+                LegacyCall::SetResolution((1440, 1080)),
+                LegacyCall::Restore(files[0].clone()),
+                LegacyCall::Restore(files[1].clone()),
+                LegacyCall::SetResolution((2560, 1440)),
+            ]
+        );
+        assert!(error.to_string().contains("target resolution failure"));
+        assert!(error.to_string().contains("已自动恢复"));
+    }
+
+    #[test]
+    fn restore_failure_does_not_stop_other_files_or_resolution_restore() {
+        let files = [ini("a"), ini("b")];
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+        ops.restore_errors
+            .insert(files[0].clone(), "injected restore failure".to_string());
+
+        let error = restore_legacy_components(&mut ops, &files, (2560, 1440)).unwrap_err();
+
+        assert_eq!(
+            ops.calls,
+            [
+                LegacyCall::Restore(files[0].clone()),
+                LegacyCall::Restore(files[1].clone()),
+                LegacyCall::SetResolution((2560, 1440)),
+            ]
+        );
+        assert!(error.to_string().contains("injected restore failure"));
+    }
+
+    #[test]
+    fn apply_and_all_compensation_errors_are_aggregated() {
+        let files = [ini("a"), ini("b")];
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+        ops.resolution_errors
+            .insert((1440, 1080), "injected target failure".to_string());
+        ops.resolution_errors
+            .insert((2560, 1440), "injected desktop restore failure".to_string());
+        ops.restore_errors.insert(
+            files[0].clone(),
+            "injected first ini restore failure".to_string(),
+        );
+        ops.restore_errors.insert(
+            files[1].clone(),
+            "injected second ini restore failure".to_string(),
+        );
+
+        let error = apply_legacy_components(&mut ops, files.to_vec(), (1440, 1080)).unwrap_err();
+        let message = error.to_string();
+
+        assert!(message.contains("injected target failure"));
+        assert!(message.contains("injected first ini restore failure"));
+        assert!(message.contains("injected second ini restore failure"));
+        assert!(message.contains("injected desktop restore failure"));
+        assert!(message.contains("自动恢复未完整完成"));
+    }
+
+    #[test]
+    fn successful_transaction_restore_uses_its_exact_saved_file_list() {
+        let saved_files = [ini("account-at-apply"), ini("sync-at-apply")];
+        let unrelated_later_file = ini("account-created-later");
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+
+        restore_legacy_components(&mut ops, &saved_files, (2560, 1440)).unwrap();
+
+        assert_eq!(
+            ops.calls,
+            [
+                LegacyCall::Restore(saved_files[0].clone()),
+                LegacyCall::Restore(saved_files[1].clone()),
+                LegacyCall::SetResolution((2560, 1440)),
+            ]
+        );
+        assert!(!ops
+            .calls
+            .contains(&LegacyCall::Restore(unrelated_later_file)));
+    }
+
+    #[test]
+    fn failed_pid_blocks_until_it_exits_then_allows_a_new_pid() {
+        let failed = fake_process(100);
+        let new_process = fake_process(200);
+        let mut guard = FailedPidGuard::default();
+
+        assert_eq!(
+            guard
+                .process_to_apply(std::slice::from_ref(&failed))
+                .unwrap()
+                .pid,
+            100
+        );
+        assert!(guard.record_failure(100));
+        assert!(guard
+            .process_to_apply(&[failed.clone(), new_process.clone()])
+            .is_none());
+        assert_eq!(
+            guard
+                .process_to_apply(std::slice::from_ref(&new_process))
+                .unwrap()
+                .pid,
+            200
+        );
+    }
+
+    #[test]
+    fn failed_pid_only_causes_one_attempt_and_one_error_event() {
+        let process = fake_process(100);
+        let mut guard = FailedPidGuard::default();
+        let mut attempts = 0;
+        let mut errors = 0;
+
+        for _ in 0..5 {
+            if let Some(process) = guard.process_to_apply(std::slice::from_ref(&process)) {
+                attempts += 1;
+                if guard.record_failure(process.pid) {
+                    errors += 1;
+                }
+            }
+        }
+
+        assert_eq!(attempts, 1);
+        assert_eq!(errors, 1);
+    }
+
+    #[test]
+    fn resolution_restore_is_attempted_when_config_restore_fails() {
+        let file = ini("locked");
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+        ops.restore_errors
+            .insert(file.clone(), "配置文件仍被占用".to_string());
+
+        let result = restore_legacy_components(&mut ops, &[file], (2560, 1440));
+
         assert!(result.is_err());
-        assert_eq!(restored_resolution, Some((2560, 1440)));
+        assert!(ops.calls.contains(&LegacyCall::SetResolution((2560, 1440))));
     }
 
     #[test]
