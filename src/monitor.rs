@@ -108,6 +108,7 @@ where
         Ok(Some(res)) => cb(MonitorEvent::Restored { res }),
         Ok(None) => {}
         Err(error) => {
+            log::error!("启动时恢复旧自动拉伸状态失败: {error:#}");
             cb(MonitorEvent::Error(format_restore_failed(
                 monitor_language(&cfg),
                 &error,
@@ -196,6 +197,7 @@ where
                 }
                 Err(e) => {
                     if failed_pid.record_failure(process.pid) {
+                        log::error!("VALORANT PID {} 自动应用拉伸配置失败: {e:#}", process.pid);
                         cb(MonitorEvent::Error(format_apply_failed(
                             monitor_language(&cfg),
                             &e,
@@ -280,6 +282,7 @@ fn restore_applied<F>(
     ) {
         Ok(res) => cb(MonitorEvent::Restored { res }),
         Err(e) => {
+            log::error!("自动拉伸恢复失败（{context:?}）: {e:#}");
             let msg = match context {
                 RestoreContext::GameExited => format_restore_failed(monitor_language(cfg), &e),
                 RestoreContext::Cleanup => format_cleanup_failed(monitor_language(cfg), &e),
@@ -389,11 +392,15 @@ fn format_missing_config_root(lang: Language, region: GameRegion) -> String {
 }
 
 fn format_apply_failed(lang: Language, err: &anyhow::Error) -> String {
-    i18n::tr(lang, "monitor.apply_failed", &[format!("{err:#}")])
+    let detail = config::format_config_error_for_user(err)
+        .map(|message| format!("{message}\n当前状态：{}", err))
+        .unwrap_or_else(|| format!("{err:#}"));
+    i18n::tr(lang, "monitor.apply_failed", &[detail])
 }
 
 fn format_restore_failed(lang: Language, err: &anyhow::Error) -> String {
-    i18n::tr(lang, "monitor.restore_failed", &[err.to_string()])
+    let detail = config::format_config_error_for_user(err).unwrap_or_else(|| format!("{err:#}"));
+    i18n::tr(lang, "monitor.restore_failed", &[detail])
 }
 
 fn format_exit_watch_failed(lang: Language, err: &anyhow::Error) -> String {
@@ -401,7 +408,8 @@ fn format_exit_watch_failed(lang: Language, err: &anyhow::Error) -> String {
 }
 
 fn format_cleanup_failed(lang: Language, err: &anyhow::Error) -> String {
-    i18n::tr(lang, "monitor.cleanup_failed", &[err.to_string()])
+    let detail = config::format_config_error_for_user(err).unwrap_or_else(|| format!("{err:#}"));
+    i18n::tr(lang, "monitor.cleanup_failed", &[detail])
 }
 
 fn region_name(lang: Language, region: GameRegion) -> String {
@@ -529,7 +537,7 @@ fn apply_legacy_components<Ops: LegacyRouteOps>(
         }
         attempted_files.push(file.clone());
         if let Err(error) = ops.apply_ini(file, &resolution_config) {
-            let apply_error = anyhow::anyhow!("应用 ini {} 失败: {error:#}", file.display());
+            let apply_error = error.context(format!("应用 ini {} 失败", file.display()));
             return Err(compensate_apply_failure(
                 ops,
                 &attempted_files,
@@ -584,20 +592,18 @@ fn compensate_apply_failure<Ops: LegacyRouteOps>(
 ) -> anyhow::Error {
     match restore_legacy_components(ops, files, from_res) {
         Ok(_) => match ops.finish_recovery(transaction_id) {
-            Ok(()) => anyhow::anyhow!(
-                "{apply_error:#}；已自动恢复所有已尝试的 ini，并将桌面分辨率恢复到 {}x{}",
-                from_res.0,
-                from_res.1
-            ),
-            Err(finish_error) => anyhow::anyhow!(
-                "{apply_error:#}；外部状态已恢复到 {}x{}，但清理恢复 journal 失败: {finish_error:#}。请关闭 VALORANT 后重新启动 ValStretch 再次确认恢复，请勿手动删除 journal",
-                from_res.0,
-                from_res.1
-            ),
+            Ok(()) => apply_error.context(format!(
+                "已自动恢复所有已尝试的配置文件，并将桌面分辨率恢复到 {}x{}",
+                from_res.0, from_res.1
+            )),
+            Err(finish_error) => apply_error.context(format!(
+                "配置文件和桌面分辨率已恢复到 {}x{}，但清理恢复记录失败：{finish_error:#}。请完全退出 VALORANT 后重新启动 ValStretch 再次确认恢复；请勿删除恢复记录",
+                from_res.0, from_res.1
+            )),
         },
-        Err(restore_error) => {
-            anyhow::anyhow!("{apply_error:#}；自动恢复未完整完成: {restore_error:#}")
-        }
+        Err(restore_error) => apply_error.context(format!(
+            "自动恢复未完整完成：{restore_error:#}。请完全退出 VALORANT，按错误中列出的配置文件和桌面分辨率逐项处理，然后重新启动 ValStretch 重试；请勿删除 .valbak 或恢复记录"
+        )),
     }
 }
 
@@ -655,6 +661,7 @@ mod tests {
         mark_recovery_error: Option<String>,
         mark_ini_error: Option<String>,
         finish_recovery_error: Option<String>,
+        use_real_config_apply: bool,
     }
 
     impl FakeLegacyRouteOps {
@@ -670,6 +677,7 @@ mod tests {
                 mark_recovery_error: None,
                 mark_ini_error: None,
                 finish_recovery_error: None,
+                use_real_config_apply: false,
             }
         }
     }
@@ -683,8 +691,11 @@ mod tests {
             Ok(self.current_res)
         }
 
-        fn apply_ini(&mut self, path: &Path, _config: &ResolutionConfig) -> anyhow::Result<()> {
+        fn apply_ini(&mut self, path: &Path, config: &ResolutionConfig) -> anyhow::Result<()> {
             self.calls.push(LegacyCall::Apply(path.to_path_buf()));
+            if self.use_real_config_apply {
+                return config::apply_with_backup(path, config);
+            }
             if let Some(error) = self.apply_errors.get(path) {
                 anyhow::bail!(error.clone());
             }
@@ -745,6 +756,78 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn automatic_apply_preserves_structured_read_only_guidance_after_compensation() {
+        let root = temp_dir("structured_read_only");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("GameUserSettings.ini");
+        fs::write(&file, "[/Script/Engine.GameUserSettings]\n").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+        let mut ops = FakeLegacyRouteOps::new((2560, 1440));
+        ops.use_real_config_apply = true;
+
+        let error = apply_legacy_components(&mut ops, vec![file.clone()], (1440, 1080))
+            .expect_err("read-only config must fail before display switching");
+        let message = format_apply_failed(Language::ZhCn, &error);
+
+        assert!(message.contains("需要处理：\n- 配置文件："));
+        assert!(message.contains("原因：配置文件带有“只读”属性。"));
+        assert!(message.contains("当前状态：已自动恢复"));
+        assert!(!message.contains("备份或改写 ini"));
+        assert!(message.contains(&file.display().to_string()));
+
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
+        {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+        }
+        fs::set_permissions(&file, permissions).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn automatic_restore_formats_read_only_failure_without_the_raw_error_chain() {
+        let root = temp_dir("structured_restore_read_only");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("GameUserSettings.ini");
+        fs::write(&file, "current").unwrap();
+        fs::write(config::backup_path(&file), "original").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+
+        let error = config::restore_backup(&file).unwrap_err();
+        let message = format_restore_failed(Language::ZhCn, &error);
+
+        assert!(message.contains("游戏退出后未能完整恢复"));
+        assert!(message.contains("需要处理：\n- 配置文件："));
+        assert!(message.contains("原因：配置文件带有“只读”属性。"));
+        assert!(!message.contains("旧 cfg/ini"));
+        assert!(message.contains(&file.display().to_string()));
+
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
+        {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+        }
+        fs::set_permissions(&file, permissions).unwrap();
+        let _ = fs::remove_dir_all(root);
     }
 
     fn ini(name: &str) -> PathBuf {
@@ -894,7 +977,7 @@ mod tests {
 
         let error = apply_legacy_components(&mut ops, files.to_vec(), (1440, 1080)).unwrap_err();
 
-        assert!(error.to_string().contains("active journal failure"));
+        assert!(format!("{error:#}").contains("active journal failure"));
         assert!(error.to_string().contains("已自动恢复"));
         assert_eq!(
             ops.calls,
@@ -954,7 +1037,7 @@ mod tests {
             expected.push(LegacyCall::SetResolution((2560, 1440)));
             expected.push(LegacyCall::FinishRecovery("test-transaction".to_string()));
             assert_eq!(ops.calls, expected);
-            assert!(error.to_string().contains("已自动恢复所有已尝试的 ini"));
+            assert!(error.to_string().contains("已自动恢复所有已尝试的配置文件"));
         }
     }
 
@@ -988,7 +1071,7 @@ mod tests {
                 LegacyCall::FinishRecovery("test-transaction".to_string()),
             ]
         );
-        assert!(error.to_string().contains("target resolution failure"));
+        assert!(format!("{error:#}").contains("target resolution failure"));
         assert!(error.to_string().contains("已自动恢复"));
     }
 
@@ -1009,7 +1092,7 @@ mod tests {
                 LegacyCall::SetResolution((2560, 1440)),
             ]
         );
-        assert!(error.to_string().contains("injected restore failure"));
+        assert!(format!("{error:#}").contains("injected restore failure"));
     }
 
     #[test]
@@ -1030,7 +1113,7 @@ mod tests {
         );
 
         let error = apply_legacy_components(&mut ops, files.to_vec(), (1440, 1080)).unwrap_err();
-        let message = error.to_string();
+        let message = format!("{error:#}");
 
         assert!(message.contains("injected target failure"));
         assert!(message.contains("injected first ini restore failure"));

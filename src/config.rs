@@ -2,6 +2,7 @@
 //!
 //! 这一模块是纯逻辑、跨平台的，便于在任何系统上做单元测试。
 
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -62,6 +63,140 @@ pub struct MonitorAutoConfigReport {
     pub status: MonitorAutoConfigStatus,
     pub files: Vec<PathBuf>,
     pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigPathAccessIssue {
+    FileReadOnly,
+    DirectoryReadOnly,
+    FileAndDirectoryReadOnly,
+    PermissionDenied,
+    OtherFailure,
+}
+
+#[derive(Debug)]
+struct ConfigPathAccessError {
+    file: PathBuf,
+    directory: PathBuf,
+    issue: ConfigPathAccessIssue,
+    operation: Option<String>,
+    technical_detail: Option<String>,
+}
+
+impl fmt::Display for ConfigPathAccessError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.issue {
+            ConfigPathAccessIssue::FileReadOnly => write!(
+                formatter,
+                "配置文件为只读，无法修改；请取消“只读”属性后重试: {}",
+                self.file.display()
+            ),
+            ConfigPathAccessIssue::DirectoryReadOnly => write!(
+                formatter,
+                "配置文件所在目录为只读，无法创建临时文件或替换配置；请取消该目录的“只读”属性后重试: {}",
+                self.directory.display()
+            ),
+            ConfigPathAccessIssue::FileAndDirectoryReadOnly => write!(
+                formatter,
+                "配置文件和所在目录均为只读，无法修改配置；请取消两者的“只读”属性后重试: 文件 {}；目录 {}",
+                self.file.display(),
+                self.directory.display()
+            ),
+            ConfigPathAccessIssue::PermissionDenied => write!(
+                formatter,
+                "{} {} 时被 Windows 拒绝访问: {}",
+                self.operation.as_deref().unwrap_or("访问配置文件"),
+                self.file.display(),
+                self.technical_detail.as_deref().unwrap_or("权限不足")
+            ),
+            ConfigPathAccessIssue::OtherFailure => write!(
+                formatter,
+                "{} {} 失败: {}",
+                self.operation.as_deref().unwrap_or("访问配置文件"),
+                self.file.display(),
+                self.technical_detail.as_deref().unwrap_or("未知错误")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ConfigPathAccessError {}
+
+/// 把配置路径访问错误转换为适合 Toast/UI 的分层文案。
+///
+/// 完整的 `anyhow` 错误链仍应写入运行日志；这里仅提取用户需要处理的对象、原因和步骤，
+/// 避免把调用层级和回滚细节挤在同一段文字里。
+pub fn format_config_error_for_user(error: &anyhow::Error) -> Option<String> {
+    let access = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ConfigPathAccessError>())?;
+    let reason = match access.issue {
+        ConfigPathAccessIssue::FileReadOnly => "配置文件带有“只读”属性。",
+        ConfigPathAccessIssue::DirectoryReadOnly => "配置文件所在目录带有“只读”属性。",
+        ConfigPathAccessIssue::FileAndDirectoryReadOnly => "配置文件和所在目录都带有“只读”属性。",
+        ConfigPathAccessIssue::PermissionDenied => "Windows 拒绝访问该配置文件或所在目录。",
+        ConfigPathAccessIssue::OtherFailure => "ValStretch 未能完成配置文件操作。",
+    };
+    let mut message = format!("需要处理：\n- 配置文件：{}", access.file.display());
+    if access.issue != ConfigPathAccessIssue::FileReadOnly {
+        message.push_str(&format!("\n- 所在目录：{}", access.directory.display()));
+    }
+    let second_step = match access.issue {
+        ConfigPathAccessIssue::FileReadOnly
+        | ConfigPathAccessIssue::DirectoryReadOnly
+        | ConfigPathAccessIssue::FileAndDirectoryReadOnly => {
+            "在资源管理器中打开上面列出的对象，在“属性”中取消“只读”。"
+        }
+        ConfigPathAccessIssue::PermissionDenied | ConfigPathAccessIssue::OtherFailure => {
+            "确认当前 Windows 用户的写入权限允许修改上面列出的对象，并检查磁盘剩余空间。"
+        }
+    };
+    message.push_str(&format!(
+        "\n原因：{reason}\n处理步骤：\n1. 完全退出 VALORANT 和 Riot Client。\n2. {second_step}\n3. 若仍失败，请确认安全软件或同步软件没有锁定该文件；不要给整个游戏目录开放“所有人”完全控制权限。\n技术详情：{access}"
+    ));
+    Some(message)
+}
+
+fn config_path_operation_error(
+    path: &Path,
+    operation: impl Into<String>,
+    error: &anyhow::Error,
+) -> ConfigPathAccessError {
+    let issue = if error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<io::Error>())
+        .any(|error| error.kind() == io::ErrorKind::PermissionDenied)
+    {
+        ConfigPathAccessIssue::PermissionDenied
+    } else {
+        ConfigPathAccessIssue::OtherFailure
+    };
+    ConfigPathAccessError {
+        file: path.to_path_buf(),
+        directory: path.parent().unwrap_or(path).to_path_buf(),
+        issue,
+        operation: Some(operation.into()),
+        technical_detail: Some(format!("{error:#}")),
+    }
+}
+
+fn config_path_io_error(
+    path: &Path,
+    operation: impl Into<String>,
+    error: io::Error,
+) -> ConfigPathAccessError {
+    let issue = if error.kind() == io::ErrorKind::PermissionDenied {
+        ConfigPathAccessIssue::PermissionDenied
+    } else {
+        ConfigPathAccessIssue::OtherFailure
+    };
+    ConfigPathAccessError {
+        file: path.to_path_buf(),
+        directory: path.parent().unwrap_or(path).to_path_buf(),
+        issue,
+        operation: Some(operation.into()),
+        technical_detail: Some(error.to_string()),
+    }
 }
 
 impl MonitorAutoConfigReport {
@@ -597,8 +732,8 @@ where
 {
     let mut changes = Vec::with_capacity(files.len());
     for path in files {
-        let original =
-            fs::read_to_string(path).with_context(|| format!("读取 {} 失败", path.display()))?;
+        let original = fs::read_to_string(path)
+            .map_err(|error| config_path_io_error(path, "读取配置文件", error))?;
         let repaired = repair_monitor_auto_content(&original)
             .with_context(|| format!("生成 {} 的合规配置失败", path.display()))?;
         changes.push((path.clone(), original, repaired));
@@ -606,7 +741,7 @@ where
 
     for (path, original, repaired) in &changes {
         if original != repaired {
-            ensure_config_path_writable(path)?;
+            ensure_config_path_writable(path, true)?;
         }
     }
 
@@ -616,6 +751,11 @@ where
             continue;
         }
         if let Err(write_error) = write(path, repaired) {
+            let write_error = anyhow::Error::new(config_path_operation_error(
+                path,
+                "写入配置文件",
+                &write_error,
+            ));
             let mut rollback_errors = Vec::new();
             for written_index in written.into_iter().rev() {
                 let (written_path, written_original, _) = &changes[written_index];
@@ -628,45 +768,57 @@ where
                 return Err(write_error)
                     .with_context(|| format!("写入 {} 失败；此前修改已回滚", path.display()));
             }
-            bail!(
-                "写入 {} 失败: {write_error:#}\n{}",
-                path.display(),
-                rollback_errors.join("\n")
-            );
+            return Err(write_error).with_context(|| {
+                format!(
+                    "写入 {} 失败，且此前修改未能全部回滚：{}",
+                    path.display(),
+                    rollback_errors.join("；")
+                )
+            });
         }
         written.push(change_index);
     }
     Ok(())
 }
 
-fn ensure_config_path_writable(path: &Path) -> Result<()> {
+fn ensure_config_path_writable(path: &Path, require_directory_write: bool) -> Result<()> {
     let file_readonly = fs::metadata(path)
-        .with_context(|| format!("读取配置文件属性失败: {}", path.display()))?
+        .map_err(|error| config_path_io_error(path, "读取配置文件属性", error))?
         .permissions()
         .readonly();
     let directory = path
         .parent()
         .with_context(|| format!("配置文件没有所在目录: {}", path.display()))?;
-    let directory_readonly = fs::metadata(directory)
-        .with_context(|| format!("读取配置目录属性失败: {}", directory.display()))?
-        .permissions()
-        .readonly();
+    let directory_readonly = if require_directory_write {
+        fs::metadata(directory)
+            .map_err(|error| {
+                config_path_io_error(
+                    path,
+                    format!("读取配置目录属性（{}）", directory.display()),
+                    error,
+                )
+            })?
+            .permissions()
+            .readonly()
+    } else {
+        false
+    };
 
-    match (file_readonly, directory_readonly) {
-        (true, true) => bail!(
-            "配置文件和所在目录均为只读，无法修改配置；请取消两者的“只读”属性后重试: 文件 {}；目录 {}",
-            path.display(),
-            directory.display()
-        ),
-        (true, false) => bail!(
-            "配置文件为只读，无法修改；请取消“只读”属性后重试: {}",
-            path.display()
-        ),
-        (false, true) => bail!(
-            "配置文件所在目录为只读，无法创建临时文件或替换配置；请取消该目录的“只读”属性后重试: {}",
-            directory.display()
-        ),
-        (false, false) => {}
+    let issue = match (file_readonly, directory_readonly) {
+        (true, true) => Some(ConfigPathAccessIssue::FileAndDirectoryReadOnly),
+        (true, false) => Some(ConfigPathAccessIssue::FileReadOnly),
+        (false, true) => Some(ConfigPathAccessIssue::DirectoryReadOnly),
+        (false, false) => None,
+    };
+    if let Some(issue) = issue {
+        return Err(ConfigPathAccessError {
+            file: path.to_path_buf(),
+            directory: directory.to_path_buf(),
+            issue,
+            operation: None,
+            technical_detail: None,
+        }
+        .into());
     }
     Ok(())
 }
@@ -810,12 +962,13 @@ pub fn create_backup(ini: &Path) -> io::Result<bool> {
 }
 
 /// 从备份还原原始配置。备份不存在时返回 `Ok(false)`。
-pub fn restore_backup(ini: &Path) -> io::Result<bool> {
+pub fn restore_backup(ini: &Path) -> Result<bool> {
     let bak = backup_path(ini);
     if !bak.is_file() {
         return Ok(false);
     }
-    fs::copy(&bak, ini)?;
+    ensure_config_path_writable(ini, false)?;
+    fs::copy(&bak, ini).map_err(|error| config_path_io_error(ini, "从备份恢复配置", error))?;
     Ok(true)
 }
 
@@ -827,9 +980,13 @@ pub fn apply_to_file(ini: &Path, cfg: &ResolutionConfig) -> io::Result<()> {
 }
 
 /// 对单个 ini 先备份（保留最早的原始配置）再改写为拉伸配置。
-pub fn apply_with_backup(ini: &Path, cfg: &ResolutionConfig) -> io::Result<()> {
-    create_backup(ini)?;
-    apply_to_file(ini, cfg)
+pub fn apply_with_backup(ini: &Path, cfg: &ResolutionConfig) -> Result<()> {
+    // 直接改写现有 ini 只需要文件可写；若备份创建受目录 ACL、安全软件或磁盘状态阻止，
+    // 让真实 I/O 错误进入统一的 PermissionDenied/OtherFailure 分类，避免仅凭目录属性误判。
+    ensure_config_path_writable(ini, false)?;
+    create_backup(ini).map_err(|error| config_path_io_error(ini, "创建原始配置备份", error))?;
+    apply_to_file(ini, cfg).map_err(|error| config_path_io_error(ini, "写入拉伸配置", error))?;
+    Ok(())
 }
 
 /// 纯函数：把一段 ini 文本改写成“真实拉伸”配置。
@@ -1550,14 +1707,95 @@ mod tests {
 
         let error = repair_monitor_auto_config_files(&base, GameRegion::Intl).unwrap_err();
         let detail = format!("{error:#}");
+        let user_message = format_config_error_for_user(&error)
+            .expect("read-only config errors must have a dedicated user-facing message");
 
         assert!(detail.contains("配置文件为只读，无法修改"));
         assert!(detail.contains("取消“只读”属性后重试"));
         assert!(detail.contains(&ini.display().to_string()));
+        assert!(user_message.starts_with("需要处理：\n- 配置文件："));
+        assert!(user_message.contains("\n原因：配置文件带有“只读”属性。"));
+        assert!(user_message.contains("\n处理步骤："));
+        assert!(user_message.contains("\n技术详情："));
+        assert!(user_message.contains(&ini.display().to_string()));
         assert_eq!(fs::read_to_string(&ini).unwrap(), MONITOR_AUTO_SAMPLE_LF);
         assert!(fs::metadata(&ini).unwrap().permissions().readonly());
 
         make_test_file_writable(&ini);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn manual_apply_read_only_config_uses_the_same_structured_message() {
+        let base = temp_dir("manual_apply_read_only");
+        fs::create_dir_all(&base).unwrap();
+        let ini = base.join("GameUserSettings.ini");
+        fs::write(&ini, "[/Script/Engine.GameUserSettings]\n").unwrap();
+        let mut permissions = fs::metadata(&ini).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&ini, permissions).unwrap();
+
+        let error = apply_with_backup(&ini, &ResolutionConfig::new(1440, 1080)).unwrap_err();
+        let error = anyhow::Error::from(error);
+        let user_message = format_config_error_for_user(&error)
+            .expect("manual and automatic config writes must share access guidance");
+
+        assert!(user_message.starts_with("需要处理：\n- 配置文件："));
+        assert!(user_message.contains("原因：配置文件带有“只读”属性。"));
+        assert!(user_message.contains("完全退出 VALORANT 和 Riot Client"));
+        assert!(user_message.contains(&ini.display().to_string()));
+        assert!(!backup_path(&ini).exists());
+
+        make_test_file_writable(&ini);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restoring_a_read_only_config_uses_the_same_structured_message() {
+        let base = temp_dir("restore_read_only");
+        fs::create_dir_all(&base).unwrap();
+        let ini = base.join("GameUserSettings.ini");
+        fs::write(&ini, "current").unwrap();
+        fs::write(backup_path(&ini), "original").unwrap();
+        let mut permissions = fs::metadata(&ini).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&ini, permissions).unwrap();
+
+        let error = restore_backup(&ini).unwrap_err();
+        let error = anyhow::Error::from(error);
+        let user_message = format_config_error_for_user(&error)
+            .expect("config restore failures must share the access guidance");
+
+        assert!(user_message.contains(&format!("- 配置文件：{}", ini.display())));
+        assert!(user_message.contains("原因：配置文件带有“只读”属性。"));
+        assert!(user_message.contains("处理步骤："));
+        assert_eq!(fs::read_to_string(&ini).unwrap(), "current");
+
+        make_test_file_writable(&ini);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn permission_denied_while_writing_names_the_file_and_separates_the_reason() {
+        let base = temp_dir("monitor_auto_permission_denied");
+        fs::create_dir_all(&base).unwrap();
+        let ini = base.join("GameUserSettings.ini");
+        fs::write(&ini, MONITOR_AUTO_SAMPLE_LF).unwrap();
+
+        let error = repair_monitor_auto_files_with(&[ini.clone()], |_path, _content| {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected access denied").into())
+        })
+        .unwrap_err();
+        let user_message = format_config_error_for_user(&error)
+            .expect("permission-denied config writes must have dedicated guidance");
+
+        assert!(user_message.contains(&format!("- 配置文件：{}", ini.display())));
+        assert!(user_message.contains("原因：Windows 拒绝访问该配置文件或所在目录。"));
+        assert!(user_message.contains("当前 Windows 用户的写入权限"));
+        assert!(user_message.contains("安全软件或同步软件"));
+        assert!(user_message.contains("技术详情："));
+        assert!(user_message.contains("injected access denied"));
+
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1574,11 +1812,18 @@ mod tests {
 
         let error = repair_monitor_auto_config_files(&base, GameRegion::Intl).unwrap_err();
         let detail = format!("{error:#}");
+        let user_message = format_config_error_for_user(&error)
+            .expect("read-only config directory errors must have a dedicated user-facing message");
 
         assert!(detail.contains("配置文件所在目录为只读"));
         assert!(detail.contains("无法创建临时文件或替换配置"));
         assert!(detail.contains("取消该目录的“只读”属性后重试"));
         assert!(detail.contains(&directory.display().to_string()));
+        assert!(user_message.starts_with("需要处理：\n- 配置文件："));
+        assert!(user_message.contains(&format!("\n- 所在目录：{}", directory.display())));
+        assert!(user_message.contains("\n原因：配置文件所在目录带有“只读”属性。"));
+        assert!(user_message.contains("\n处理步骤："));
+        assert!(user_message.contains("\n技术详情："));
         assert_eq!(fs::read_to_string(&ini).unwrap(), MONITOR_AUTO_SAMPLE_LF);
         assert!(!fs::metadata(&ini).unwrap().permissions().readonly());
 
@@ -1602,11 +1847,16 @@ mod tests {
 
         let error = repair_monitor_auto_config_files(&base, GameRegion::Intl).unwrap_err();
         let detail = format!("{error:#}");
+        let user_message = format_config_error_for_user(&error)
+            .expect("combined read-only errors must have a dedicated user-facing message");
 
         assert!(detail.contains("配置文件和所在目录均为只读"));
         assert!(detail.contains("取消两者的“只读”属性后重试"));
         assert!(detail.contains(&ini.display().to_string()));
         assert!(detail.contains(&directory.display().to_string()));
+        assert!(user_message.contains("原因：配置文件和所在目录都带有“只读”属性。"));
+        assert!(user_message.contains(&format!("- 配置文件：{}", ini.display())));
+        assert!(user_message.contains(&format!("- 所在目录：{}", directory.display())));
         assert_eq!(fs::read_to_string(&ini).unwrap(), MONITOR_AUTO_SAMPLE_LF);
 
         make_test_file_writable(&ini);

@@ -95,7 +95,7 @@
 
 1. 精确应用 `1280x882`。
 2. 等待游戏窗口客户区连续三次采用 `1280x882`。
-3. 执行 `DwmFlush` 并重新确认 Windows 当前模式。
+3. 尝试执行 `DwmFlush` 并重新确认 Windows 当前模式；禁用 Monitor 后的 `DWM_E_COMPOSITIONDISABLED (0x80263001)` 仅记录诊断警告。
 4. 经过可取消的停留时间后切换最终目标。
 
 对应实现位于 [`monitor_disable_auto.rs`](../src/monitor_disable_auto.rs#L740) 和 [`monitor_disable_auto.rs`](../src/monitor_disable_auto.rs#L848)。因此替代方案必须同时解决“隐藏原生能力”和“促使游戏采用目标尺寸”，不能只完成其中一项。

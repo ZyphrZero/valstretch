@@ -1321,10 +1321,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             let mut ok = 0usize;
+            let mut first_write_failure = None;
             for f in &files {
                 match config::apply_with_backup(f, &res) {
                     Ok(()) => ok += 1,
-                    Err(e) => push_log(&ui, &format_write_failed(&ui, &e)),
+                    Err(e) => {
+                        log::error!("手动写入 VALORANT 配置失败（{}）: {e:#}", f.display());
+                        let message = format_write_failed(&ui, &e);
+                        push_log(&ui, &message);
+                        first_write_failure.get_or_insert(message);
+                    }
                 }
             }
             push_log(&ui, &format_apply_config_done(&ui, w, h, ok, files.len()));
@@ -1336,25 +1342,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_original_res(spaced_res(cur.0, cur.1));
                 }
             }
-            match display::set_resolution(w, h) {
+            let resolution_switch_failure = match display::set_resolution(w, h) {
                 Ok(()) => {
                     push_log(&ui, &format_resolution_switched(&ui, w, h));
                     ui.set_current_res(spaced_res(w, h));
-                    set_status(
-                        &ui,
-                        &t(&ui, "runtime.apply_status_success"),
-                        ToastKind::Success,
-                    );
+                    None
                 }
                 Err(e) => {
-                    push_log(&ui, &format_resolution_switch_failed(&ui, &e));
-                    set_status(
-                        &ui,
-                        &t(&ui, "runtime.apply_status_resolution_failed"),
-                        ToastKind::Error,
-                    );
+                    let message = format_resolution_switch_failed(&ui, &e);
+                    push_log(&ui, &message);
+                    Some(message)
                 }
-            }
+            };
 
             // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
             match scaling::apply_fullscreen_scaling() {
@@ -1369,6 +1368,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             save_settings(&ui);
+            match (first_write_failure, resolution_switch_failure) {
+                (None, None) => set_status(
+                    &ui,
+                    &t(&ui, "runtime.apply_status_success"),
+                    ToastKind::Success,
+                ),
+                (Some(config_error), None) => set_status(
+                    &ui,
+                    &format!(
+                        "{config_error}\n当前状态：{}",
+                        format_resolution_switched(&ui, w, h)
+                    ),
+                    ToastKind::Error,
+                ),
+                (None, Some(resolution_error)) => {
+                    set_status(&ui, &resolution_error, ToastKind::Error)
+                }
+                (Some(config_error), Some(resolution_error)) => set_status(
+                    &ui,
+                    &format!("{config_error}\n{resolution_error}"),
+                    ToastKind::Error,
+                ),
+            }
         });
     }
 
@@ -1391,30 +1413,64 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut ok = 0usize;
             let mut missing = 0usize;
+            let mut first_restore_failure = None;
             for f in &files {
                 match config::restore_backup(f) {
                     Ok(true) => ok += 1,
                     Ok(false) => missing += 1,
-                    Err(e) => push_log(&ui, &format_restore_failed(&ui, &e)),
+                    Err(e) => {
+                        log::error!("手动恢复 VALORANT 配置失败（{}）: {e:#}", f.display());
+                        let message = format_restore_failed(&ui, &e);
+                        push_log(&ui, &message);
+                        first_restore_failure.get_or_insert(message);
+                    }
                 }
             }
             push_log(&ui, &format_restore_done(&ui, ok, missing));
 
             // 切回应用前的桌面分辨率。
-            if let Some((w, h)) = saved_res.borrow_mut().take() {
+            let mut resolution_restore_success = None;
+            let mut resolution_restore_failure = None;
+            let original_resolution = *saved_res.borrow();
+            if let Some((w, h)) = original_resolution {
                 match display::set_resolution(w, h) {
                     Ok(()) => {
-                        push_log(&ui, &format_resolution_restored(&ui, w, h));
+                        let message = format_resolution_restored(&ui, w, h);
+                        push_log(&ui, &message);
                         ui.set_current_res(spaced_res(w, h));
+                        *saved_res.borrow_mut() = None;
+                        resolution_restore_success = Some(message);
                     }
-                    Err(e) => push_log(&ui, &format_resolution_restore_failed(&ui, &e)),
+                    Err(e) => {
+                        let message = format_resolution_restore_failed(&ui, &e);
+                        push_log(&ui, &message);
+                        resolution_restore_failure = Some(message);
+                    }
                 }
             }
-            set_status(
-                &ui,
-                &t(&ui, "runtime.restore_status_success"),
-                ToastKind::Success,
-            );
+
+            match (first_restore_failure, resolution_restore_failure) {
+                (None, None) => set_status(
+                    &ui,
+                    &t(&ui, "runtime.restore_status_success"),
+                    ToastKind::Success,
+                ),
+                (Some(config_error), None) => {
+                    let message = resolution_restore_success
+                        .map_or(config_error.clone(), |status| {
+                            format!("{config_error}\n当前状态：{status}")
+                        });
+                    set_status(&ui, &message, ToastKind::Error);
+                }
+                (None, Some(resolution_error)) => {
+                    set_status(&ui, &resolution_error, ToastKind::Error)
+                }
+                (Some(config_error), Some(resolution_error)) => set_status(
+                    &ui,
+                    &format!("{config_error}\n{resolution_error}"),
+                    ToastKind::Error,
+                ),
+            }
         });
     }
 
@@ -3142,38 +3198,37 @@ fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
         "monitor_auto.guide_missing"
     };
     ui.set_monitor_auto_guide_status_key(key.into());
-    let target_valid = !target_mode_id.is_empty()
-        && catalog.modes.iter().any(|mode| {
-            mode.id == target_mode_id
-                && driver_modes::is_monitor_auto_target_eligible(mode.width, mode.height)
-        });
+    let target_mode = catalog.modes.iter().find(|mode| {
+        !target_mode_id.is_empty()
+            && mode.id == target_mode_id
+            && driver_modes::is_monitor_auto_target_eligible(mode.width, mode.height)
+    });
+    let target_valid = target_mode.is_some();
     if !target_valid && !target_mode_id.is_empty() {
         ui.set_monitor_auto_target_mode_id("".into());
     }
+    let target_label = target_mode.map(driver_mode_label).unwrap_or_default();
     ui.set_monitor_auto_target_valid(target_valid);
+    ui.set_monitor_auto_target_label(target_label.into());
     let rows = catalog
         .modes
         .iter()
         .enumerate()
-        .map(|(index, mode)| {
-            let refresh_hz =
-                f64::from(mode.refresh_numerator) / f64::from(mode.refresh_denominator);
-            DriverModeRow {
-                id: mode.id.clone().into(),
-                label: format!("{}×{} · {:.0}Hz", mode.width, mode.height, refresh_hz).into(),
-                hotkey_label: "".into(),
-                hotkey_bound: false,
-                order_index: index as i32,
-                owned: mode.owned_by_valstretch,
-                registered_existing: mode.registered_existing,
-                active: mode.is_active_on(&catalog.target),
-                auto_target_eligible: driver_modes::is_monitor_auto_target_eligible(
-                    mode.width,
-                    mode.height,
-                ),
-                auto_target: mode.id == target_mode_id
-                    && driver_modes::is_monitor_auto_target_eligible(mode.width, mode.height),
-            }
+        .map(|(index, mode)| DriverModeRow {
+            id: mode.id.clone().into(),
+            label: driver_mode_label(mode).into(),
+            hotkey_label: "".into(),
+            hotkey_bound: false,
+            order_index: index as i32,
+            owned: mode.owned_by_valstretch,
+            registered_existing: mode.registered_existing,
+            active: mode.is_active_on(&catalog.target),
+            auto_target_eligible: driver_modes::is_monitor_auto_target_eligible(
+                mode.width,
+                mode.height,
+            ),
+            auto_target: mode.id == target_mode_id
+                && driver_modes::is_monitor_auto_target_eligible(mode.width, mode.height),
         })
         .collect::<Vec<_>>();
     log::debug!(
@@ -3195,13 +3250,23 @@ fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {
 fn refresh_driver_mode_target_rows(ui: &AppWindow) {
     let target = ui.get_monitor_auto_target_mode_id().to_string();
     let mut valid = false;
+    let mut target_label = String::new();
     let mut rows = ui.get_driver_mode_rows().iter().collect::<Vec<_>>();
     for row in &mut rows {
         row.auto_target = row.auto_target_eligible && row.id.as_str() == target;
         valid |= row.auto_target;
+        if row.auto_target {
+            target_label = row.label.to_string();
+        }
     }
     ui.set_monitor_auto_target_valid(valid && !target.is_empty());
+    ui.set_monitor_auto_target_label(target_label.into());
     ui.set_driver_mode_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+fn driver_mode_label(mode: &driver_modes::CustomModeDescriptor) -> String {
+    let refresh_hz = f64::from(mode.refresh_numerator) / f64::from(mode.refresh_denominator);
+    format!("{}×{} · {:.0}Hz", mode.width, mode.height, refresh_hz)
 }
 
 fn refresh_driver_hotkey_rows(ui: &AppWindow, driver_hotkey_state: &DriverHotkeyRuntime) {
@@ -4747,8 +4812,9 @@ fn format_validation_failed(ui: &AppWindow, err: &anyhow::Error) -> String {
     tr(ui, "runtime.validation_failed", [detail])
 }
 
-fn format_write_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String {
-    tr(ui, "runtime.write_failed", [err.to_string()])
+fn format_write_failed(ui: &AppWindow, err: &anyhow::Error) -> String {
+    let detail = config::format_config_error_for_user(err).unwrap_or_else(|| format!("{err:#}"));
+    tr(ui, "runtime.write_failed", [detail])
 }
 
 fn format_apply_config_done(
@@ -4877,8 +4943,9 @@ fn sync_amd_scaling_settings_to_ui(
     }
 }
 
-fn format_restore_failed(ui: &AppWindow, err: impl std::fmt::Display) -> String {
-    tr(ui, "runtime.restore_failed", [err.to_string()])
+fn format_restore_failed(ui: &AppWindow, err: &anyhow::Error) -> String {
+    let detail = config::format_config_error_for_user(err).unwrap_or_else(|| format!("{err:#}"));
+    tr(ui, "runtime.restore_failed", [detail])
 }
 
 fn format_restore_done(ui: &AppWindow, ok: usize, missing: usize) -> String {

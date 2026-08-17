@@ -118,7 +118,9 @@ mod imp {
             if ok.as_bool() {
                 Ok(mode)
             } else {
-                Err(anyhow!("EnumDisplaySettingsW 调用失败"))
+                Err(anyhow!(
+                    "Windows 未返回显示模式（EnumDisplaySettingsW 返回 FALSE）"
+                ))
             }
         }
     }
@@ -379,7 +381,7 @@ mod imp {
         snapshot.validate()?;
         let current = get_display_mode(&snapshot.gdi_device_name).with_context(|| {
             format!(
-                "读取 {} 当前显示模式失败；请确认显示器仍已连接并在 Windows“设置 > 系统 > 显示”中可见，确认后重新启动 ValStretch 以重试恢复",
+                "Windows 当前无法读取原来的显示器（标识：{}）的分辨率。请确认该显示器已连接并通电，并在 Windows“设置 > 系统 > 显示”中可见；若看不到，请在“设备管理器 > 监视器”中启用对应设备。完成后以管理员身份重新启动 ValStretch 以重试恢复",
                 snapshot.gdi_device_name
             )
         })?;

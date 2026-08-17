@@ -333,6 +333,7 @@ export component AppWindow inherits Window {
     in property <string> monitor-auto-guide-status-key: "monitor_auto.guide_missing";
     in property <bool> monitor-auto-guide-ready: false;
     in property <bool> monitor-auto-target-valid: false;
+    in property <string> monitor-auto-target-label;
     property <bool> monitor-auto-locked: root.resolution-route == 1 && root.auto-mode;
     property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;
     in property <string> driver-target-text: root.t("home.driver_target_unknown");
@@ -1420,19 +1421,30 @@ export component AppWindow inherits Window {
                         changed(i) => { root.monitor-auto-region = i; }
                     }
 
-                    if root.mode == 0: HorizontalLayout {
+                    if root.mode == 0: VerticalLayout {
                         x: 0px;
                         y: 142px;
                         width: 100%;
                         height: 32px;
-                        spacing: 4px;
+                        spacing: 2px;
                         Text {
                             text: root.t(root.monitor-auto-guide-status-key);
                             color: root.monitor-auto-guide-ready ? Theme.success : Theme.text-muted;
                             font-size: Theme.fs-tiny;
                             font-family: Theme.font-family;
                             vertical-alignment: center;
-                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.driver-mode-busy ? root.t("advanced.detecting")
+                                : root.monitor-auto-target-valid
+                                    ? root.ta("monitor_auto.target_status", [root.monitor-auto-target-label])
+                                    : root.t("monitor_auto.target_missing");
+                            color: root.driver-mode-busy ? Theme.text-muted
+                                : (root.monitor-auto-target-valid ? Theme.accent : Theme.warning);
+                            font-size: Theme.fs-tiny;
+                            font-family: Theme.font-family;
+                            vertical-alignment: center;
                             overflow: elide;
                         }
                     }

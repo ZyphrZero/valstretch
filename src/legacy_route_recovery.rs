@@ -159,7 +159,7 @@ fn restore_journal_with_ops<Ops: LegacyRecoveryOps>(
     let mut errors = Vec::new();
     journal.phase = LegacyRoutePhase::Restoring;
     if let Err(error) = save_journal_to_path(path, journal) {
-        errors.push(format!("写入 restoring journal 失败: {error:#}"));
+        errors.push(error.context("写入旧路线恢复记录的 restoring 阶段失败"));
     }
 
     let original = (journal.original_width, journal.original_height);
@@ -170,18 +170,19 @@ fn restore_journal_with_ops<Ops: LegacyRecoveryOps>(
         |ops, file| ops.restore_ini(file),
         |ops, resolution| ops.restore_resolution(resolution),
     ) {
-        errors.push(format!("{error:#}"));
+        errors.push(error);
     }
 
     if errors.is_empty() {
         JournalStore::new(path, "旧 cfg/ini 路线 journal").remove()?;
         Ok(original)
     } else {
-        bail!(
-            "旧 cfg/ini 路线恢复未完整完成，journal 已保留在 {}。请先关闭 VALORANT，按以下路径和显示错误修复文件权限、备份或桌面模式问题，然后重新启动 ValStretch 重试；请勿手动删除 journal：\n{}",
-            path.display(),
-            errors.join("\n")
-        )
+        Err(combine_recovery_errors(errors)).with_context(|| {
+            format!(
+                "旧 cfg/ini 路线恢复未完整完成，恢复记录已保留在 {}。请先完全退出 VALORANT，按提示修复配置文件或桌面分辨率问题，然后重新启动 ValStretch 重试；请勿删除恢复记录",
+                path.display()
+            )
+        })
     }
 }
 
@@ -204,25 +205,40 @@ where
 
     for file in files {
         if let Err(error) = restore_ini(ops, file) {
-            errors.push(format!(
-                "从 .valbak 恢复 ini {} 失败: {error:#}",
-                file.display()
-            ));
+            errors.push(error.context(format!("从 .valbak 恢复配置文件 {} 失败", file.display())));
         }
     }
 
     if let Err(error) = restore_resolution(ops, original) {
-        errors.push(format!(
-            "恢复主显示器桌面分辨率到 {}x{} 失败: {error:#}",
+        errors.push(error.context(format!(
+            "恢复主显示器桌面分辨率到 {}x{} 失败",
             original.0, original.1
-        ));
+        )));
     }
 
     if errors.is_empty() {
         Ok(original)
     } else {
-        bail!(errors.join("\n"))
+        Err(combine_recovery_errors(errors))
     }
+}
+
+fn combine_recovery_errors(mut errors: Vec<anyhow::Error>) -> anyhow::Error {
+    debug_assert!(!errors.is_empty());
+    let primary_index = errors
+        .iter()
+        .position(|error| config::format_config_error_for_user(error).is_some())
+        .unwrap_or(0);
+    let primary = errors.remove(primary_index);
+    if errors.is_empty() {
+        return primary;
+    }
+    let additional = errors
+        .iter()
+        .map(|error| format!("{error:#}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    primary.context(format!("其他恢复步骤也失败：\n{additional}"))
 }
 
 fn load_matching_journal(path: &Path, transaction_id: &str) -> Result<LegacyRouteJournal> {
@@ -413,6 +429,47 @@ mod tests {
     }
 
     #[test]
+    fn automatic_restore_preserves_structured_read_only_guidance() {
+        let path = test_path("structured-read-only");
+        let ini = sample_journal(&path).target_files.remove(0);
+        fs::create_dir_all(ini.parent().unwrap()).unwrap();
+        fs::write(&ini, "current").unwrap();
+        fs::write(config::backup_path(&ini), "original").unwrap();
+        let mut permissions = fs::metadata(&ini).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&ini, permissions).unwrap();
+
+        let error = restore_components_with(
+            &mut (),
+            std::slice::from_ref(&ini),
+            (2560, 1440),
+            |_ops, file| config::restore_backup(file).map(|_| ()),
+            |_ops, _resolution| Ok(()),
+        )
+        .expect_err("read-only target must prevent automatic config restore");
+        let user_message = config::format_config_error_for_user(&error)
+            .expect("automatic restore must preserve the typed config access cause");
+
+        assert!(user_message.contains(&format!("- 配置文件：{}", ini.display())));
+        assert!(user_message.contains("原因：配置文件带有“只读”属性。"));
+        assert!(format!("{error:#}").contains("从 .valbak 恢复"));
+
+        let mut permissions = fs::metadata(&ini).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
+        {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+        }
+        fs::set_permissions(&ini, permissions).unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn crash_restore_continues_after_ini_failure_and_keeps_journal() {
         let path = test_path("restore-errors");
         let mut journal = sample_journal(&path);
@@ -430,9 +487,10 @@ mod tests {
         ops.resolution_error = Some("display rejected mode".to_string());
 
         let error = restore_journal_with_ops(&path, &mut journal, &mut ops).unwrap_err();
+        let technical = format!("{error:#}");
 
-        assert!(error.to_string().contains("locked ini"));
-        assert!(error.to_string().contains("display rejected mode"));
+        assert!(technical.contains("locked ini"));
+        assert!(technical.contains("display rejected mode"));
         assert_eq!(
             ops.calls,
             [

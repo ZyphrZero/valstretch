@@ -80,6 +80,8 @@ WeGameApps\rail_apps\VALORANT(2001715)\live
 
 `.valbak` 永远保留第一次应用前的原始配置，而不是每次覆盖为上一次已拉伸状态。INI 已成功但桌面切换失败时，UI 必须明确说明部分成功，不能把整个操作显示为成功，也不能偷偷恢复 INI 来掩盖根因。
 
+配置文件写入前会统一检查文件和所需父目录的写入条件。只读、Windows 拒绝访问和其他 I/O 失败在 UI 中按「对象清单 / 原因 / 处理步骤 / 技术详情」分层展示；完整错误链单独写入日志。任一 INI 写入失败时，即使后续桌面分辨率切换成功，最终 Toast 仍保持错误状态，不得被成功提示覆盖。
+
 ### 改写字段
 
 `config::apply_stretched()` 在 ShooterGame 用户设置节中保证：
@@ -113,6 +115,8 @@ FullscreenMode=2
 
 手动恢复和自动恢复的桌面原分辨率来源不同。自动流程将其保存在当前内存 `AppliedState`；传统手动 UI 只恢复其明确记录到的状态，不应借用 `manual-display-state.json`，后者属于路线 1。
 
+从 `.valbak` 覆盖只读目标或被 Windows 拒绝访问时复用同一配置访问错误格式。完整恢复错误写入日志；只要任一配置文件恢复失败，手动恢复的最终 Toast 必须保持错误状态，同时仍尽力恢复其他文件和已记录的桌面分辨率。保存的原桌面分辨率只能在精确恢复成功后清除；恢复失败时必须保留，使用户按提示处理后从同一按钮真正重试。
+
 ## 5. 传统路线：自动模式
 
 入口：`main.rs::set_auto_mode()` 创建 `MonitorConfig` 并启动 `Monitor::start()`。
@@ -142,6 +146,8 @@ stateDiagram-v2
 8. PID 退出后恢复所有 INI 和桌面分辨率。
 
 停止 `Monitor` 会设置 stop flag 并 `join`。线程在退出前仍执行活动状态清理，因此调用方不能丢弃句柄后立即改写同一状态域。
+
+自动恢复会继续尝试全部 INI 和桌面分辨率，并以带类型的错误链聚合失败。若其中包含只读或拒绝访问，UI 选择该配置访问错误作为用户提示主因，其他恢复错误和完整上下文保留在日志；不得在聚合时提前扁平化为一段字符串，否则会丢失对象分类并重新把内部调用链塞回 Toast。
 
 ## 6. 路线 1：驱动模式目录刷新
 
@@ -285,7 +291,7 @@ stateDiagram-v2
     WaitingForGameWindow --> DisablingMonitors: 窗口可见且尺寸稳定
     DisablingMonitors --> SwitchingGuideMode: 全部目标 Monitor 已禁用
     SwitchingGuideMode --> WaitingForGuideWindow: 1280x882 精确应用成功
-    WaitingForGuideWindow --> WaitingForGuideDelay: 客户区连续 3 次为 1280x882，DwmFlush 后模式仍匹配
+    WaitingForGuideWindow --> WaitingForGuideDelay: 客户区连续 3 次为 1280x882，模式仍匹配（DWM 不可用仅警告）
     WaitingForGuideDelay --> SwitchingTargetMode: 延迟完成且游戏仍运行
     SwitchingTargetMode --> Active: 目标模式精确应用成功
     Active --> Restoring: PID 退出或用户停止
@@ -327,7 +333,7 @@ stateDiagram-v2
 
 状态机不会在看到进程后立刻禁用 Monitor。它先等待该 PID 创建可见、非最小化且客户区至少 `640x480` 的稳定顶层窗口，最多 60 秒。
 
-引导模式应用后，再等待客户区连续三次精确为 `1280x882`，轮询间隔 50ms、最长 15 秒。满足后执行 `DwmFlush` 并重新读取 Windows 模式，确认设备、宽高、色深和刷新率仍匹配，才开始用户配置的引导停留时间。
+引导模式应用后，再等待客户区连续三次精确为 `1280x882`，轮询间隔 50ms、最长 15 秒。满足后尝试执行 `DwmFlush` 并重新读取 Windows 模式，确认设备、宽高、色深和刷新率仍匹配，才开始用户配置的引导停留时间。`DWM_E_COMPOSITIONDISABLED (0x80263001)` 只记录警告并继续，因为禁用 Monitor 后桌面合成可能短暂不可用；其他 DWM 错误仍会阻止后续目标切换。
 
 ### 目标模式与恢复
 

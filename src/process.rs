@@ -136,6 +136,16 @@ pub struct ProcessWindowState {
     pub client_height: u32,
 }
 
+/// 引导模式切换后的桌面合成同步结果。
+///
+/// `DWM_E_COMPOSITIONDISABLED` 会在禁用 Monitor 后的显示拓扑重建期间短暂出现；
+/// 此时窗口和显示模式的精确验证仍可成立，因此它只作为诊断警告而不是失败门禁。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesktopCompositionSync {
+    Completed,
+    Unavailable { detail: String },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WindowExpectation {
     Ready,
@@ -270,7 +280,7 @@ fn wait_for_process_window(
     }
 }
 
-pub fn flush_desktop_composition() -> Result<()> {
+pub fn flush_desktop_composition() -> Result<DesktopCompositionSync> {
     imp::flush_desktop_composition()
 }
 
@@ -330,10 +340,10 @@ fn game_region_from_live_root(path: &Path) -> Option<GameRegion> {
 
 #[cfg(windows)]
 mod imp {
-    use super::ProcessWindowState;
+    use super::{DesktopCompositionSync, ProcessWindowState};
     use anyhow::{Context, Result};
     use windows::core::BOOL;
-    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows::Win32::Foundation::{DWM_E_COMPOSITIONDISABLED, HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Dwm::DwmFlush;
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClientRect, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
@@ -399,21 +409,29 @@ mod imp {
         BOOL(1)
     }
 
-    pub(super) fn flush_desktop_composition() -> Result<()> {
-        unsafe { DwmFlush() }.context("DwmFlush 等待引导模式合成失败")
+    pub(super) fn flush_desktop_composition() -> Result<DesktopCompositionSync> {
+        match unsafe { DwmFlush() } {
+            Ok(()) => Ok(DesktopCompositionSync::Completed),
+            Err(error) if error.code() == DWM_E_COMPOSITIONDISABLED => {
+                Ok(DesktopCompositionSync::Unavailable {
+                    detail: error.to_string(),
+                })
+            }
+            Err(error) => Err(error).context("DwmFlush 等待引导模式合成失败"),
+        }
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
-    use super::ProcessWindowState;
+    use super::{DesktopCompositionSync, ProcessWindowState};
     use anyhow::{bail, Result};
 
     pub(super) fn largest_visible_process_window(_pid: u32) -> Result<Option<ProcessWindowState>> {
         bail!("VALORANT 游戏窗口探针仅支持 Windows")
     }
 
-    pub(super) fn flush_desktop_composition() -> Result<()> {
+    pub(super) fn flush_desktop_composition() -> Result<DesktopCompositionSync> {
         bail!("桌面合成同步仅支持 Windows")
     }
 }

@@ -934,6 +934,36 @@ mod ui_contract_tests {
     }
 
     #[test]
+    fn config_access_errors_keep_full_logs_separate_from_user_status() {
+        assert!(MAIN.contains("config::format_config_error_for_user(err)"));
+        assert!(MAIN.contains("手动写入 VALORANT 配置失败"));
+        assert!(MAIN.contains("手动恢复 VALORANT 配置失败"));
+        assert!(MAIN.contains("first_write_failure"));
+        assert!(MAIN.contains("first_restore_failure"));
+        assert!(MAIN.contains("resolution_switch_failure"));
+        assert!(MAIN.contains("resolution_restore_failure"));
+        assert!(ZH_CN.contains("write_failed = \"VALORANT 配置未能写入。\\n{0}"));
+        assert!(ZH_CN.contains(
+            "monitor_auto_config_optional_warning = \"{0}配置未能自动更新，但显示器和分辨率自动流程仍会继续。\\n{1}"
+        ));
+        assert!(ZH_CN.contains("apply_failed = \"本次自动拉伸未能完成。\\n{0}"));
+    }
+
+    #[test]
+    fn manual_resolution_restore_keeps_the_retry_target_until_success() {
+        let restore = MAIN
+            .split_once("ui.on_restore_config")
+            .unwrap()
+            .1
+            .split_once("// ---- 禁用 Monitor 路线")
+            .unwrap()
+            .0;
+        assert!(restore.contains("let original_resolution = *saved_res.borrow();"));
+        assert!(restore.contains("*saved_res.borrow_mut() = None;"));
+        assert!(!restore.contains("saved_res.borrow_mut().take()"));
+    }
+
+    #[test]
     fn runtime_log_exposes_a_button_for_the_application_data_directory() {
         let log_panel = APP_WINDOW
             .split_once("// ④ 运行日志")
@@ -1208,6 +1238,21 @@ mod ui_contract_tests {
     }
 
     #[test]
+    fn monitor_auto_region_and_resolution_target_have_distinct_statuses() {
+        assert!(ZH_CN.contains("region_bound = \"自动区服\""));
+        assert!(
+            ZH_CN.contains("target_missing = \"自动目标：未设置，请在下方列表中点击“设为目标”\"")
+        );
+        assert!(ZH_CN.contains("target_status = \"自动目标：{0}\""));
+        assert!(EN.contains("target_status = \"Auto target: {0}\""));
+        assert!(APP_WINDOW.contains("in property <string> monitor-auto-target-label;"));
+        assert!(APP_WINDOW.contains("root.t(\"monitor_auto.target_missing\")"));
+        assert!(APP_WINDOW
+            .contains("root.ta(\"monitor_auto.target_status\", [root.monitor-auto-target-label])"));
+        assert!(MAIN.contains("ui.set_monitor_auto_target_label(target_label.into());"));
+    }
+
+    #[test]
     fn monitor_auto_missing_target_is_cleared_and_explained_actionably() {
         let apply_catalog = MAIN
             .split_once("fn apply_driver_catalog(ui: &AppWindow, catalog: &DriverModeCatalog) {")
@@ -1346,20 +1391,20 @@ mod ui_contract_tests {
             .split_once("pub fn stop")
             .unwrap()
             .0;
-        // 开启时先就地恢复遗留自动 journal，再进入常规预检。
+        // 开启时先就地恢复遗留自动拉伸，再进入常规预检。
         let recover = start.find("restore_pending_transaction()").unwrap();
         let prepare = start.find("prepare_session(&cfg)?").unwrap();
         assert!(recover < prepare);
-        assert!(start.contains("恢复需要管理员权限"));
-        assert!(start.contains("journal 已保留"));
-        assert!(start.contains("请勿手动删除该文件"));
+        assert!(start.contains("需要先恢复显示器和原来的桌面分辨率"));
+        assert!(start.contains("恢复记录已保留"));
+        assert!(start.contains("pending_recovery_failure_message"));
 
         // 同一根因在预检、周期竞态、运行恢复与启动恢复出口保持一致引导。
-        assert!(MONITOR_AUTO.contains("重新开启自动模式即可自动重试恢复"));
-        assert!(ZH_CN.contains(
-            "monitor_auto_pending_restore_failed = \"恢复上次 Monitor 自动事务失败，journal 已保留: {0}。"
-        ));
-        assert!(ZH_CN.contains("请勿手动删除事务文件"));
+        assert!(MONITOR_AUTO.contains("请关闭并重新开启自动模式以重试恢复"));
+        assert!(
+            ZH_CN.contains("monitor_auto_pending_restore_failed = \"上次自动拉伸未恢复完成：{0}\"")
+        );
+        assert!(ZH_CN.contains("确认所有显示器在 Windows 显示设置中可见"));
     }
 
     #[test]
@@ -1375,7 +1420,7 @@ mod ui_contract_tests {
         let wait_window = apply.find("ops.wait_for_game_window_ready").unwrap();
         let disable = apply.find("ops.disable_monitor").unwrap();
         let guide = apply.find("ops.apply_mode(&journal.guide_mode)").unwrap();
-        let wait_guide = apply.find("ops.wait_for_game_window_mode").unwrap();
+        let wait_guide = apply.find(".wait_for_game_window_mode").unwrap();
         let guide_delay = apply.find("ops.wait_for_guide_delay").unwrap();
         let target = apply.find("ops.apply_mode(&journal.target_mode)").unwrap();
         assert!(wait_window < disable);
@@ -1476,7 +1521,7 @@ mod ui_contract_tests {
             .split_once("if root.mode == 0: RegionStatusSwitch {")
             .unwrap()
             .1
-            .split_once("if root.mode == 0: HorizontalLayout {")
+            .split_once("if root.mode == 0: VerticalLayout {")
             .unwrap()
             .0;
         assert!(region_status.contains("detecting: root.auto-configuring;"));

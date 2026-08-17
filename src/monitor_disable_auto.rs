@@ -40,6 +40,13 @@ const WATCHDOG: WatchdogSpec = WatchdogSpec {
     label: "Monitor 自动恢复看门狗",
 };
 
+fn pending_recovery_failure_message(error: &anyhow::Error) -> String {
+    format!(
+        "上次自动拉伸没有完整恢复，因此暂时不能再次开启。\n请完全退出 VALORANT，确认每台显示器已连接并在 Windows“设置 > 系统 > 显示”中可见，然后以管理员身份重启 ValStretch。\n若有显示器缺失，请检查线缆和电源，并在“设备管理器 > 监视器”中启用对应设备；仍无法恢复时请重启 Windows 后再试。\n恢复记录已保留，请勿删除。技术原因：{}",
+        error.root_cause()
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MonitorAutoTransactionPhase {
@@ -143,19 +150,23 @@ impl MonitorDisableAuto {
             let journal = journal_path()?;
             if !monitor_device::process_is_elevated()? {
                 bail!(
-                    "存在尚未恢复的 Monitor 自动事务: {}。恢复需要管理员权限；请以管理员身份重新启动 ValStretch（启动时会自动完成恢复），再重新开启自动模式",
+                    "检测到上次自动拉伸未完成，需要先恢复显示器和原来的桌面分辨率。请以管理员身份重新启动 ValStretch；启动后会自动恢复。恢复记录已保留在 {}，请勿删除",
                     journal.display()
                 );
             }
-            let recovered = restore_pending_transaction().with_context(|| {
-                format!(
-                    "恢复上次未完成的 Monitor 自动事务失败，journal 已保留（{}）。请确认所有显示器均已连接、设备管理器中的 Monitor 无异常，并按下方失败原因修复 Windows 显示模式；随后以管理员身份重新启动 ValStretch 或重新开启自动模式重试，请勿手动删除该文件。失败原因",
-                    journal.display()
-                )
-            })?;
+            let recovered = match restore_pending_transaction() {
+                Ok(recovered) => recovered,
+                Err(error) => {
+                    log::error!(
+                        "恢复上次自动拉伸失败，恢复记录已保留在 {}: {error:#}",
+                        journal.display()
+                    );
+                    bail!("{}", pending_recovery_failure_message(&error));
+                }
+            };
             if recovered {
                 callback(MonitorDisableAutoEvent::Log(
-                    "检测到上次未完成的 Monitor 自动事务，已按当前 present 设备状态完成 Monitor 与原始桌面模式的恢复确认，继续开启自动模式。"
+                    "检测到上次自动拉伸未完成，已恢复显示器和原来的桌面分辨率，可以继续开启自动模式。"
                         .to_string(),
                 ));
             }
@@ -225,6 +236,11 @@ struct SelectedProcessConfig {
     region: GameRegion,
 }
 
+fn config_warning_detail(error: &anyhow::Error, fallback: &str) -> String {
+    config::format_config_error_for_user(error)
+        .unwrap_or_else(|| format!("{fallback}：{}", error.root_cause()))
+}
+
 enum BeginCycleError {
     Recovered(anyhow::Error),
     RecoveryFailed(anyhow::Error),
@@ -255,7 +271,7 @@ fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
     }
     if load_pending_journal()?.is_some() {
         bail!(
-            "存在尚未恢复的 Monitor 自动事务: {}。重新开启自动模式即可自动重试恢复；若反复失败，请按恢复失败提示处理后再试",
+            "检测到未完成的自动拉伸恢复记录：{}。请关闭并重新开启自动模式以重试恢复；若反复失败，请按恢复提示确认显示器和原来的桌面分辨率后再试",
             journal_path()?.display()
         );
     }
@@ -316,10 +332,17 @@ fn optional_config_warning(selected: &SelectedProcessConfig) -> Option<ConfigWar
             region: selected.region,
             detail: "未找到游戏实际使用的 GameUserSettings.ini，已跳过自动配置修改".to_string(),
         }),
-        Err(error) => Some(ConfigWarningDetail {
-            region: selected.region,
-            detail: format!("自动配置检查或修改失败: {error:#}"),
-        }),
+        Err(error) => {
+            log::warn!(
+                "自动检查或修改{}配置失败（目录 {}）: {error:#}",
+                selected.region.name(),
+                root.display()
+            );
+            Some(ConfigWarningDetail {
+                region: selected.region,
+                detail: config_warning_detail(&error, "自动配置检查或修改失败"),
+            })
+        }
     }
 }
 
@@ -432,9 +455,17 @@ fn run_loop<F>(
                                 cycle.region,
                                 &callback,
                             ) {
+                                log::warn!(
+                                    "游戏退出后重新写入并检查{}配置失败（目录 {}）: {error:#}",
+                                    cycle.region.name(),
+                                    config_root.display()
+                                );
                                 callback(MonitorDisableAutoEvent::ConfigWarning {
                                     region: cycle.region,
-                                    detail: format!("游戏退出后重新固化配置失败: {error:#}"),
+                                    detail: config_warning_detail(
+                                        &error,
+                                        "游戏退出后重新写入并检查配置失败",
+                                    ),
                                 });
                             }
                         }
@@ -444,9 +475,10 @@ fn run_loop<F>(
                     }
                 }
                 Err(error) => {
-                    callback(MonitorDisableAutoEvent::Fatal(format!(
-                        "恢复 Monitor 自动事务失败，journal 已保留: {error:#}；请确认显示器连接、设备管理器状态和 Windows 显示模式，并按失败原因处理，随后以管理员身份重新启动 ValStretch 或重新开启自动模式重试"
-                    )));
+                    log::error!("自动拉伸退出时恢复失败: {error:#}");
+                    callback(MonitorDisableAutoEvent::Fatal(
+                        pending_recovery_failure_message(&error),
+                    ));
                     return;
                 }
             }
@@ -528,9 +560,10 @@ fn run_loop<F>(
             Some(cycle.pid),
         );
         if let Err(error) = restore_transaction_if(&cycle.transaction_id) {
-            callback(MonitorDisableAutoEvent::Fatal(format!(
-                "停止自动模式时恢复失败，journal 已保留: {error:#}；请确认显示器连接、设备管理器状态和 Windows 显示模式，并按失败原因处理，随后以管理员身份重新启动 ValStretch 或重新开启自动模式重试"
-            )));
+            log::error!("停止自动拉伸时恢复失败: {error:#}");
+            callback(MonitorDisableAutoEvent::Fatal(
+                pending_recovery_failure_message(&error),
+            ));
             return;
         }
         callback(MonitorDisableAutoEvent::Restored {
@@ -580,7 +613,7 @@ where
     let path = journal_path().map_err(BeginCycleError::Recovered)?;
     if path.exists() {
         return Err(BeginCycleError::Recovered(anyhow!(
-            "存在尚未恢复的 Monitor 自动事务: {}。关闭并重新开启自动模式即可自动重试恢复；若反复失败，请按恢复失败提示处理后再试",
+            "检测到未完成的自动拉伸恢复记录：{}。请关闭并重新开启自动模式以重试恢复；若反复失败，请按恢复提示确认显示器和原来的桌面分辨率后再试",
             path.display()
         )));
     }
@@ -636,18 +669,25 @@ where
         },
     );
 
-    if let Err(apply_error) = apply_result {
-        emit_phase(
-            callback,
-            MonitorDisableAutoPhase::Restoring,
-            Some(process.pid),
-        );
-        return match restore_journal_at_path(&path, &mut journal) {
-            Ok(()) => Err(BeginCycleError::Recovered(apply_error)),
-            Err(restore_error) => Err(BeginCycleError::RecoveryFailed(anyhow!(
-                "Monitor 自动应用失败: {apply_error:#}\n随后完整恢复也失败: {restore_error:#}"
-            ))),
-        };
+    let composition_warning = match apply_result {
+        Ok(warning) => warning,
+        Err(apply_error) => {
+            emit_phase(
+                callback,
+                MonitorDisableAutoPhase::Restoring,
+                Some(process.pid),
+            );
+            return match restore_journal_at_path(&path, &mut journal) {
+                Ok(()) => Err(BeginCycleError::Recovered(apply_error)),
+                Err(restore_error) => Err(BeginCycleError::RecoveryFailed(anyhow!(
+                    "Monitor 自动应用失败: {apply_error:#}\n随后完整恢复也失败: {restore_error:#}"
+                ))),
+            };
+        }
+    };
+
+    if let Some(warning) = composition_warning {
+        log::warn!("{warning}");
     }
 
     callback(MonitorDisableAutoEvent::Applied {
@@ -687,7 +727,7 @@ trait TransactionOps {
         pid: u32,
         mode: &ResolvedDriverMode,
         should_abort: &mut dyn FnMut() -> bool,
-    ) -> Result<()>;
+    ) -> Result<Option<String>>;
     fn wait_for_guide_delay(
         &mut self,
         delay: Duration,
@@ -735,7 +775,7 @@ impl TransactionOps for SystemTransactionOps {
         pid: u32,
         mode: &ResolvedDriverMode,
         should_abort: &mut dyn FnMut() -> bool,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         process::wait_for_process_window_mode(
             pid,
             mode.display_mode.width,
@@ -745,7 +785,12 @@ impl TransactionOps for SystemTransactionOps {
             GAME_WINDOW_STABLE_SAMPLES,
             should_abort,
         )?;
-        process::flush_desktop_composition()?;
+        let composition_warning = match process::flush_desktop_composition()? {
+            process::DesktopCompositionSync::Completed => None,
+            process::DesktopCompositionSync::Unavailable { detail } => Some(format!(
+                "DwmFlush 在 1280x882 引导模式同步时返回 DWM_E_COMPOSITIONDISABLED (0x80263001，{detail})，但 VALORANT 窗口和桌面模式已通过精确验证，自动拉伸将继续。若本局画面未保持拉伸，请完全退出 VALORANT，确认显卡驱动和显示器连接正常后重新启动游戏"
+            )),
+        };
         let actual = display::get_display_mode(&mode.gdi_device_name)?;
         if actual.width != mode.display_mode.width
             || actual.height != mode.display_mode.height
@@ -757,7 +802,7 @@ impl TransactionOps for SystemTransactionOps {
                 mode.display_mode
             );
         }
-        Ok(())
+        Ok(composition_warning)
     }
 
     fn wait_for_guide_delay(
@@ -789,7 +834,7 @@ fn apply_external_state<O, A, P>(
     guide_delay: Duration,
     mut should_abort: A,
     mut persist_phase: P,
-) -> Result<()>
+) -> Result<Option<String>>
 where
     O: TransactionOps,
     A: FnMut() -> bool,
@@ -838,7 +883,8 @@ where
         MonitorAutoTransactionPhase::WaitingForGuideWindow,
         &mut persist_phase,
     )?;
-    ops.wait_for_game_window_mode(journal.game_pid, &journal.guide_mode, &mut should_abort)
+    let composition_warning = ops
+        .wait_for_game_window_mode(journal.game_pid, &journal.guide_mode, &mut should_abort)
         .context("等待 VALORANT 窗口采用 1280x882 引导模式失败")?;
     set_phase(
         journal,
@@ -867,7 +913,8 @@ where
         journal,
         MonitorAutoTransactionPhase::Active,
         &mut persist_phase,
-    )
+    )?;
+    Ok(composition_warning)
 }
 
 fn set_phase<P>(
@@ -893,14 +940,12 @@ fn restore_external_state<O: TransactionOps>(
             &present,
             |instance_id| ops.enable_monitor(instance_id),
         )),
-        Err(error) => errors.push(format!(
-            "枚举当前 present Monitor 以恢复事务失败: {error:#}"
-        )),
+        Err(error) => errors.push(format!("读取当前已连接的显示器列表失败: {error:#}")),
     }
 
     // Monitor 恢复无论成功与否，始终继续尝试完整桌面模式恢复。
     if let Err(error) = ops.restore_display(&journal.original_display_mode) {
-        errors.push(format!("恢复原始桌面模式失败: {error:#}"));
+        errors.push(format!("无法恢复原来的桌面分辨率: {error:#}"));
     }
     errors
 }
@@ -1151,6 +1196,19 @@ FullscreenMode=0\n",
         std::fs::set_permissions(path, permissions).unwrap();
     }
 
+    #[test]
+    fn pending_recovery_failure_message_keeps_the_cause_and_gives_plain_recovery_steps() {
+        let error = anyhow!("Windows 未返回显示模式（EnumDisplaySettingsW 返回 FALSE）");
+        let message = pending_recovery_failure_message(&error);
+
+        assert!(message.contains("上次自动拉伸没有完整恢复"));
+        assert!(message.contains("完全退出 VALORANT"));
+        assert!(message.contains("设置 > 系统 > 显示"));
+        assert!(message.contains("设备管理器 > 监视器"));
+        assert!(message.contains("恢复记录已保留，请勿删除"));
+        assert!(message.contains("Windows 未返回显示模式"));
+    }
+
     fn resolved(id: &str, width: u32, height: u32) -> ResolvedDriverMode {
         ResolvedDriverMode {
             mode_id: id.to_string(),
@@ -1246,8 +1304,13 @@ FullscreenMode=0\n",
 
         let warnings = collect_bound_config_warnings(&cfg);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].detail.contains("自动配置检查或修改失败"));
-        assert!(warnings[0].detail.contains("配置文件为只读，无法修改"));
+        assert!(!warnings[0].detail.contains("自动配置检查或修改失败"));
+        assert!(warnings[0].detail.starts_with("需要处理：\n- 配置文件："));
+        assert!(warnings[0]
+            .detail
+            .contains("\n原因：配置文件带有“只读”属性。"));
+        assert!(warnings[0].detail.contains("\n处理步骤："));
+        assert!(warnings[0].detail.contains("\n技术详情："));
         assert!(warnings[0].detail.contains(&ini.display().to_string()));
 
         make_test_file_writable(&ini);
@@ -1280,6 +1343,7 @@ FullscreenMode=0\n",
         fail_enumerate_monitors: bool,
         fail_window_ready: bool,
         fail_window_mode: bool,
+        composition_warning: Option<String>,
         fail_disable: Option<String>,
         fail_apply_id: Option<String>,
         fail_enable: Option<String>,
@@ -1354,7 +1418,7 @@ FullscreenMode=0\n",
             _pid: u32,
             mode: &ResolvedDriverMode,
             should_abort: &mut dyn FnMut() -> bool,
-        ) -> Result<()> {
+        ) -> Result<Option<String>> {
             self.calls.push(format!(
                 "wait-window-mode:{}x{}",
                 mode.display_mode.width, mode.display_mode.height
@@ -1365,7 +1429,7 @@ FullscreenMode=0\n",
             if self.fail_window_mode {
                 bail!("injected window mode failure");
             }
-            Ok(())
+            Ok(self.composition_warning.clone())
         }
 
         fn wait_for_guide_delay(
@@ -1394,7 +1458,7 @@ FullscreenMode=0\n",
     fn successful_transaction_order_is_snapshot_disable_guide_target_enable_restore() {
         let mut journal = sample_journal();
         let mut ops = FakeOps::default();
-        apply_external_state(
+        let composition_warning = apply_external_state(
             &mut journal,
             &mut ops,
             Duration::from_secs(1),
@@ -1402,6 +1466,7 @@ FullscreenMode=0\n",
             |_, _| Ok(()),
         )
         .unwrap();
+        assert!(composition_warning.is_none());
         assert_eq!(
             ops.calls,
             [
@@ -1531,6 +1596,32 @@ FullscreenMode=0\n",
             .calls
             .contains(&"wait-window-mode:1280x882".to_string()));
         assert!(!guide_ops.calls.contains(&"mode:target".to_string()));
+    }
+
+    #[test]
+    fn guide_composition_unavailable_warns_but_keeps_precisely_verified_transaction_running() {
+        let mut journal = sample_journal();
+        let mut ops = FakeOps {
+            composition_warning: Some("DWM_E_COMPOSITIONDISABLED (0x80263001)".to_string()),
+            ..FakeOps::default()
+        };
+
+        let warning = apply_external_state(
+            &mut journal,
+            &mut ops,
+            Duration::from_secs(1),
+            || false,
+            |_, _| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            warning.as_deref(),
+            Some("DWM_E_COMPOSITIONDISABLED (0x80263001)")
+        );
+        assert!(ops.calls.contains(&"wait-window-mode:1280x882".to_string()));
+        assert!(ops.calls.contains(&"wait-guide-delay:1000ms".to_string()));
+        assert_eq!(ops.calls.last().unwrap(), "mode:target");
     }
 
     #[test]

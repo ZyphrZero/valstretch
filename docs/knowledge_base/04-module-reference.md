@@ -102,7 +102,7 @@
 - 保留复用的 `sysinfo::System` 减少轮询开销。
 - 从可执行文件路径解析 `live_root` 和 `GameRegion`。
 - 针对精确 PID 等待游戏窗口 ready 或指定客户区尺寸。
-- 调用 `DwmFlush` 刷新桌面合成。
+- 尝试调用 `DwmFlush` 同步桌面合成；`DWM_E_COMPOSITIONDISABLED (0x80263001)` 只记录警告，其他错误保留为失败。
 
 主要类型与入口：
 

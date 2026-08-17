@@ -273,9 +273,10 @@ FFI struct、calling convention、函数序号或 query interface ID 的改动�
 用户出口：
 
 ```text
-Monitor 自动恢复未完成：设备 <instance-id> 无法启用（访问被拒绝），
-但桌面模式已恢复。请以管理员身份重新启动 ValStretch 完成遗留事务；
-journal 已保留在 <path>，恢复前不要删除。
+上次自动拉伸没有完整恢复：Windows 无法重新启用某个显示器（原因：访问被拒绝）。
+显示器和原来的桌面分辨率可能仍未恢复。请完全退出 VALORANT，确认所有显示器在
+Windows“设置 > 系统 > 显示”中可见，然后以管理员身份重启 ValStretch；
+恢复记录已保留，重试前不要删除。
 ```
 
 ### 检查表
