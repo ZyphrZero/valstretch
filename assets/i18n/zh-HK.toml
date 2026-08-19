@@ -225,6 +225,7 @@ feature_native = "輕量原生，記憶體佔用低、啟動快"
 author_name = "長秋"
 author_label = "作者"
 github_profile = "GitHub 個人檔案"
+project_url = "項目網址"
 view_disclaimer = "使用須知／免責聲明"
 
 [disclaimer]
@@ -432,6 +433,8 @@ manual_config_region = "manual_config_region 必須為 0（國服）或 1（國�
 monitor_auto_region = "monitor_auto_region 必須為 0（國服）或 1（國際服），目前值：{0}"
 monitor_auto_guide_delay = "monitor_auto_guide_delay_ms 必須在 100..=30000 範圍內，目前值：{0}"
 monitor_auto_window_mode = "monitor_auto_window_mode 必須為 0（全螢幕）或 1（全螢幕視窗），目前值：{0}"
+window_width = "window_width 必須介於 400..=3840，目前值：{0}"
+window_height = "window_height 必須介於 392..=2160，目前值：{0}"
 notify_position = "notify_position 必須在 0..=5 範圍內，目前值：{0}"
 notify_duration = "notify_duration_secs 必須在 1..=20 範圍內，目前值：{0}"
 poll_interval = "poll_interval_ms 必須在 50..=10000 範圍內，目前值：{0}"

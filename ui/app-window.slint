@@ -301,16 +301,20 @@ export component AppWindow inherits Window {
     no-frame: true;
     background: transparent;
 
-    // 小面板：固定窄宽；主页保持紧凑，进入「高级设置」二级页面 / 弹窗时切到稍高的紧凑尺寸（非长条）。
+    // 小面板：默认窄宽（宽度下限 400px，可拖拽加宽）；主页保持紧凑，进入「高级设置」二级页面 / 弹窗时切到稍高的紧凑尺寸（非长条）。
     // 注意：Window 的 height 绑定无法驱动 OS 窗口缩放，实际缩放由 Rust 经 resize-panel 回调 set_size 完成。
     property <bool> secondary-page: root.advanced-page || root.performance-page;
     property <bool> driver-manager-visible: !root.secondary-page && root.resolution-route == 1;
     property <bool> expanded: root.secondary-page || root.about-visible || root.disclaimer-visible || root.driver-manager-visible;
     preferred-width: 400px;
     min-width: 400px;
-    max-width: 400px;
     preferred-height: 372px;
     min-height: 392px;
+
+    // 用户自定义窗口大小（逻辑像素）：宽度可自由拖拽，高度以「页面所需高度」为下限。
+    // 拖拽结束后由 Rust 回写这两个属性，用于持久化到 settings.json 及作为自动高度调整的下限。
+    in-out property <int> window-width: 400;
+    in-out property <int> window-height: 392;
 
     // ---- 与 Rust 交互的属性（名称保持不变） ----
     in-out property <string> config-root;
@@ -3051,11 +3055,43 @@ export component AppWindow inherits Window {
                             font-weight: 700;
                             font-family: Theme.font-family;
                         }
-                        Text {
-                            text: root.t("about.version_prefix") + root.app-version;
-                            color: Theme.text-secondary;
-                            font-size: Theme.fs-tiny;
-                            font-family: Theme.font-family;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: center;
+
+                            Text {
+                                text: root.t("about.version_prefix") + root.app-version;
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-tiny;
+                                font-family: Theme.font-family;
+                            }
+                            Text {
+                                text: "·";
+                                color: Theme.text-muted;
+                                font-size: Theme.fs-tiny;
+                                font-family: Theme.font-family;
+                            }
+                            // 项目地址：版本号后方的链接，点击用默认浏览器打开仓库。
+                            Rectangle {
+                                height: 13px;
+                                width: 46px;
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: root.t("about.project_url");
+                                    color: Theme.accent;
+                                    font-size: Theme.fs-tiny;
+                                    font-family: Theme.font-family;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                proj-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-url("https://github.com/ZyphrZero/ValStretch"); }
+                                }
+                            }
                         }
                     }
 

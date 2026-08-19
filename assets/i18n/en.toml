@@ -225,6 +225,7 @@ feature_native = "Lightweight native app with fast startup"
 author_name = "Changqiu"
 author_label = "Author"
 github_profile = "GitHub profile"
+project_url = "Project URL"
 view_disclaimer = "Notice / Disclaimer"
 
 [disclaimer]
@@ -432,6 +433,8 @@ manual_config_region = "manual_config_region must be 0 (CN) or 1 (International)
 monitor_auto_region = "monitor_auto_region must be 0 (CN) or 1 (International). Current value: {0}"
 monitor_auto_guide_delay = "monitor_auto_guide_delay_ms must be in the 100..=30000 range. Current value: {0}"
 monitor_auto_window_mode = "monitor_auto_window_mode must be 0 (Fullscreen) or 1 (Borderless fullscreen). Current value: {0}"
+window_width = "window_width must be within 400..=3840. Current value: {0}"
+window_height = "window_height must be within 392..=2160. Current value: {0}"
 notify_position = "notify_position must be in the 0..=5 range. Current value: {0}"
 notify_duration = "notify_duration_secs must be in the 1..=20 range. Current value: {0}"
 poll_interval = "poll_interval_ms must be in the 50..=10000 range. Current value: {0}"

@@ -224,6 +224,7 @@ feature_native = "轻量原生，内存占用低、启动快"
 author_name = "长秋"
 author_label = "作者"
 github_profile = "GitHub 主页"
+project_url = "项目地址"
 view_disclaimer = "使用须知 / 免责声明"
 
 [disclaimer]
@@ -429,6 +430,8 @@ manual_config_region = "manual_config_region 必须是 0（国服）或 1（国�
 monitor_auto_region = "monitor_auto_region 必须是 0（国服）或 1（国际服），当前值: {0}"
 monitor_auto_guide_delay = "monitor_auto_guide_delay_ms 必须在 100..=30000 范围内，当前值: {0}"
 monitor_auto_window_mode = "monitor_auto_window_mode 必须是 0（全屏）或 1（全屏窗口），当前值: {0}"
+window_width = "window_width 必须在 400..=3840 范围内，当前值: {0}"
+window_height = "window_height 必须在 392..=2160 范围内，当前值: {0}"
 notify_position = "notify_position 必须在 0..=5 范围内，当前值: {0}"
 notify_duration = "notify_duration_secs 必须在 1..=20 范围内，当前值: {0}"
 poll_interval = "poll_interval_ms 必须在 50..=10000 范围内，当前值: {0}"

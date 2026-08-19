@@ -137,7 +137,7 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 
 ### 主窗口无边框与 Win10/Win11 兼容
 
-主窗口永久使用无边框模式。Slint 固定 `no-frame: true`，winit 在创建标题为 `ValStretch` 的 HWND 时固定应用 `WindowAttributes::with_decorations(false)` 和 `with_resizable(false)`；设置、UI 和运行时均不存在原生标题栏模式或装饰切换入口。禁止调用 `Window::set_decorations()`、`SetWindowRgn`、DWM 圆角或手工改写 `WS_*`，避免 Win10/Win11 非客户区重算差异破坏 software renderer 的局部重绘缓存。
+主窗口永久使用无边框模式。Slint 固定 `no-frame: true`，winit 在创建标题为 `ValStretch` 的 HWND 时固定应用 `WindowAttributes::with_decorations(false)` 和 `with_resizable(true)`；设置、UI 和运行时均不存在原生标题栏模式或装饰切换入口。禁止调用 `Window::set_decorations()`、`SetWindowRgn`、DWM 圆角或手工改写 `WS_*`，避免 Win10/Win11 非客户区重算差异破坏 software renderer 的局部重绘缓存。窗口大小支持用户拖拽自定义（宽度无上限、高度以「页面所需高度」为下限，`window_width` / `window_height` 持久化于设置）：无标题栏窗口的系统默认 `WM_NCHITTEST` 不会产生可拖拽边缘，`main.rs::install_window_resize` 通过 WndProc 子类在边缘约 6 逻辑像素内返回 HT* 命中码、其余区域返回 HTCLIENT，并在 `WM_EXITSIZEMOVE` 时经事件循环回写窗口尺寸并保存设置；该子类不改写窗口样式，`WS_*` 仍完全由 winit 管理。页面切换的自动高度调整以用户记忆高度为下限（`resize_panel` 目标为 `max(页面所需高度, window-height)`），宽度始终保留用户当前宽度。
 
 应用内顶部栏始终显示标题、空白拖动区、最小化和关闭。空白区调用 winit `drag_window()`，最小化使用 Slint 窗口 API，自绘关闭与系统 `CloseRequested` 都复用 `request_close()`，因此关闭到托盘和退出恢复只有一套语义。旧开发版写入的 `borderless_window` 不属于新 schema，加载时会明确拒绝整个旧文件，不会删除字段并重写。
 

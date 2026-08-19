@@ -368,7 +368,7 @@ mod ui_contract_tests {
         assert!(APP_WINDOW.contains("? (root.mode == 0 ? 800px : 620px)"));
         assert!(APP_WINDOW.contains("changed driver-manager-visible =>"));
         let initial_height = MAIN
-            .split_once("let initial_height = if saved.resolution_route == 1 {")
+            .split_once("let required_height: f32 = if saved.resolution_route == 1 {")
             .unwrap()
             .1
             .split_once("center_window_on_current_display")
@@ -377,16 +377,44 @@ mod ui_contract_tests {
         assert!(initial_height.contains("if saved.mode == 0 {"));
         assert!(initial_height.contains("800.0"));
         assert!(initial_height.contains("620.0"));
+        // 记忆的自定义高度只作为下限：启动高度取「页面所需高度」与记忆值的较大者。
+        assert!(MAIN.contains("required_height.max(saved.window_height as f32)"));
     }
 
     #[test]
     fn main_window_is_400px_wide_and_driver_labels_are_compact() {
         assert!(APP_WINDOW.contains("preferred-width: 400px;"));
         assert!(APP_WINDOW.contains("min-width: 400px;"));
-        assert!(APP_WINDOW.contains("max-width: 400px;"));
+        // 400px 只是默认/最小宽度；用户可拖拽加宽，不再有 max-width 锁定。
+        assert!(!APP_WINDOW.contains("max-width: 400px;"));
         assert!(MAIN.contains("const MAIN_WINDOW_WIDTH: f32 = 400.0;"));
         assert!(MAIN.contains("format!(\"{}×{} · {:.0}Hz\""));
         assert!(!MAIN.contains("format!(\"{}x{} · {}\""));
+    }
+
+    #[test]
+    fn main_window_supports_free_resize_and_remembers_size() {
+        // 主窗口允许用户拖拽边缘缩放（WndProc 子类提供边缘命中测试）。
+        assert!(MAIN.contains(".with_decorations(false).with_resizable(true)"));
+        assert!(MAIN.contains("fn install_window_resize(ui: &AppWindow)"));
+        assert!(MAIN.contains("WM_NCHITTEST"));
+        assert!(MAIN.contains("WM_EXITSIZEMOVE"));
+        assert!(MAIN.contains("CallWindowProcW"));
+        // 拖拽结束后回写并持久化窗口大小；启动时按记忆尺寸设置窗口。
+        assert!(MAIN.contains("set_window_width"));
+        assert!(MAIN.contains("set_window_height"));
+        assert!(MAIN.contains("let start_width = (saved.window_width as f32).max(MAIN_WINDOW_WIDTH);"));
+        assert!(MAIN.contains("required_height.max(saved.window_height as f32)"));
+        // 页面切换的自动高度以「页面所需高度」为下限，不收回用户自定义的更大尺寸。
+        assert!(MAIN.contains("let floor = ui.get_window_height() as f32;"));
+        assert!(MAIN.contains("let target = h.max(floor).max(120.0);"));
+        // Slint 侧持有用户窗口尺寸属性；设置 schema 含两个窗口尺寸字段。
+        assert!(APP_WINDOW.contains("in-out property <int> window-width: 400;"));
+        assert!(APP_WINDOW.contains("in-out property <int> window-height: 392;"));
+        assert!(SETTINGS.contains("pub window_width: u32,"));
+        assert!(SETTINGS.contains("pub window_height: u32,"));
+        assert!(SETTINGS.contains("validation.window_width"));
+        assert!(SETTINGS.contains("validation.window_height"));
     }
 
     #[test]
@@ -402,6 +430,17 @@ mod ui_contract_tests {
         assert!(!MAIN.contains("SetWindowRgn("));
         assert!(!MAIN.contains("DwmSetWindowAttribute"));
         assert!(!MAIN.contains("enforce_frameless_window_style"));
+    }
+
+    #[test]
+    fn about_page_exposes_project_repository_link() {
+        assert!(APP_WINDOW.contains("root.t(\"about.project_url\")"));
+        assert!(APP_WINDOW.contains("github.com/ZyphrZero/ValStretch"));
+        assert!(APP_WINDOW.contains(
+            "clicked => { root.open-url(\"https://github.com/ZyphrZero/ValStretch\"); }"
+        ));
+        assert!(ZH_CN.contains("project_url = \"项目地址\""));
+        assert!(EN.contains("project_url = \"Project URL\""));
     }
 
     #[test]

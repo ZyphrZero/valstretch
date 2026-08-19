@@ -225,6 +225,7 @@ feature_native = "軽量ネイティブアプリ、高速起動"
 author_name = "长秋"
 author_label = "作者"
 github_profile = "GitHub プロフィール"
+project_url = "プロジェクトURL"
 view_disclaimer = "注意事項 / 免責事項"
 
 [disclaimer]
@@ -432,6 +433,8 @@ manual_config_region = "manual_config_region は 0（CN）または 1（イン�
 monitor_auto_region = "monitor_auto_region は 0（CN）または 1（インターナショナル）である必要があります。現在の値: {0}"
 monitor_auto_guide_delay = "monitor_auto_guide_delay_ms は 100..=30000 の範囲内である必要があります。現在の値: {0}"
 monitor_auto_window_mode = "monitor_auto_window_mode は 0（フルスクリーン）または 1（ボーダーレス）である必要があります。現在の値: {0}"
+window_width = "window_width は 400..=3840 の範囲内である必要があります。現在の値: {0}"
+window_height = "window_height は 392..=2160 の範囲内である必要があります。現在の値: {0}"
 notify_position = "notify_position は 0..=5 の範囲内である必要があります。現在の値: {0}"
 notify_duration = "notify_duration_secs は 1..=20 の範囲内である必要があります。現在の値: {0}"
 poll_interval = "poll_interval_ms は 50..=10000 の範囲内である必要があります。現在の値: {0}"

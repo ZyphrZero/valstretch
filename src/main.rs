@@ -625,8 +625,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if attributes.title == "VS-Toast" {
                     attributes.with_active(false).with_skip_taskbar(true)
                 } else if attributes.title == "ValStretch" {
-                    // 主窗口永久无边框；禁止额外改写 WS_*、SetWindowRgn 或 DWM 圆角。
-                    attributes.with_decorations(false).with_resizable(false)
+                    // 主窗口永久无边框；允许用户拖拽边缘调整大小（边缘命中测试由
+                    // install_window_resize 的 WndProc 子类提供，见该函数说明）。
+                    attributes.with_decorations(false).with_resizable(true)
                 } else {
                     attributes
                 }
@@ -2128,18 +2129,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Some(ui) => ui,
                 None => return,
             };
-            // 主窗口宽度统一为 400px（与 Slint 中 min/max-width 一致）。
-            // 早先误用 350px，会导致点击「设置」/「关于」等任一触发 resize 的按钮时窗口缩窄。
-            let target = h.max(120.0);
+            // 高度下限：用户拖拽记忆的高度（window-height）。页面切换只负责补足页面所需高度，
+            // 不把用户自定义的更大尺寸收回去；宽度始终保留用户的当前宽度（不再固定 400px）。
+            let floor = ui.get_window_height() as f32;
+            let target = h.max(floor).max(120.0);
 
-            // 起点：当前窗口逻辑高度（物理像素按 scale 还原为逻辑值）。
+            // 起点：当前窗口逻辑尺寸（物理像素按 scale 还原为逻辑值）。
             let scale = ui.window().scale_factor();
-            let start = ui.window().size().height as f32 / scale;
+            let cur = ui.window().size();
+            let start = cur.height as f32 / scale;
+            let start_w = cur.width as f32 / scale;
 
             // 差异过小直接设值，避免无意义动画抖动。
             if (target - start).abs() < 0.5 {
-                ui.window()
-                    .set_size(slint::LogicalSize::new(MAIN_WINDOW_WIDTH, target));
+                ui.window().set_size(slint::LogicalSize::new(start_w, target));
                 return;
             }
 
@@ -2160,8 +2163,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         return; // 已被更新的 resize 取消
                     }
                     let _ = ui_weak_anim.upgrade_in_event_loop(move |ui| {
-                        ui.window()
-                            .set_size(slint::LogicalSize::new(MAIN_WINDOW_WIDTH, cur_h));
+                        ui.window().set_size(slint::LogicalSize::new(start_w, cur_h));
                     });
                     std::thread::sleep(Duration::from_millis(FRAME_MS));
                 }
@@ -2784,7 +2786,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 启动时按当前路线设置主页尺寸（声明式约束在该后端不能驱动原生窗口）。
-    let initial_height = if saved.resolution_route == 1 {
+    // 窗口大小支持用户拖拽自定义：宽度取记忆值（下限 400），高度取「页面所需高度」与记忆值的较大者；
+    // 实际启动尺寸回写到 UI 属性，作为后续自动高度调整的下限（window-height）。
+    let required_height: f32 = if saved.resolution_route == 1 {
         if saved.mode == 0 {
             800.0
         } else {
@@ -2793,8 +2797,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         392.0
     };
+    let start_width = (saved.window_width as f32).max(MAIN_WINDOW_WIDTH);
+    let start_height = required_height.max(saved.window_height as f32);
+    ui.set_window_width(start_width.round() as i32);
+    ui.set_window_height(start_height.round() as i32);
     ui.window()
-        .set_size(slint::LogicalSize::new(MAIN_WINDOW_WIDTH, initial_height));
+        .set_size(slint::LogicalSize::new(start_width, start_height));
     center_window_on_current_display(ui.window());
 
     #[cfg(windows)]
@@ -2846,7 +2854,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     set_window_icon(ui.window());
     // winit 的原生窗口要到事件循环里才实体化，new() 时往往拿不到 HWND，
-    // 故另起一个短延时线程，等窗口显示后再在 UI 线程补一次图标。
+    // 故另起一个短延时线程，等窗口显示后再在 UI 线程补一次图标，并安装边缘缩放子类。
     {
         let ui_weak = ui.as_weak();
         std::thread::spawn(move || {
@@ -2855,6 +2863,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(ui) = ui_weak.upgrade() {
                     center_window_on_current_display(ui.window());
                     set_window_icon(ui.window());
+                    install_window_resize(&ui);
                 }
             });
         });
@@ -4202,6 +4211,142 @@ fn restore_main_window(window: &slint::Window) {
 #[cfg(not(windows))]
 fn restore_main_window(_window: &slint::Window) {}
 
+/// 无边框主窗口的边缘拖拽缩放支持。
+///
+/// winit 的 `with_resizable(true)` 只为窗口加上 WS_THICKFRAME；由于窗口无标题栏，
+/// 系统默认的 WM_NCHITTEST 不会把边缘命中转成可拖拽的缩放区，因此这里给主窗口
+/// WndProc 挂一个子类：窗口边缘约 6 逻辑像素内返回对应 HT* 命中码（Windows 随即进入
+/// 原生缩放循环），其余区域返回 HTCLIENT 交还 Slint 处理；用户拖拽/移动结束
+/// （WM_EXITSIZEMOVE）时在事件循环里回写窗口大小并持久化到设置。
+///
+/// 该子类只做命中测试与结束通知，不改写窗口样式（WS_* 仍完全由 winit 管理）。
+#[cfg(windows)]
+fn install_window_resize(ui: &AppWindow) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, GetWindowRect, SetWindowLongPtrW, GWLP_WNDPROC, HTBOTTOM, HTBOTTOMLEFT,
+        HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, WM_EXITSIZEMOVE,
+        WM_NCHITTEST,
+    };
+
+    type Proc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+    static ORIGINAL_PROC: AtomicUsize = AtomicUsize::new(0);
+    static RESIZE_DONE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+    unsafe extern "system" fn main_window_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_NCHITTEST {
+            // lparam 低 16 位为屏幕 x、高 16 位为屏幕 y（有符号）。
+            let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut rect).is_ok() {
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                let px = x - rect.left;
+                let py = y - rect.top;
+                if px >= 0 && py >= 0 && px < w && py < h {
+                    // 缩放带按 DPI 缩放（约 6 逻辑像素），保证 125%/150% 缩放下可抓取。
+                    let dpi = GetDpiForWindow(hwnd);
+                    let dpi = if dpi == 0 { 96 } else { dpi as i32 };
+                    let band = (dpi * 6 / 96).max(4);
+                    let hit = if px <= band && py <= band {
+                        HTTOPLEFT
+                    } else if px >= w - band && py <= band {
+                        HTTOPRIGHT
+                    } else if px <= band && py >= h - band {
+                        HTBOTTOMLEFT
+                    } else if px >= w - band && py >= h - band {
+                        HTBOTTOMRIGHT
+                    } else if px <= band {
+                        HTLEFT
+                    } else if px >= w - band {
+                        HTRIGHT
+                    } else if py <= band {
+                        HTTOP
+                    } else if py >= h - band {
+                        HTBOTTOM
+                    } else {
+                        HTCLIENT
+                    };
+                    return LRESULT(hit as isize);
+                }
+            }
+            // 窗口外或取不到矩形：交给默认命中测试（HTNOWHERE 等）。
+        } else if msg == WM_EXITSIZEMOVE {
+            if let Some(cb) = RESIZE_DONE.get() {
+                cb();
+            }
+        }
+        let prev = ORIGINAL_PROC.load(Ordering::SeqCst);
+        if prev == 0 {
+            return LRESULT(0);
+        }
+        let prev_proc: Proc = unsafe { std::mem::transmute::<usize, Proc>(prev) };
+        unsafe { CallWindowProcW(Some(prev_proc), hwnd, msg, wparam, lparam) }
+    }
+
+    // 主窗口 HWND：winit 原生窗口在事件循环里才实体化，调用方须在 UI 线程执行。
+    let raw = match ui.window().window_handle().window_handle() {
+        Ok(handle) => handle.as_raw(),
+        Err(_) => return,
+    };
+    let hwnd = match raw {
+        RawWindowHandle::Win32(w) => HWND(w.hwnd.get() as *mut core::ffi::c_void),
+        _ => return,
+    };
+
+    // 拖拽/移动结束后，在事件循环里回写窗口大小并持久化（仅在尺寸实际变化时）。
+    // 每次调用克隆 Weak：外层闭包需保持 Fn（可多次触发），不能把 Weak 移进内层闭包。
+    let ui_weak = ui.as_weak();
+    let on_done = move || {
+        let weak = ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                // Window::size() 返回物理像素，先按 scale 还原为逻辑尺寸再回写。
+                let size = ui.window().size();
+                let scale = ui.window().scale_factor();
+                let w = (size.width as f32 / scale).round() as i32;
+                let h = (size.height as f32 / scale).round() as i32;
+                if ui.get_window_width() != w || ui.get_window_height() != h {
+                    ui.set_window_width(w);
+                    ui.set_window_height(h);
+                    save_settings(&ui);
+                }
+            }
+        });
+    };
+    let _ = RESIZE_DONE.set(Box::new(on_done));
+
+    unsafe {
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, main_window_proc as *const () as isize);
+        if prev == 0 {
+            log::warn!(
+                "安装窗口边缘缩放子类失败（SetWindowLongPtrW 返回 0），窗口将保持固定大小。请重启 ValStretch 后重试。"
+            );
+            return;
+        }
+        ORIGINAL_PROC.store(prev as usize, Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(windows))]
+fn install_window_resize(_ui: &AppWindow) {}
+
 #[cfg(windows)]
 fn initialize_tray(
     ui: &AppWindow,
@@ -5263,6 +5408,8 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         amd_integer_scaling: ui.get_amd_integer_scaling(),
         amd_hdcp: ui.get_amd_hdcp(),
         disclaimer_seen: ui.get_disclaimer_seen(),
+        window_width: ui.get_window_width().clamp(400, 3840) as u32,
+        window_height: ui.get_window_height().clamp(392, 2160) as u32,
     };
     settings.validate()?;
     Ok(settings)

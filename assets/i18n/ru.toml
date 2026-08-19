@@ -225,6 +225,7 @@ feature_native = "Лёгкое нативное приложение с быст
 author_name = "Changqiu"
 author_label = "Автор"
 github_profile = "Профиль GitHub"
+project_url = "Адрес проекта"
 view_disclaimer = "Уведомление / Отказ от ответственности"
 
 [disclaimer]
@@ -432,6 +433,8 @@ manual_config_region = "manual_config_region должен быть 0 (CN) или
 monitor_auto_region = "monitor_auto_region должен быть 0 (CN) или 1 (Международный). Текущее значение: {0}"
 monitor_auto_guide_delay = "monitor_auto_guide_delay_ms должен быть в диапазоне 100..=30000. Текущее значение: {0}"
 monitor_auto_window_mode = "monitor_auto_window_mode должен быть 0 (полный экран) или 1 (полноэкранное окно без рамки). Текущее значение: {0}"
+window_width = "window_width должен быть в диапазоне 400..=3840. Текущее значение: {0}"
+window_height = "window_height должен быть в диапазоне 392..=2160. Текущее значение: {0}"
 notify_position = "notify_position должен быть в диапазоне 0..=5. Текущее значение: {0}"
 notify_duration = "notify_duration_secs должен быть в диапазоне 1..=20. Текущее значение: {0}"
 poll_interval = "poll_interval_ms должен быть в диапазоне 50..=10000. Текущее значение: {0}"

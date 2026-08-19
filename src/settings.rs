@@ -96,6 +96,10 @@ pub struct Settings {
     pub amd_hdcp: bool,
     /// 是否已阅读并确认使用须知（首次启动展示一次）。
     pub disclaimer_seen: bool,
+    /// 主窗口逻辑宽度（用户可拖拽调整并记忆，下限 400）。
+    pub window_width: u32,
+    /// 主窗口逻辑高度（用户可拖拽调整并记忆；页面切换时以「页面所需高度」为下限）。
+    pub window_height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +123,8 @@ pub enum SettingsValidationError {
     AutoModeRequiresRegionPath,
     MonitorAutoModeRequiresTarget,
     StartupMinimizedRequiresStartup,
+    WindowWidth { value: u32 },
+    WindowHeight { value: u32 },
 }
 
 impl SettingsValidationError {
@@ -133,6 +139,8 @@ impl SettingsValidationError {
             Self::MonitorAutoRegion { .. } => "validation.monitor_auto_region",
             Self::MonitorAutoGuideDelay { .. } => "validation.monitor_auto_guide_delay",
             Self::MonitorAutoWindowMode { .. } => "validation.monitor_auto_window_mode",
+            Self::WindowWidth { .. } => "validation.window_width",
+            Self::WindowHeight { .. } => "validation.window_height",
             Self::NotifyPosition { .. } => "validation.notify_position",
             Self::NotifyDuration { .. } => "validation.notify_duration",
             Self::PollInterval { .. } => "validation.poll_interval",
@@ -165,6 +173,8 @@ impl SettingsValidationError {
             Self::PollInterval { value } => vec![value.to_string()],
             Self::MonitorAutoGuideDelay { value } => vec![value.to_string()],
             Self::MonitorAutoWindowMode { value } => vec![value.to_string()],
+            Self::WindowWidth { value } => vec![value.to_string()],
+            Self::WindowHeight { value } => vec![value.to_string()],
             Self::AbsolutePath { name, value } => vec![name.to_string(), value.clone()],
             Self::AutoModeRequiresRegionPath
             | Self::MonitorAutoModeRequiresTarget
@@ -226,6 +236,8 @@ impl Default for Settings {
             amd_integer_scaling: false,
             amd_hdcp: true,
             disclaimer_seen: false,
+            window_width: 400,
+            window_height: 392,
         }
     }
 }
@@ -348,6 +360,20 @@ impl Settings {
         if !(0..=1).contains(&self.scaling_device) {
             return Err(SettingsValidationError::ScalingDevice {
                 value: self.scaling_device,
+            }
+            .into());
+        }
+
+        if !(400..=3840).contains(&self.window_width) {
+            return Err(SettingsValidationError::WindowWidth {
+                value: self.window_width,
+            }
+            .into());
+        }
+
+        if !(392..=2160).contains(&self.window_height) {
+            return Err(SettingsValidationError::WindowHeight {
+                value: self.window_height,
             }
             .into());
         }
@@ -770,6 +796,38 @@ mod tests {
         }
         .validate()
         .is_err());
+        assert!(Settings {
+            window_width: 399,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            window_width: 3841,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            window_height: 391,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            window_height: 2161,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn window_size_defaults_are_valid() {
+        let settings = Settings::default();
+        assert_eq!(settings.window_width, 400);
+        assert_eq!(settings.window_height, 392);
+        settings.validate().unwrap();
     }
 
     #[test]

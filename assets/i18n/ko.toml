@@ -225,6 +225,7 @@ feature_native = "빠른 시작의 경량 네이티브 앱"
 author_name = "Changqiu"
 author_label = "제작자"
 github_profile = "GitHub 프로필"
+project_url = "프로젝트 주소"
 view_disclaimer = "공지 / 면책 조항"
 
 [disclaimer]
@@ -432,6 +433,8 @@ manual_config_region = "manual_config_region은 0(CN) 또는 1(International)이
 monitor_auto_region = "monitor_auto_region은 0(CN) 또는 1(International)이어야 합니다. 현재 값: {0}"
 monitor_auto_guide_delay = "monitor_auto_guide_delay_ms는 100..=30000 범위여야 합니다. 현재 값: {0}"
 monitor_auto_window_mode = "monitor_auto_window_mode는 0（전체 화면） 또는 1（테두리 없는 전체 창）이어야 합니다. 현재 값: {0}"
+window_width = "window_width는 400..=3840 범위여야 합니다. 현재 값: {0}"
+window_height = "window_height는 392..=2160 범위여야 합니다. 현재 값: {0}"
 notify_position = "notify_position은 0..=5 범위여야 합니다. 현재 값: {0}"
 notify_duration = "notify_duration_secs는 1..=20 범위여야 합니다. 현재 값: {0}"
 poll_interval = "poll_interval_ms는 50..=10000 범위여야 합니다. 현재 값: {0}"
