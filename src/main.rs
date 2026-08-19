@@ -719,6 +719,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_monitor_auto_region(saved.monitor_auto_region);
     ui.set_monitor_auto_target_mode_id(saved.monitor_auto_target_mode_id.clone().into());
     ui.set_monitor_auto_guide_delay_ms(saved.monitor_auto_guide_delay_ms as i32);
+    ui.set_monitor_auto_modify_cfg(saved.monitor_auto_modify_cfg);
+    ui.set_monitor_auto_window_mode(saved.monitor_auto_window_mode);
+    ui.set_monitor_auto_fill(saved.monitor_auto_fill);
     ui.set_config_root(active_config_root.clone().into());
     ui.set_target_width(saved.width as i32);
     ui.set_target_height(saved.height as i32);
@@ -2783,7 +2786,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // 启动时按当前路线设置主页尺寸（声明式约束在该后端不能驱动原生窗口）。
     let initial_height = if saved.resolution_route == 1 {
         if saved.mode == 0 {
-            700.0
+            800.0
         } else {
             620.0
         }
@@ -3881,6 +3884,9 @@ fn set_auto_mode(ui: &AppWindow, runtime: AutoModeRuntime<'_>, checked: bool, no
                 target_mode_id: settings.monitor_auto_target_mode_id.clone(),
                 guide_delay: Duration::from_millis(settings.monitor_auto_guide_delay_ms as u64),
                 poll_interval: Duration::from_millis(settings.poll_interval_ms as u64),
+                modify_cfg: settings.monitor_auto_modify_cfg,
+                window_mode: settings.monitor_auto_window_mode,
+                fill: settings.monitor_auto_fill,
             };
             let manual_route = lock_manual_monitor_slot(monitor_disable_slot).take();
             if let Some(mut active) = manual_route {
@@ -5231,6 +5237,9 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         monitor_auto_region: ui.get_monitor_auto_region(),
         monitor_auto_target_mode_id: ui.get_monitor_auto_target_mode_id().to_string(),
         monitor_auto_guide_delay_ms: ui.get_monitor_auto_guide_delay_ms() as u32,
+        monitor_auto_modify_cfg: ui.get_monitor_auto_modify_cfg(),
+        monitor_auto_window_mode: ui.get_monitor_auto_window_mode(),
+        monitor_auto_fill: ui.get_monitor_auto_fill(),
         width: ui.get_target_width() as u32,
         height: ui.get_target_height() as u32,
         resolution_route,

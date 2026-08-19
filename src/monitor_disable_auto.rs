@@ -84,6 +84,9 @@ pub struct MonitorDisableAutoConfig {
     pub target_mode_id: String,
     pub guide_delay: Duration,
     pub poll_interval: Duration,
+    pub modify_cfg: bool,
+    pub window_mode: i32,
+    pub fill: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +262,12 @@ fn validate_runtime_config(cfg: &MonitorDisableAutoConfig) -> Result<()> {
     {
         bail!("自动监控轮询间隔必须在 50..=10000ms");
     }
+    if !(0..=1).contains(&cfg.window_mode) {
+        bail!(
+            "自动 cfg 窗口模式无效：{}，只能是 0（全屏）或 1（全屏窗口）",
+            cfg.window_mode
+        );
+    }
     Ok(())
 }
 
@@ -303,11 +312,19 @@ fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
 }
 
 fn collect_bound_config_warnings(cfg: &MonitorDisableAutoConfig) -> Vec<ConfigWarningDetail> {
+    if !cfg.modify_cfg {
+        return Vec::new();
+    }
     let selected = SelectedProcessConfig {
         config_root: configured_region_root(cfg, cfg.monitor_auto_region),
         region: cfg.monitor_auto_region,
     };
-    optional_config_warning(&selected).into_iter().collect()
+    let warning = if cfg.window_mode == 1 && cfg.fill {
+        optional_config_warning(&selected)
+    } else {
+        optional_config_warning_with_targets(&selected, cfg.window_mode, cfg.fill)
+    };
+    warning.into_iter().collect()
 }
 
 fn configured_region_root(cfg: &MonitorDisableAutoConfig, region: GameRegion) -> Option<PathBuf> {
@@ -319,6 +336,14 @@ fn configured_region_root(cfg: &MonitorDisableAutoConfig, region: GameRegion) ->
 }
 
 fn optional_config_warning(selected: &SelectedProcessConfig) -> Option<ConfigWarningDetail> {
+    optional_config_warning_with_targets(selected, 1, true)
+}
+
+fn optional_config_warning_with_targets(
+    selected: &SelectedProcessConfig,
+    window_mode: i32,
+    fill: bool,
+) -> Option<ConfigWarningDetail> {
     let Some(root) = selected.config_root.as_deref() else {
         return Some(ConfigWarningDetail {
             region: selected.region,
@@ -326,7 +351,12 @@ fn optional_config_warning(selected: &SelectedProcessConfig) -> Option<ConfigWar
         });
     };
 
-    match ensure_region_config_ready(root, selected.region) {
+    let ready = if window_mode == 1 && fill {
+        ensure_region_config_ready(root, selected.region)
+    } else {
+        ensure_region_config_ready_with_targets(root, selected.region, window_mode, fill)
+    };
+    match ready {
         Ok(Some(_)) => None,
         Ok(None) => Some(ConfigWarningDetail {
             region: selected.region,
@@ -361,6 +391,34 @@ fn ensure_region_config_ready(
             config::repair_monitor_auto_config_files(config_root, region)
                 .with_context(|| format!("自动修改{}配置失败", region.name()))
                 .map(Some)
+        }
+        config::MonitorAutoConfigStatus::Compliant => Ok(Some(report)),
+    }
+}
+
+fn ensure_region_config_ready_with_targets(
+    config_root: &Path,
+    region: GameRegion,
+    window_mode: i32,
+    fill: bool,
+) -> Result<Option<config::MonitorAutoConfigReport>> {
+    let report =
+        config::inspect_monitor_auto_config_with_targets(config_root, region, window_mode, fill);
+    match report.status {
+        config::MonitorAutoConfigStatus::RootNotConfigured
+        | config::MonitorAutoConfigStatus::EffectiveConfigNotFound => Ok(None),
+        config::MonitorAutoConfigStatus::ReadFailed => {
+            bail!("读取配置失败: {}", report.diagnostics.join("; "))
+        }
+        config::MonitorAutoConfigStatus::NonCompliant => {
+            config::repair_monitor_auto_config_files_with_targets(
+                config_root,
+                region,
+                window_mode,
+                fill,
+            )
+            .with_context(|| format!("自动修改{}配置失败", region.name()))
+            .map(Some)
         }
         config::MonitorAutoConfigStatus::Compliant => Ok(Some(report)),
     }
@@ -450,11 +508,22 @@ fn run_loop<F>(
                     });
                     if confirmed_game_exit {
                         if let Some(config_root) = cycle.config_root.as_deref() {
-                            if let Err(error) = reassert_monitor_auto_config_after_exit(
-                                config_root,
-                                cycle.region,
-                                &callback,
-                            ) {
+                            let reassert_result = if cfg.window_mode == 1 && cfg.fill {
+                                reassert_monitor_auto_config_after_exit(
+                                    config_root,
+                                    cycle.region,
+                                    &callback,
+                                )
+                            } else {
+                                reassert_monitor_auto_config_after_exit_with_targets(
+                                    config_root,
+                                    cycle.region,
+                                    cfg.window_mode,
+                                    cfg.fill,
+                                    &callback,
+                                )
+                            };
+                            if let Err(error) = reassert_result {
                                 log::warn!(
                                     "游戏退出后重新写入并检查{}配置失败（目录 {}）: {error:#}",
                                     cycle.region.name(),
@@ -500,18 +569,25 @@ fn run_loop<F>(
             continue;
         };
 
-        let selected = select_process_config(&cfg);
+        let mut selected = select_process_config(&cfg);
+        if !cfg.modify_cfg {
+            selected.config_root = None;
+        }
 
         emit_phase(
             &callback,
             MonitorDisableAutoPhase::RecheckingPrerequisites,
             Some(process.pid),
         );
-        if let Some(warning) = optional_config_warning(&selected) {
-            callback(MonitorDisableAutoEvent::ConfigWarning {
-                region: warning.region,
-                detail: warning.detail,
-            });
+        if cfg.modify_cfg {
+            if let Some(warning) =
+                optional_config_warning_with_targets(&selected, cfg.window_mode, cfg.fill)
+            {
+                callback(MonitorDisableAutoEvent::ConfigWarning {
+                    region: warning.region,
+                    detail: warning.detail,
+                });
+            }
         }
         if let Err(error) = recheck_session(&cfg, &prepared) {
             callback(MonitorDisableAutoEvent::Fatal(format!("{error:#}")));
@@ -581,8 +657,26 @@ fn reassert_monitor_auto_config_after_exit<F>(
 where
     F: Fn(MonitorDisableAutoEvent),
 {
-    let report = config::repair_monitor_auto_config_files(config_root, region)
-        .with_context(|| format!("重新写入并检查{}配置失败", region.name()))?;
+    reassert_monitor_auto_config_after_exit_with_targets(config_root, region, 1, true, callback)
+}
+
+fn reassert_monitor_auto_config_after_exit_with_targets<F>(
+    config_root: &Path,
+    region: GameRegion,
+    window_mode: i32,
+    fill: bool,
+    callback: &F,
+) -> Result<()>
+where
+    F: Fn(MonitorDisableAutoEvent),
+{
+    let report = config::repair_monitor_auto_config_files_with_targets(
+        config_root,
+        region,
+        window_mode,
+        fill,
+    )
+    .with_context(|| format!("重新写入并检查{}配置失败", region.name()))?;
     callback(MonitorDisableAutoEvent::ConfigReasserted {
         files: report.files.len(),
     });
@@ -1274,6 +1368,9 @@ FullscreenMode=0\n",
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(500),
+            modify_cfg: true,
+            window_mode: 1,
+            fill: true,
         };
 
         assert!(collect_bound_config_warnings(&cfg).is_empty());
@@ -1300,6 +1397,9 @@ FullscreenMode=0\n",
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(500),
+            modify_cfg: true,
+            window_mode: 1,
+            fill: true,
         };
 
         let warnings = collect_bound_config_warnings(&cfg);
@@ -1326,6 +1426,9 @@ FullscreenMode=0\n",
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
+            modify_cfg: true,
+            window_mode: 1,
+            fill: true,
         };
 
         validate_runtime_config(&cfg).unwrap();
@@ -1333,6 +1436,24 @@ FullscreenMode=0\n",
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].region, GameRegion::Cn);
         assert!(warnings[0].detail.contains("未配置对应区服目录"));
+    }
+
+    #[test]
+    fn disabled_cfg_modification_skips_all_config_checks() {
+        let cfg = MonitorDisableAutoConfig {
+            config_root_cn: PathBuf::from("missing-cn-root"),
+            config_root_intl: PathBuf::from("missing-intl-root"),
+            monitor_auto_region: GameRegion::Intl,
+            target_mode_id: "target".to_string(),
+            guide_delay: Duration::from_secs(1),
+            poll_interval: Duration::from_millis(250),
+            modify_cfg: false,
+            window_mode: 0,
+            fill: false,
+        };
+
+        assert!(collect_bound_config_warnings(&cfg).is_empty());
+        validate_runtime_config(&cfg).unwrap();
     }
 
     #[derive(Default)]
@@ -1778,6 +1899,9 @@ bLastConfirmedShouldLetterbox=True\r\n",
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
+            modify_cfg: true,
+            window_mode: 1,
+            fill: true,
         };
         assert_eq!(
             select_process_config(&cfg),
@@ -1811,6 +1935,9 @@ bLastConfirmedShouldLetterbox=False\n",
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
+            modify_cfg: true,
+            window_mode: 1,
+            fill: true,
         };
 
         assert!(collect_bound_config_warnings(&cfg).is_empty());

@@ -365,7 +365,7 @@ mod ui_contract_tests {
 
     #[test]
     fn driver_manager_uses_a_taller_window() {
-        assert!(APP_WINDOW.contains("? (root.mode == 0 ? 700px : 620px)"));
+        assert!(APP_WINDOW.contains("? (root.mode == 0 ? 800px : 620px)"));
         assert!(APP_WINDOW.contains("changed driver-manager-visible =>"));
         let initial_height = MAIN
             .split_once("let initial_height = if saved.resolution_route == 1 {")
@@ -375,7 +375,7 @@ mod ui_contract_tests {
             .unwrap()
             .0;
         assert!(initial_height.contains("if saved.mode == 0 {"));
-        assert!(initial_height.contains("700.0"));
+        assert!(initial_height.contains("800.0"));
         assert!(initial_height.contains("620.0"));
     }
 
@@ -530,7 +530,7 @@ mod ui_contract_tests {
             .split_once("scaling-override-title-row := HorizontalLayout {")
             .unwrap()
             .1
-            .split_once("                                AdvancedHintText {")
+            .split_once("                            if root.scaling-vendor == 2: VerticalLayout {")
             .unwrap()
             .0;
 
@@ -1464,6 +1464,59 @@ mod ui_contract_tests {
         assert!(MAIN
             .contains("monitor_auto_guide_delay_ms: ui.get_monitor_auto_guide_delay_ms() as u32,"));
         assert!(MAIN.contains("guide_delay: Duration::from_millis("));
+    }
+
+    #[test]
+    fn monitor_auto_cfg_targets_use_matching_dropdown_controls() {
+        let cfg_toggle_row = APP_WINDOW
+            .split_once("monitor-auto-cfg-row := HorizontalLayout {")
+            .unwrap()
+            .1
+            .split_once("                            HorizontalLayout {\n                                height: 64px;")
+            .unwrap()
+            .0;
+        assert!(cfg_toggle_row.contains("horizontal-stretch: 0;"));
+        assert!(cfg_toggle_row.contains("popup-x: -monitor-auto-cfg-tips.x;"));
+        assert!(cfg_toggle_row.contains("popup-width: monitor-auto-cfg-row.width;"));
+        assert!(cfg_toggle_row.contains("popup-height: 84px;"));
+
+        let cfg_targets = APP_WINDOW
+            .split_once("text: root.t(\"monitor_auto.window_mode\");")
+            .unwrap()
+            .1
+            .split_once("                    driver-mode-presets-title-row := HorizontalLayout {")
+            .unwrap()
+            .0;
+
+        assert_eq!(cfg_targets.matches("ThemedSelect {").count(), 2);
+        assert!(!cfg_targets.contains("CompactCheckBox {"));
+        assert!(cfg_targets.contains(
+            "options: root.monitor-auto-window-mode-options;\n                                        current <=> root.monitor-auto-window-mode-option;"
+        ));
+        assert!(cfg_targets.contains("window-mode-tips := Tips {"));
+        assert!(cfg_targets.contains("text: root.t(\"monitor_auto.window_mode_tip\");"));
+        assert!(cfg_targets.contains("popup-height: 72px;"));
+        assert!(cfg_targets.contains(
+            "font-family: Theme.font-family;\n                                            vertical-alignment: center;\n                                            overflow: elide;\n                                        }\n                                        window-mode-tips := Tips {"
+        ));
+        assert!(cfg_targets.contains(
+            "options: root.monitor-auto-fill-options;\n                                        current <=> root.monitor-auto-fill-option;"
+        ));
+        assert!(APP_WINDOW.contains(
+            "property <int> monitor-auto-window-mode-option: root.monitor-auto-window-mode == 1 ? 0 : 1;"
+        ));
+        assert!(APP_WINDOW.contains(
+            "root.t(\"monitor_auto.window_borderless\"),\n        root.t(\"monitor_auto.window_fullscreen\")"
+        ));
+        assert!(APP_WINDOW.contains(
+            "changed monitor-auto-window-mode-option => {\n        root.monitor-auto-window-mode = root.monitor-auto-window-mode-option == 0 ? 1 : 0;\n    }"
+        ));
+        assert!(APP_WINDOW.contains(
+            "property <int> monitor-auto-fill-option: root.monitor-auto-fill ? 0 : 1;"
+        ));
+        assert!(APP_WINDOW.contains(
+            "changed monitor-auto-fill-option => {\n        root.monitor-auto-fill = root.monitor-auto-fill-option == 0;\n    }"
+        ));
     }
 
     #[test]

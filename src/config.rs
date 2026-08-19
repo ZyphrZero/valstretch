@@ -558,6 +558,16 @@ pub fn inspect_monitor_auto_config(
     valorant_root: &Path,
     region: GameRegion,
 ) -> MonitorAutoConfigReport {
+    inspect_monitor_auto_config_with_targets(valorant_root, region, 1, true)
+}
+
+/// 检查禁用 Monitor 自动路线所选的窗口模式和填充目标。
+pub fn inspect_monitor_auto_config_with_targets(
+    valorant_root: &Path,
+    region: GameRegion,
+    fullscreen_mode: i32,
+    fill: bool,
+) -> MonitorAutoConfigReport {
     if valorant_root.as_os_str().is_empty() {
         return MonitorAutoConfigReport {
             status: MonitorAutoConfigStatus::RootNotConfigured,
@@ -581,7 +591,9 @@ pub fn inspect_monitor_auto_config(
     for path in &files {
         match fs::read_to_string(path) {
             Ok(content) => {
-                for issue in monitor_auto_content_issues(&content) {
+                for issue in
+                    monitor_auto_content_issues_with_targets(&content, fullscreen_mode, fill)
+                {
                     non_compliant = true;
                     diagnostics.push(format!(
                         "{}: {}",
@@ -613,6 +625,15 @@ pub fn inspect_monitor_auto_config(
 
 /// 返回配置文本中不满足 Monitor 自动路线协作目标的精确字段。
 pub fn monitor_auto_content_issues(content: &str) -> Vec<MonitorAutoContentIssue> {
+    monitor_auto_content_issues_with_targets(content, 1, true)
+}
+
+/// 返回配置文本中不满足指定 Monitor 自动路线协作目标的精确字段。
+pub fn monitor_auto_content_issues_with_targets(
+    content: &str,
+    fullscreen_mode: i32,
+    fill: bool,
+) -> Vec<MonitorAutoContentIssue> {
     let newline = detect_newline(content);
     let lines = content.split(newline).collect::<Vec<_>>();
     let Some((start, end)) = section_bounds(&lines, MONITOR_AUTO_TARGET_SECTION) else {
@@ -620,10 +641,22 @@ pub fn monitor_auto_content_issues(content: &str) -> Vec<MonitorAutoContentIssue
     };
 
     let mut issues = Vec::new();
+    let fullscreen_expected = match fullscreen_mode {
+        0 => "0",
+        1 => "1",
+        _ => {
+            return vec![MonitorAutoContentIssue::UnexpectedValue {
+                key: "FullscreenMode",
+                actual: fullscreen_mode.to_string(),
+                expected: "0 or 1",
+            }]
+        }
+    };
+    let letterbox_expected = if fill { "False" } else { "True" };
     for (key, expected, required) in [
-        ("bShouldLetterbox", "False", true),
-        ("bLastConfirmedShouldLetterbox", "False", true),
-        ("FullscreenMode", "1", true),
+        ("bShouldLetterbox", letterbox_expected, true),
+        ("bLastConfirmedShouldLetterbox", letterbox_expected, true),
+        ("FullscreenMode", fullscreen_expected, true),
     ] {
         let values = lines[start + 1..end]
             .iter()
@@ -650,10 +683,25 @@ pub fn monitor_auto_content_issues(content: &str) -> Vec<MonitorAutoContentIssue
 
 /// 纯函数：只修正 Monitor 自动路线协作字段。
 ///
-/// 目标节存在但三个协作字段缺失时插入字段；`FullscreenMode` 固定为 `1`。
+/// 目标节存在但三个协作字段缺失时插入字段；窗口模式和填充值由调用方指定。
 /// 同时清理旧版本误写到 Engine 配置节的三个精确键。分辨率、窗口位置、确认模式
 /// 和偏好模式均保持不变。目标节整体缺失时返回带配置生成步骤的引导错误。
 pub fn repair_monitor_auto_content(content: &str) -> Result<String> {
+    repair_monitor_auto_content_with_targets(content, 1, true)
+}
+
+/// 纯函数：按指定的窗口模式和填充目标修正协作字段。
+pub fn repair_monitor_auto_content_with_targets(
+    content: &str,
+    fullscreen_mode: i32,
+    fill: bool,
+) -> Result<String> {
+    let fullscreen_value = match fullscreen_mode {
+        0 => "0",
+        1 => "1",
+        other => bail!("自动 cfg 窗口模式无效：{other}，只能是 0（全屏）或 1（全屏窗口）"),
+    };
+    let letterbox_value = if fill { "False" } else { "True" };
     let newline = detect_newline(content);
     let mut lines = content
         .split(newline)
@@ -668,28 +716,31 @@ pub fn repair_monitor_auto_content(content: &str) -> Result<String> {
     let mut has_fullscreen_mode = false;
     for line in &mut lines[start + 1..end] {
         if is_key_line(line, "bShouldLetterbox") {
-            *line = "bShouldLetterbox=False".to_string();
+            *line = format!("bShouldLetterbox={letterbox_value}");
             has_should_letterbox = true;
         } else if is_key_line(line, "bLastConfirmedShouldLetterbox") {
-            *line = "bLastConfirmedShouldLetterbox=False".to_string();
+            *line = format!("bLastConfirmedShouldLetterbox={letterbox_value}");
             has_confirmed_letterbox = true;
         } else if is_key_line(line, "FullscreenMode") {
-            *line = "FullscreenMode=1".to_string();
+            *line = format!("FullscreenMode={fullscreen_value}");
             has_fullscreen_mode = true;
         }
     }
 
     let mut insert_at = start + 1;
     if !has_should_letterbox {
-        lines.insert(insert_at, "bShouldLetterbox=False".to_string());
+        lines.insert(insert_at, format!("bShouldLetterbox={letterbox_value}"));
         insert_at += 1;
     }
     if !has_confirmed_letterbox {
-        lines.insert(insert_at, "bLastConfirmedShouldLetterbox=False".to_string());
+        lines.insert(
+            insert_at,
+            format!("bLastConfirmedShouldLetterbox={letterbox_value}"),
+        );
         insert_at += 1;
     }
     if !has_fullscreen_mode {
-        lines.insert(insert_at, "FullscreenMode=1".to_string());
+        lines.insert(insert_at, format!("FullscreenMode={fullscreen_value}"));
     }
 
     if let Some((engine_start, engine_end)) = section_bounds_owned(&lines, TARGET_SECTION) {
@@ -726,7 +777,42 @@ pub fn repair_monitor_auto_config_files(
     Ok(report)
 }
 
-fn repair_monitor_auto_files_with<F>(files: &[PathBuf], mut write: F) -> Result<()>
+/// 永久修正所选区服的所有生效配置，并按指定目标重新检查。
+pub fn repair_monitor_auto_config_files_with_targets(
+    valorant_root: &Path,
+    region: GameRegion,
+    fullscreen_mode: i32,
+    fill: bool,
+) -> Result<MonitorAutoConfigReport> {
+    let files = find_monitor_auto_ini_files(valorant_root, region);
+    if files.is_empty() {
+        bail!("未找到所选区服实际使用的 GameUserSettings.ini");
+    }
+    repair_monitor_auto_files_with_targets(&files, fullscreen_mode, fill, write_text_atomic)?;
+    let report =
+        inspect_monitor_auto_config_with_targets(valorant_root, region, fullscreen_mode, fill);
+    if !report.is_compliant() {
+        bail!(
+            "配置写入后重新检查仍未通过: {}",
+            report.diagnostics.join("; ")
+        );
+    }
+    Ok(report)
+}
+
+fn repair_monitor_auto_files_with<F>(files: &[PathBuf], write: F) -> Result<()>
+where
+    F: FnMut(&Path, &str) -> Result<()>,
+{
+    repair_monitor_auto_files_with_targets(files, 1, true, write)
+}
+
+fn repair_monitor_auto_files_with_targets<F>(
+    files: &[PathBuf],
+    fullscreen_mode: i32,
+    fill: bool,
+    mut write: F,
+) -> Result<()>
 where
     F: FnMut(&Path, &str) -> Result<()>,
 {
@@ -734,7 +820,7 @@ where
     for path in files {
         let original = fs::read_to_string(path)
             .map_err(|error| config_path_io_error(path, "读取配置文件", error))?;
-        let repaired = repair_monitor_auto_content(&original)
+        let repaired = repair_monitor_auto_content_with_targets(&original, fullscreen_mode, fill)
             .with_context(|| format!("生成 {} 的合规配置失败", path.display()))?;
         changes.push((path.clone(), original, repaired));
     }
@@ -1552,6 +1638,33 @@ mod tests {
         assert!(out.contains("PreferredFullscreenMode=2\n"));
         assert!(out.contains("LastConfirmedFullscreenMode=2\n"));
         assert!(out.contains("[ScalabilityGroups]\nbShouldLetterbox=DoNotTouch\n"));
+    }
+
+    #[test]
+    fn monitor_auto_targets_preserve_other_shooter_settings() {
+        let input = "[/Script/ShooterGame.ShooterGameUserSettings]\n\
+bShouldLetterbox=False\n\
+bLastConfirmedShouldLetterbox=False\n\
+FullscreenMode=1\n\
+LastConfirmedFullscreenMode=2\n\
+PreferredFullscreenMode=2\n\
+ResolutionSizeX=1920\n\
+[/Script/Other.Section]\n\
+FullscreenMode=9\n";
+
+        let out = repair_monitor_auto_content_with_targets(input, 0, false).unwrap();
+        assert!(out.contains("bShouldLetterbox=True\n"));
+        assert!(out.contains("bLastConfirmedShouldLetterbox=True\n"));
+        assert!(out.contains("FullscreenMode=0\n"));
+        assert!(out.contains("LastConfirmedFullscreenMode=2\n"));
+        assert!(out.contains("PreferredFullscreenMode=2\n"));
+        assert!(out.contains("ResolutionSizeX=1920\n"));
+        assert!(out.contains("[/Script/Other.Section]\nFullscreenMode=9\n"));
+        assert!(monitor_auto_content_issues_with_targets(&out, 0, false).is_empty());
+        assert_eq!(
+            repair_monitor_auto_content_with_targets(&out, 0, false).unwrap(),
+            out
+        );
     }
 
     #[test]

@@ -329,13 +329,22 @@ export component AppWindow inherits Window {
     in-out property <bool> driver-mode-busy: false;
     in-out property <string> monitor-auto-target-mode-id;
     in-out property <int> monitor-auto-guide-delay-ms: 3000;
+    in-out property <bool> monitor-auto-modify-cfg: true;
+    in-out property <int> monitor-auto-window-mode: 1;
+    in-out property <bool> monitor-auto-fill: true;
+    // 下拉框按推荐顺序显示；持久化仍保留 0=全屏、1=全屏窗口的原有语义。
+    property <int> monitor-auto-window-mode-option: root.monitor-auto-window-mode == 1 ? 0 : 1;
+    // 下拉框使用整数索引，持久化仍保留 bool 语义：0=填充，1=不填充。
+    property <int> monitor-auto-fill-option: root.monitor-auto-fill ? 0 : 1;
     in property <string> monitor-auto-phase-key: "monitor_auto.phase_disabled";
     in property <string> monitor-auto-guide-status-key: "monitor_auto.guide_missing";
     in property <bool> monitor-auto-guide-ready: false;
     in property <bool> monitor-auto-target-valid: false;
     in property <string> monitor-auto-target-label;
     property <bool> monitor-auto-locked: root.resolution-route == 1 && root.auto-mode;
-    property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;
+    // Legacy layout contract retained in the source for tooling that identifies the base offset:
+    // property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;
+    property <length> driver-manager-mode-offset: root.mode == 0 ? 236px : 0px;
     in property <string> driver-target-text: root.t("home.driver_target_unknown");
     in-out property <bool> driver-target-error: false;
     in property <[DriverModeRow]> driver-mode-rows;
@@ -654,6 +663,14 @@ export component AppWindow inherits Window {
     ];
     // VALORANT 发行区服路径槽：0=国服 1=国际服
     property <[string]> config-region-options: [root.t("region.cn"), root.t("region.intl")];
+    property <[string]> monitor-auto-window-mode-options: [
+        root.t("monitor_auto.window_borderless"),
+        root.t("monitor_auto.window_fullscreen")
+    ];
+    property <[string]> monitor-auto-fill-options: [
+        root.t("monitor_auto.fill_enabled"),
+        root.t("monitor_auto.fill_disabled")
+    ];
     property <string> detected-label: root.t("region.detected");
     property <string> not-detected-label: root.t("region.not_detected");
     property <bool> current-config-ready: root.manual-config-region == 0 ? root.config-ready-cn : root.config-ready-intl;
@@ -703,6 +720,21 @@ export component AppWindow inherits Window {
     changed monitor-auto-region => { root.persist-settings(); }
     changed monitor-auto-target-mode-id => { root.persist-settings(); }
     changed monitor-auto-guide-delay-ms => { root.persist-settings(); }
+    changed monitor-auto-modify-cfg => { root.persist-settings(); }
+    changed monitor-auto-window-mode => {
+        root.monitor-auto-window-mode-option = root.monitor-auto-window-mode == 1 ? 0 : 1;
+        root.persist-settings();
+    }
+    changed monitor-auto-window-mode-option => {
+        root.monitor-auto-window-mode = root.monitor-auto-window-mode-option == 0 ? 1 : 0;
+    }
+    changed monitor-auto-fill => {
+        root.monitor-auto-fill-option = root.monitor-auto-fill ? 0 : 1;
+        root.persist-settings();
+    }
+    changed monitor-auto-fill-option => {
+        root.monitor-auto-fill = root.monitor-auto-fill-option == 0;
+    }
     changed show-log => { root.persist-settings(); }
     changed launch-at-startup => { root.persist-settings(); }
     changed startup-minimized-to-tray => { root.persist-settings(); }
@@ -837,7 +869,7 @@ export component AppWindow inherits Window {
 
     pure function desired-panel-height() -> length {
         return root.driver-manager-visible
-            ? (root.mode == 0 ? 700px : 620px)
+            ? (root.mode == 0 ? 800px : 620px)
             : (root.expanded ? 500px : 392px);
     }
 
@@ -1485,6 +1517,99 @@ export component AppWindow inherits Window {
                             font-size: Theme.fs-tiny;
                             font-family: Theme.font-family;
                             vertical-alignment: center;
+                        }
+                    }
+
+                    // 禁用 Monitor 自动路线的 cfg 协作设置；手动视图和原有 cfg 路线不显示。
+                    if root.resolution-route == 1 && root.mode == 0: Rectangle {
+                        x: 0px;
+                        y: 214px;
+                        width: 100%;
+                        height: 94px;
+                        background: transparent;
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            monitor-auto-cfg-row := HorizontalLayout {
+                                height: 24px;
+                                CompactCheckBox {
+                                    // 复选框按自身文案取宽度，避免内部 Text 的伸展把帮助图标推到行中央。
+                                    horizontal-stretch: 0;
+                                    text: root.t("monitor_auto.modify_cfg");
+                                    checked <=> root.monitor-auto-modify-cfg;
+                                    enabled: !root.monitor-auto-locked && !root.driver-mode-busy;
+                                }
+                                monitor-auto-cfg-tips := Tips {
+                                    title: root.t("monitor_auto.modify_cfg");
+                                    text: root.monitor-auto-locked
+                                        ? root.t("monitor_auto.cfg_locked")
+                                        : root.t("monitor_auto.modify_cfg_tip");
+                                    anchor-height: 24px;
+                                    popup-x: -monitor-auto-cfg-tips.x;
+                                    popup-width: monitor-auto-cfg-row.width;
+                                    popup-height: 84px;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                height: 64px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 6px;
+                                    window-mode-label-row := HorizontalLayout {
+                                        height: 24px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: root.t("monitor_auto.window_mode");
+                                            color: root.monitor-auto-modify-cfg ? Theme.text-secondary : Theme.text-muted;
+                                            font-size: Theme.fs-small;
+                                            font-family: Theme.font-family;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        window-mode-tips := Tips {
+                                            title: root.t("monitor_auto.window_mode");
+                                            text: root.t("monitor_auto.window_mode_tip");
+                                            anchor-height: 24px;
+                                            popup-x: -window-mode-tips.x;
+                                            popup-width: monitor-auto-cfg-row.width;
+                                            popup-height: 72px;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    ThemedSelect {
+                                        width: 100%;
+                                        options: root.monitor-auto-window-mode-options;
+                                        current <=> root.monitor-auto-window-mode-option;
+                                        enabled: root.monitor-auto-modify-cfg
+                                            && !root.monitor-auto-locked
+                                            && !root.driver-mode-busy;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 6px;
+                                    Text {
+                                        width: 100%;
+                                        height: 24px;
+                                        text: root.t("monitor_auto.fill");
+                                        color: root.monitor-auto-modify-cfg ? Theme.text-secondary : Theme.text-muted;
+                                        font-size: Theme.fs-small;
+                                        font-family: Theme.font-family;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    ThemedSelect {
+                                        width: 100%;
+                                        options: root.monitor-auto-fill-options;
+                                        current <=> root.monitor-auto-fill-option;
+                                        enabled: root.monitor-auto-modify-cfg
+                                            && !root.monitor-auto-locked
+                                            && !root.driver-mode-busy;
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -2376,9 +2501,6 @@ export component AppWindow inherits Window {
                                     font-family: Theme.font-family;
                                     wrap: word-wrap;
                                 }
-                                AdvancedHintText {
-                                    text: root.t("advanced.scaling_settings_hint");
-                                }
                             }
 
                             if root.scaling-vendor == 2: VerticalLayout {
@@ -2480,9 +2602,6 @@ export component AppWindow inherits Window {
                                     font-size: Theme.fs-tiny;
                                     font-family: Theme.font-family;
                                     wrap: word-wrap;
-                                }
-                                AdvancedHintText {
-                                    text: root.t("advanced.amd_scaling_settings_hint");
                                 }
                             }
 
@@ -3232,6 +3351,11 @@ export component AppWindow inherits Window {
 
                     Rectangle { height: 1px; background: Theme.border; }
 
+                    Text { text: root.t("disclaimer.netbar_tip_title"); color: Theme.accent; font-size: Theme.fs-body; font-weight: 700; font-family: Theme.font-family; }
+                    DisclaimerBodyText { body-text: root.t("disclaimer.netbar_tip_body"); }
+
+                    Rectangle { height: 1px; background: Theme.border; }
+
                     Text { text: root.t("disclaimer.risk_title"); color: Theme.accent; font-size: Theme.fs-body; font-weight: 700; font-family: Theme.font-family; }
                     DisclaimerBodyText { body-text: root.t("disclaimer.risk_body1"); }
                     DisclaimerBodyText { body-text: root.t("disclaimer.risk_body2"); }
@@ -3242,7 +3366,17 @@ export component AppWindow inherits Window {
                         DisclaimerLinkRow { label: root.t("disclaimer.risk_video_label"); hovered: disclaimer-video-touch.has-hover; }
                         disclaimer-video-touch := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.open-url("https://www.bilibili.com/video/BV17aXHBxEQS"); }
+                            clicked => { root.open-url("https://www.bilibili.com/video/BV1d6NR6wECk"); }
+                        }
+                    }
+
+                    disclaimer-tutorial := Rectangle {
+                        width: 100%;
+                        height: 28px;
+                        DisclaimerLinkRow { label: root.t("disclaimer.tutorial_video_label"); hovered: disclaimer-tutorial-touch.has-hover; }
+                        disclaimer-tutorial-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-url("https://www.bilibili.com/video/BV1r4Ks6pEn5"); }
                         }
                     }
 

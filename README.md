@@ -77,13 +77,19 @@ Get-FileHash .\valstretch.exe -Algorithm SHA256
 
 习惯 16:9 原生比例、在意账号安全的，继续使用原生设置即可，没人能逼你换分辨率也没人求你用工具，不想再看到「这不就是改文件吗？隔壁都封 10 年了」「改比例不如练枪」这种不经过大脑的车轱辘话，爱用不用
 
+### 网吧环境提示
+
+绝大多数网吧属于无盘系统，无法修改游戏配置（cfg），自动模式可能失效，请使用手动模式
+
 ### 风险说明
 
 关于改配置文件的风险：怕别用，用别怕。被封也不需要来找我，权当误封等误解吧 😀
 
 工具的操作都在本机完成，主要对应手动修改游戏配置、管理显卡分辨率和切换 Windows 显示模式；不同实现路线的操作边界不同。使用前请确认自己理解当前选择的路线和恢复方式 🫡
 
-工作原理参考 (B 站视频)：[BV1ToUXYxEan](https://www.bilibili.com/video/BV1ToUXYxEan)
+工作原理参考 (B 站视频)：[BV1d6NR6wECk](https://www.bilibili.com/video/BV1d6NR6wECk)
+
+使用教程 (B 站视频)：[BV1r4Ks6pEn5](https://www.bilibili.com/video/BV1r4Ks6pEn5)
 
 ### 关于项目
 

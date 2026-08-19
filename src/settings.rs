@@ -44,6 +44,12 @@ pub struct Settings {
     pub monitor_auto_target_mode_id: String,
     /// 1280x882 被游戏窗口稳定采用后，到切换目标模式前的停留时间（毫秒）。
     pub monitor_auto_guide_delay_ms: u32,
+    /// 禁用 Monitor 自动路线是否允许维护 VALORANT GameUserSettings.ini。
+    pub monitor_auto_modify_cfg: bool,
+    /// 自动路线写入的窗口模式：0=全屏，1=全屏窗口（无边框）。
+    pub monitor_auto_window_mode: i32,
+    /// 自动路线是否写入填充画面设置。
+    pub monitor_auto_fill: bool,
     /// 目标分辨率宽。
     pub width: u32,
     /// 目标分辨率高。
@@ -102,6 +108,7 @@ pub enum SettingsValidationError {
     ManualConfigRegion { value: i32 },
     MonitorAutoRegion { value: i32 },
     MonitorAutoGuideDelay { value: u32 },
+    MonitorAutoWindowMode { value: i32 },
     NotifyPosition { value: i32 },
     NotifyDuration { value: u32 },
     PollInterval { value: u32 },
@@ -125,6 +132,7 @@ impl SettingsValidationError {
             Self::ManualConfigRegion { .. } => "validation.manual_config_region",
             Self::MonitorAutoRegion { .. } => "validation.monitor_auto_region",
             Self::MonitorAutoGuideDelay { .. } => "validation.monitor_auto_guide_delay",
+            Self::MonitorAutoWindowMode { .. } => "validation.monitor_auto_window_mode",
             Self::NotifyPosition { .. } => "validation.notify_position",
             Self::NotifyDuration { .. } => "validation.notify_duration",
             Self::PollInterval { .. } => "validation.poll_interval",
@@ -156,6 +164,7 @@ impl SettingsValidationError {
             Self::NotifyDuration { value } => vec![value.to_string()],
             Self::PollInterval { value } => vec![value.to_string()],
             Self::MonitorAutoGuideDelay { value } => vec![value.to_string()],
+            Self::MonitorAutoWindowMode { value } => vec![value.to_string()],
             Self::AbsolutePath { name, value } => vec![name.to_string(), value.clone()],
             Self::AutoModeRequiresRegionPath
             | Self::MonitorAutoModeRequiresTarget
@@ -190,6 +199,9 @@ impl Default for Settings {
             // 首次升级必须由用户明确选择，不能按旧宽高猜测某个同尺寸模式。
             monitor_auto_target_mode_id: String::new(),
             monitor_auto_guide_delay_ms: DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS,
+            monitor_auto_modify_cfg: true,
+            monitor_auto_window_mode: 1,
+            monitor_auto_fill: true,
             // 默认 1440x1080：经典 4:3 拉伸，属标准模式，无需新增自定义分辨率。
             width: 1440,
             height: 1080,
@@ -315,6 +327,13 @@ impl Settings {
         {
             return Err(SettingsValidationError::MonitorAutoGuideDelay {
                 value: self.monitor_auto_guide_delay_ms,
+            }
+            .into());
+        }
+
+        if !(0..=1).contains(&self.monitor_auto_window_mode) {
+            return Err(SettingsValidationError::MonitorAutoWindowMode {
+                value: self.monitor_auto_window_mode,
             }
             .into());
         }
@@ -668,6 +687,18 @@ mod tests {
         .validate()
         .is_err());
         assert!(Settings {
+            monitor_auto_window_mode: -1,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            monitor_auto_window_mode: 2,
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
             notify_position: 6,
             ..Settings::default()
         }
@@ -739,6 +770,15 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn monitor_auto_cfg_defaults_are_explicit() {
+        let settings = Settings::default();
+        assert!(settings.monitor_auto_modify_cfg);
+        assert_eq!(settings.monitor_auto_window_mode, 1);
+        assert!(settings.monitor_auto_fill);
+        settings.validate().unwrap();
     }
 
     #[test]
