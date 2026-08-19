@@ -403,7 +403,9 @@ mod ui_contract_tests {
         // 拖拽结束后回写并持久化窗口大小；启动时按记忆尺寸设置窗口。
         assert!(MAIN.contains("set_window_width"));
         assert!(MAIN.contains("set_window_height"));
-        assert!(MAIN.contains("let start_width = (saved.window_width as f32).max(MAIN_WINDOW_WIDTH);"));
+        assert!(
+            MAIN.contains("let start_width = (saved.window_width as f32).max(MAIN_WINDOW_WIDTH);")
+        );
         assert!(MAIN.contains("required_height.max(saved.window_height as f32)"));
         // 页面切换的自动高度以「页面所需高度」为下限，不收回用户自定义的更大尺寸。
         assert!(MAIN.contains("let floor = ui.get_window_height() as f32;"));
@@ -1550,9 +1552,8 @@ mod ui_contract_tests {
         assert!(APP_WINDOW.contains(
             "changed monitor-auto-window-mode-option => {\n        root.monitor-auto-window-mode = root.monitor-auto-window-mode-option == 0 ? 1 : 0;\n    }"
         ));
-        assert!(APP_WINDOW.contains(
-            "property <int> monitor-auto-fill-option: root.monitor-auto-fill ? 0 : 1;"
-        ));
+        assert!(APP_WINDOW
+            .contains("property <int> monitor-auto-fill-option: root.monitor-auto-fill ? 0 : 1;"));
         assert!(APP_WINDOW.contains(
             "changed monitor-auto-fill-option => {\n        root.monitor-auto-fill = root.monitor-auto-fill-option == 0;\n    }"
         ));

@@ -2142,7 +2142,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             // 差异过小直接设值，避免无意义动画抖动。
             if (target - start).abs() < 0.5 {
-                ui.window().set_size(slint::LogicalSize::new(start_w, target));
+                ui.window()
+                    .set_size(slint::LogicalSize::new(start_w, target));
                 return;
             }
 
@@ -2163,7 +2164,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         return; // 已被更新的 resize 取消
                     }
                     let _ = ui_weak_anim.upgrade_in_event_loop(move |ui| {
-                        ui.window().set_size(slint::LogicalSize::new(start_w, cur_h));
+                        ui.window()
+                            .set_size(slint::LogicalSize::new(start_w, cur_h));
                     });
                     std::thread::sleep(Duration::from_millis(FRAME_MS));
                 }
