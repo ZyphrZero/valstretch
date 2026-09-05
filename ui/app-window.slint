@@ -345,10 +345,15 @@ export component AppWindow inherits Window {
     in property <bool> monitor-auto-guide-ready: false;
     in property <bool> monitor-auto-target-valid: false;
     in property <string> monitor-auto-target-label;
+    in property <bool> monitor-auto-multi-monitor-detected: false;
+    in property <string> monitor-auto-monitor-count-text;
     property <bool> monitor-auto-locked: root.resolution-route == 1 && root.auto-mode;
     // Legacy layout contract retained in the source for tooling that identifies the base offset:
     // property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;
     property <length> driver-manager-mode-offset: root.mode == 0 ? 236px : 0px;
+    // 多显示器提示行出现时，自动页其下所有绝对定位块整体下移 36px，原有间距保持不变。
+    property <length> monitor-auto-multi-monitor-offset:
+        root.mode == 0 && root.monitor-auto-multi-monitor-detected ? 36px : 0px;
     in property <string> driver-target-text: root.t("home.driver_target_unknown");
     in-out property <bool> driver-target-error: false;
     in property <[DriverModeRow]> driver-mode-rows;
@@ -1485,9 +1490,25 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.mode == 0: monitor-auto-guide-delay-row := HorizontalLayout {
+                    // 多显示器预告知：本路线在游戏期间会停用全部 Monitor 设备。
+                    if root.mode == 0 && root.monitor-auto-multi-monitor-detected: VerticalLayout {
                         x: 0px;
                         y: 178px;
+                        width: 100%;
+                        height: 32px;
+                        Text {
+                            text: root.ta("monitor_auto.multi_monitor_hint", [root.monitor-auto-monitor-count-text]);
+                            color: Theme.warning;
+                            font-size: Theme.fs-tiny;
+                            font-family: Theme.font-family;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.mode == 0: monitor-auto-guide-delay-row := HorizontalLayout {
+                        x: 0px;
+                        y: 178px + root.monitor-auto-multi-monitor-offset;
                         width: 100%;
                         height: 30px;
                         spacing: 6px;
@@ -1527,7 +1548,7 @@ export component AppWindow inherits Window {
                     // 禁用 Monitor 自动路线的 cfg 协作设置；手动视图和原有 cfg 路线不显示。
                     if root.resolution-route == 1 && root.mode == 0: Rectangle {
                         x: 0px;
-                        y: 214px;
+                        y: 214px + root.monitor-auto-multi-monitor-offset;
                         width: 100%;
                         height: 94px;
                         background: transparent;
@@ -1619,7 +1640,7 @@ export component AppWindow inherits Window {
 
                     driver-mode-presets-title-row := HorizontalLayout {
                         x: 0px;
-                        y: 78px + root.driver-manager-mode-offset;
+                        y: 78px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset;
                         width: 100%;
                         height: 14px;
                         spacing: 6px;
@@ -1638,7 +1659,7 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         x: 0px;
-                        y: 100px + root.driver-manager-mode-offset;
+                        y: 100px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset;
                         width: 100%;
                         height: 24px;
                         spacing: 4px;
@@ -1664,7 +1685,7 @@ export component AppWindow inherits Window {
 
                     custom-mode-row := HorizontalLayout {
                         x: 0px;
-                        y: 132px + root.driver-manager-mode-offset;
+                        y: 132px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset;
                         width: 100%;
                         height: 34px;
                         spacing: 4px;
@@ -1720,7 +1741,7 @@ export component AppWindow inherits Window {
 
                     mode-actions-row := HorizontalLayout {
                         x: 0px;
-                        y: 174px + root.driver-manager-mode-offset;
+                        y: 174px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset;
                         width: 100%;
                         height: 34px;
                         spacing: 4px;
@@ -1763,9 +1784,9 @@ export component AppWindow inherits Window {
 
                     mode-list-scroll := ScrollView {
                         x: 0px;
-                        y: 216px + root.driver-manager-mode-offset;
+                        y: 216px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset;
                         width: 100%;
-                        height: parent.height - 216px - root.driver-manager-mode-offset;
+                        height: parent.height - 216px - root.driver-manager-mode-offset - root.monitor-auto-multi-monitor-offset;
                         // ScrollView 不会从绝对定位的子项推导可滚动范围；必须显式给出
                         // 视口内容高度，否则 viewport-y 始终被钳制为 0，滚轮和拖拽越界
                         // 自动滚动都不会生效。

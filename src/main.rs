@@ -3540,18 +3540,51 @@ fn report_performance_error(ui: &AppWindow, key: &str, error: anyhow::Error) {
     set_status(ui, &message, ToastKind::Error);
 }
 
-fn load_driver_mode_snapshot(
-) -> anyhow::Result<(DriverModeCatalog, Option<display::DisplayModeSnapshot>)> {
+fn load_driver_mode_snapshot() -> anyhow::Result<(
+    DriverModeCatalog,
+    Option<display::DisplayModeSnapshot>,
+    Option<usize>,
+)> {
     let catalog = driver_modes::enumerate_primary_modes()?;
     let original = manual_display_state::load_saved_original()?;
-    Ok((catalog, original))
+    let monitor_count = present_monitor_count_for_hint();
+    Ok((catalog, original, monitor_count))
 }
 
-fn load_startup_driver_mode_snapshot(
-) -> anyhow::Result<(DriverModeCatalog, Option<display::DisplayModeSnapshot>)> {
+fn load_startup_driver_mode_snapshot() -> anyhow::Result<(
+    DriverModeCatalog,
+    Option<display::DisplayModeSnapshot>,
+    Option<usize>,
+)> {
     let catalog = driver_modes::enumerate_primary_modes_after_startup()?;
     let original = manual_display_state::load_saved_original()?;
-    Ok((catalog, original))
+    let monitor_count = present_monitor_count_for_hint();
+    Ok((catalog, original, monitor_count))
+}
+
+/// 配置期多显示器提示所需的 present Monitor 数量。
+///
+/// 这是提示层数据：读取失败时返回 `None` 并隐藏提示；自动模式的权威校验
+/// （全部 started 且 disableable）仍在开启周期开始时以真实错误上报。
+fn present_monitor_count_for_hint() -> Option<usize> {
+    match monitor_device::enumerate_present_monitors() {
+        Ok(monitors) => Some(monitors.len()),
+        Err(error) => {
+            log::warn!("读取 present Monitor 数量失败，隐藏多显示器提示: {error:#}");
+            None
+        }
+    }
+}
+
+fn multi_monitor_hint_visible(monitor_count: Option<usize>) -> bool {
+    monitor_count.is_some_and(|count| count >= 2)
+}
+
+fn apply_multi_monitor_hint(ui: &AppWindow, monitor_count: Option<usize>) {
+    ui.set_monitor_auto_multi_monitor_detected(multi_monitor_hint_visible(monitor_count));
+    if let Some(count) = monitor_count {
+        ui.set_monitor_auto_monitor_count_text(count.to_string().into());
+    }
 }
 
 fn initialize_driver_modes_at_startup(ui: &AppWindow) {
@@ -3569,13 +3602,14 @@ fn initialize_driver_modes_at_startup(ui: &AppWindow) {
                 return;
             }
             match result {
-                Ok((catalog, original)) => {
+                Ok((catalog, original, monitor_count)) => {
                     apply_driver_catalog(&ui, &catalog);
                     apply_saved_original(
                         &ui,
                         original,
                         (catalog.target.current_width, catalog.target.current_height),
                     );
+                    apply_multi_monitor_hint(&ui, monitor_count);
                     ui.invoke_startup_driver_modes_ready();
                 }
                 Err(error) => {
@@ -3628,13 +3662,14 @@ fn refresh_monitor_auto_page_async(ui: &AppWindow) {
             }
             refresh_all_region_config_status(&ui);
             match driver_snapshot {
-                Ok((catalog, original)) => {
+                Ok((catalog, original, monitor_count)) => {
                     apply_driver_catalog(&ui, &catalog);
                     apply_saved_original(
                         &ui,
                         original,
                         (catalog.target.current_width, catalog.target.current_height),
                     );
+                    apply_multi_monitor_hint(&ui, monitor_count);
                     let message = t(&ui, "runtime.monitor_auto_config_refreshed");
                     push_log(&ui, &message);
                     set_status(&ui, &message, ToastKind::Success);
@@ -3660,13 +3695,14 @@ fn refresh_driver_modes_async(ui: &AppWindow, notify: bool) {
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_driver_mode_busy(false);
             match result {
-                Ok((catalog, original)) => {
+                Ok((catalog, original, monitor_count)) => {
                     apply_driver_catalog(&ui, &catalog);
                     apply_saved_original(
                         &ui,
                         original,
                         (catalog.target.current_width, catalog.target.current_height),
                     );
+                    apply_multi_monitor_hint(&ui, monitor_count);
                     if notify {
                         let message = tr(
                             &ui,
@@ -4551,6 +4587,24 @@ mod runtime_log_ui_tests {
         });
 
         assert_eq!(line, "[14:30:01] application started\n");
+    }
+}
+
+#[cfg(test)]
+mod multi_monitor_hint_tests {
+    use super::multi_monitor_hint_visible;
+
+    #[test]
+    fn hint_is_hidden_below_two_or_without_a_count() {
+        assert!(!multi_monitor_hint_visible(None));
+        assert!(!multi_monitor_hint_visible(Some(0)));
+        assert!(!multi_monitor_hint_visible(Some(1)));
+    }
+
+    #[test]
+    fn hint_is_visible_from_two_monitors_on() {
+        assert!(multi_monitor_hint_visible(Some(2)));
+        assert!(multi_monitor_hint_visible(Some(4)));
     }
 }
 

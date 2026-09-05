@@ -629,14 +629,18 @@ mod ui_contract_tests {
             .unwrap()
             .0;
 
-        assert!(actions.contains("y: 174px + root.driver-manager-mode-offset;"));
+        assert!(actions.contains(
+            "y: 174px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset;"
+        ));
         assert!(actions.contains("create-modes-button := ActionButton"));
         assert!(actions.contains("restore-mode-button := ActionButton"));
         assert_eq!(actions.matches("horizontal-stretch: 1;").count(), 2);
         assert!(!actions.contains("adopt-current"));
-        assert!(APP_WINDOW.contains("y: 216px + root.driver-manager-mode-offset;"));
+        assert!(APP_WINDOW.contains(
+            "y: 216px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset;"
+        ));
         assert!(
-            APP_WINDOW.contains("height: parent.height - 216px - root.driver-manager-mode-offset;")
+            APP_WINDOW.contains("height: parent.height - 216px - root.driver-manager-mode-offset - root.monitor-auto-multi-monitor-offset;")
         );
         assert!(!APP_WINDOW.contains("adopt-current"));
         assert!(!MAIN.contains("adopt_current"));
@@ -1581,7 +1585,9 @@ mod ui_contract_tests {
             "property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;"
         ));
         assert!(APP_WINDOW.contains("y: 142px;\n                        width: 100%;\n                        height: 32px;"));
-        assert!(APP_WINDOW.contains("y: 178px;\n                        width: 100%;\n                        height: 30px;"));
+        assert!(APP_WINDOW.contains(
+            "y: 178px + root.monitor-auto-multi-monitor-offset;\n                        width: 100%;\n                        height: 30px;"
+        ));
         let delay_row = APP_WINDOW
             .split_once("monitor-auto-guide-delay-row := HorizontalLayout {")
             .unwrap()
@@ -1988,6 +1994,34 @@ mod ui_contract_tests {
         assert!(vendor_scaling < custom_resolution);
         assert!(advanced_layout.contains("if root.scaling-vendor == 1: VerticalLayout"));
         assert!(advanced_layout.contains("if root.scaling-vendor == 2: VerticalLayout"));
+    }
+
+    #[test]
+    fn multi_monitor_hint_announces_full_stop_and_shifts_the_auto_page() {
+        assert!(
+            APP_WINDOW.contains("in property <bool> monitor-auto-multi-monitor-detected: false;")
+        );
+        assert!(APP_WINDOW.contains(
+            "text: root.ta(\"monitor_auto.multi_monitor_hint\", [root.monitor-auto-monitor-count-text]);"
+        ));
+        assert!(APP_WINDOW.contains(
+            "if root.mode == 0 && root.monitor-auto-multi-monitor-detected: VerticalLayout {"
+        ));
+        // 提示行占位时，自动页其下的全部绝对定位块（引导延迟、cfg 协作与 5 个驱动区锚点）
+        // 必须同步下移，模式列表高度同步收窄，避免与提示行重叠。
+        assert_eq!(
+            APP_WINDOW
+                .matches("+ root.monitor-auto-multi-monitor-offset;")
+                .count(),
+            7
+        );
+        assert!(APP_WINDOW.contains(
+            "height: parent.height - 216px - root.driver-manager-mode-offset - root.monitor-auto-multi-monitor-offset;"
+        ));
+        assert!(MAIN.contains("monitor_count.is_some_and(|count| count >= 2)"));
+        assert!(ZH_CN
+            .contains("multi_monitor_hint = \"检测到 {0} 台显示器：自动拉伸期间将全部暂时停用"));
+        assert!(EN.contains("multi_monitor_hint = \"Detected {0} monitors"));
     }
 
     #[test]
