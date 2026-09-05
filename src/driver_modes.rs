@@ -358,7 +358,7 @@ impl RegistryTarget {
     fn same_display_source(&self, other: &Self) -> bool {
         self.vendor == other.vendor
             && match (self.physical_monitor_key(), other.physical_monitor_key()) {
-                (Some(this), Some(that)) => this.eq_ignore_ascii_case(&that),
+                (Some(this), Some(that)) => this.eq_ignore_ascii_case(that),
                 _ => self
                     .gdi_device_name
                     .eq_ignore_ascii_case(&other.gdi_device_name),

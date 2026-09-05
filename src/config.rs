@@ -1849,7 +1849,6 @@ FullscreenMode=9\n";
         fs::set_permissions(&ini, permissions).unwrap();
 
         let error = apply_with_backup(&ini, &ResolutionConfig::new(1440, 1080)).unwrap_err();
-        let error = anyhow::Error::from(error);
         let user_message = format_config_error_for_user(&error)
             .expect("manual and automatic config writes must share access guidance");
 
@@ -1875,7 +1874,6 @@ FullscreenMode=9\n";
         fs::set_permissions(&ini, permissions).unwrap();
 
         let error = restore_backup(&ini).unwrap_err();
-        let error = anyhow::Error::from(error);
         let user_message = format_config_error_for_user(&error)
             .expect("config restore failures must share the access guidance");
 
@@ -1895,10 +1893,14 @@ FullscreenMode=9\n";
         let ini = base.join("GameUserSettings.ini");
         fs::write(&ini, MONITOR_AUTO_SAMPLE_LF).unwrap();
 
-        let error = repair_monitor_auto_files_with(&[ini.clone()], |_path, _content| {
-            Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected access denied").into())
-        })
-        .unwrap_err();
+        let error =
+            repair_monitor_auto_files_with(std::slice::from_ref(&ini), |_path, _content| {
+                Err(
+                    io::Error::new(io::ErrorKind::PermissionDenied, "injected access denied")
+                        .into(),
+                )
+            })
+            .unwrap_err();
         let user_message = format_config_error_for_user(&error)
             .expect("permission-denied config writes must have dedicated guidance");
 
