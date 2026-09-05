@@ -342,16 +342,32 @@ struct PrimarySession {
 struct RegistryTarget {
     vendor: GpuVendor,
     gdi_device_name: String,
-    // Diagnostic metadata only. Windows clears this while the Monitor devnode is disabled.
+    // 物理显示器设备接口路径；非空时是跨会话稳定的归属键。Windows 在 Monitor
+    // devnode 被禁用期间会清空该字段，此时只能退回 GDI 名称匹配。
     monitor_device_path: String,
 }
 
 impl RegistryTarget {
+    /// 判断两条登记是否指向同一物理显示源。
+    ///
+    /// GDI 显示编号（`\\.\DISPLAYn`）在显示器被禁用再启用后会重新分配——Monitor
+    /// 自动路线每局游戏都会触发该循环，因此它不能作为跨会话的归属键，否则已登记
+    /// 的模式会在下一次启动后从列表中消失。两侧都记录了 Monitor 设备接口路径时以
+    /// 它为准（同一台显示器接同一端口时稳定）；任一侧缺失时回退到 GDI 名称，保持
+    /// 禁用过程中（Windows 清空路径）的匹配能力。
     fn same_display_source(&self, other: &Self) -> bool {
         self.vendor == other.vendor
-            && self
-                .gdi_device_name
-                .eq_ignore_ascii_case(&other.gdi_device_name)
+            && match (self.physical_monitor_key(), other.physical_monitor_key()) {
+                (Some(this), Some(that)) => this.eq_ignore_ascii_case(&that),
+                _ => self
+                    .gdi_device_name
+                    .eq_ignore_ascii_case(&other.gdi_device_name),
+            }
+    }
+
+    fn physical_monitor_key(&self) -> Option<&str> {
+        let path = self.monitor_device_path.trim();
+        (!path.is_empty()).then_some(path)
     }
 }
 
@@ -2109,6 +2125,82 @@ mod tests {
 
         assert_eq!(descriptors.len(), 1);
         assert_eq!((descriptors[0].width, descriptors[0].height), (1440, 1080));
+    }
+
+    const PHYSICAL_MONITOR_PATH: &str =
+        r"\\?\DISPLAY#MSI4CD8#5&3829aa44&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+
+    fn renumbered_registry_target(gdi_device_name: &str) -> RegistryTarget {
+        RegistryTarget {
+            vendor: GpuVendor::Nvidia,
+            gdi_device_name: gdi_device_name.to_string(),
+            monitor_device_path: PHYSICAL_MONITOR_PATH.to_string(),
+        }
+    }
+
+    #[test]
+    fn gdi_renumbering_after_monitor_cycle_keeps_ownership() {
+        // Monitor 自动路线每局游戏禁用再启用显示器后，Windows 会重新分配 GDI 编号
+        // （实测 DISPLAY29 -> DISPLAY1）；物理设备接口路径保持不变。
+        let registered = renumbered_registry_target(r"\\.\DISPLAY29");
+        let current = renumbered_registry_target(r"\\.\DISPLAY1");
+
+        assert!(registered.same_display_source(&current));
+        assert!(current.same_display_source(&registered));
+    }
+
+    #[test]
+    fn different_physical_monitors_never_share_ownership_despite_gdi_reuse() {
+        let mut other_monitor = renumbered_registry_target(r"\\.\DISPLAY1");
+        other_monitor.monitor_device_path =
+            r"\\?\DISPLAY#ACR4CD8#5&3829aa44&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"
+                .to_string();
+
+        assert!(!renumbered_registry_target(r"\\.\DISPLAY1").same_display_source(&other_monitor));
+    }
+
+    #[test]
+    fn missing_monitor_path_falls_back_to_gdi_name() {
+        let mut without_path = test_registry_target();
+        without_path.monitor_device_path.clear();
+        let mut other_gdi = without_path.clone();
+        other_gdi.gdi_device_name = r"\\.\DISPLAY2".to_string();
+
+        assert!(without_path.same_display_source(&test_registry_target()));
+        assert!(!without_path.same_display_source(&other_gdi));
+    }
+
+    #[test]
+    fn registered_existing_mode_survives_monitor_renumbering_restart() {
+        let mode = AvailableDisplayMode {
+            width: 1920,
+            height: 1440,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        };
+        let registry = CustomModeRegistry {
+            schema_version: REGISTRY_SCHEMA_VERSION,
+            entries: vec![RegistryEntry {
+                target: renumbered_registry_target(r"\\.\DISPLAY29"),
+                identity: ModeIdentity::Existing(mode.into()),
+                nvidia_backend: None,
+            }],
+        };
+        let current_target = renumbered_registry_target(r"\\.\DISPLAY1");
+        let mut descriptors = Vec::new();
+
+        append_registered_existing_modes(
+            &mut descriptors,
+            &registry,
+            &current_target,
+            &[mode],
+            GpuVendor::Nvidia,
+        )
+        .unwrap();
+
+        assert_eq!(descriptors.len(), 1);
+        assert_eq!((descriptors[0].width, descriptors[0].height), (1920, 1440));
+        assert!(descriptors[0].id.starts_with("existing-"));
     }
 
     #[test]

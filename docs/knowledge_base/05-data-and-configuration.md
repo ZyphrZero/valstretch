@@ -334,13 +334,12 @@ GameUserSettings.ini.valbak
 
 ### `custom-mode-registry.json`
 
-记录 ValStretch 创建或显式登记的模式身份。归属范围是：
+记录 ValStretch 创建或显式登记的模式身份。归属匹配键（`driver_modes::RegistryTarget::same_display_source`）：
 
-```text
-GPU vendor + GDI display source name
-```
+- 双方 `monitor_device_path` 均非空时，按 `GPU vendor + Monitor 设备接口路径` 忽略大小写精确匹配。
+- 任一方为空时回退 `GPU vendor + GDI display source name`。
 
-`monitorDevicePath` 仅作诊断。禁用 Monitor 后 CCD target 的该字段可能变空，如果把它当归属主键，会造成模式消失、重复登记或所有权丢失。
+原因：GDI 显示编号（`\\.\DISPLAYn`）在显示器被禁用再启用后会重新分配——Monitor 自动路线每局游戏都会触发该循环，只按 GDI 名匹配会让已登记模式在下一次启动后从列表中消失、自动目标被清空。Monitor 设备接口路径（`\\?\DISPLAY#<EDID 哈希>#<父设备&实例>#...`）在同一台显示器接同一端口时跨禁用/启用循环稳定，是正确的物理归属键；但禁用期间 Windows 会把它清空，因此必须保留 GDI 回退而不是删除它。
 
 Registry 区分：
 
