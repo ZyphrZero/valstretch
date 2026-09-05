@@ -3,3 +3,4 @@
 /dist
 !ui/
 .omx/
+.zcode/
