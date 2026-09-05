@@ -221,8 +221,10 @@ fn read_run_value() -> Result<Option<String>> {
                 bail!("HKCU Run\\ValStretch 不是有效的 UTF-16 字符串");
             }
             let units = data[..size as usize]
-                .chunks_exact(2)
-                .map(|bytes| u16::from_ne_bytes([bytes[0], bytes[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|bytes| u16::from_ne_bytes(*bytes))
                 .take_while(|unit| *unit != 0)
                 .collect::<Vec<_>>();
             Ok(Some(String::from_utf16(&units).context(
@@ -428,8 +430,10 @@ fn has_admin_compatibility_flag(executable: &Path) -> Result<bool> {
                     bail!("{root_name} RUNASADMIN 兼容性值不是有效的 UTF-16 字符串");
                 }
                 let units = data[..read_size as usize]
-                    .chunks_exact(2)
-                    .map(|bytes| u16::from_ne_bytes([bytes[0], bytes[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|bytes| u16::from_ne_bytes(*bytes))
                     .take_while(|unit| *unit != 0)
                     .collect::<Vec<_>>();
                 Ok(Some(String::from_utf16(&units).with_context(|| {
