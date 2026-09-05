@@ -605,8 +605,11 @@ mod imp {
         );
         if config_ret != CR_SUCCESS {
             bail!(
-                "CM_Get_DevNode_Status({instance_id}) 失败，CONFIGRET {}",
-                config_ret.0
+                "CM_Get_DevNode_Status({instance_id}) 失败：{}",
+                crate::monitor_device::describe_configret(
+                    config_ret.0,
+                    crate::monitor_device::DevNodeOperation::QueryStatus
+                )
             );
         }
 

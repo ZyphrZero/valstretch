@@ -7,6 +7,98 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// cfgmgr32.h 的 CONFIGRET 返回码（十进制），与 windows crate 的 `CR_*` 常量一致。
+///
+/// 这里保留字面量而非直接引用 crate 常量，是为了让跨平台测试也能覆盖错误文案；
+/// 对应关系由 Windows 侧 `configret_literals_match_windows_crate_constants` 锁定。
+pub(crate) mod configret_codes {
+    pub const INVALID_DEVNODE: u32 = 5;
+    pub const NO_SUCH_DEVNODE: u32 = 13;
+    pub const FAILURE: u32 = 19;
+    pub const REMOVE_VETOED: u32 = 23;
+    pub const DEVICE_NOT_THERE: u32 = 36;
+    pub const NOT_DISABLEABLE: u32 = 40;
+    pub const QUERY_VETOED: u32 = 42;
+    pub const ACCESS_DENIED: u32 = 51;
+}
+
+/// 需要翻译 CONFIGRET 的 DevNode 操作；重试引导必须与操作方向一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DevNodeOperation {
+    Disable,
+    Enable,
+    QueryStatus,
+}
+
+/// 把 CM_* DevNode API 的 CONFIGRET 返回码翻译成常量名、根因与用户引导。
+///
+/// `CM_Disable_DevNode` / `CM_Enable_DevNode` 不返回 veto 详情（无 PNP_VETO_TYPE
+/// 出参），因此 CR_REMOVE_VETOED 只能归纳根因方向并明确说明该限制，不虚构具体来源。
+pub(crate) fn describe_configret(code: u32, operation: DevNodeOperation) -> String {
+    match code {
+        configret_codes::INVALID_DEVNODE
+        | configret_codes::NO_SUCH_DEVNODE
+        | configret_codes::DEVICE_NOT_THERE => {
+            let name = match code {
+                configret_codes::INVALID_DEVNODE => "CR_INVALID_DEVNODE",
+                configret_codes::NO_SUCH_DEVNODE => "CR_NO_SUCH_DEVNODE",
+                _ => "CR_DEVICE_NOT_THERE",
+            };
+            format!(
+                "CONFIGRET {code}（{name}，设备实例已失效）：Windows 显示拓扑已变化，此前记录的 Monitor 设备实例不再存在。\
+                 请确认显示器线缆与接口连接稳定，在 ValStretch 中刷新显示模式后重试"
+            )
+        }
+        configret_codes::FAILURE => {
+            "CONFIGRET 19（CR_FAILURE，通用失败）：Windows 配置管理器未能完成该操作且未给出具体原因。\
+             请重启 Windows 后重试；若持续出现，请更新显卡驱动后重试"
+                .to_string()
+        }
+        configret_codes::REMOVE_VETOED => {
+            let vetoed_what = match operation {
+                DevNodeOperation::Disable => "对显示器的禁用",
+                DevNodeOperation::Enable => "对显示器的启用",
+                DevNodeOperation::QueryStatus => "显示器的状态读取",
+            };
+            let recovery = match operation {
+                DevNodeOperation::Disable => {
+                    "请关闭远程桌面、串流、录屏和游戏覆盖层等正在占用显示设备的软件，\
+                     等待其他显示切换结束后重新启动 VALORANT 重试；反复出现时请重启 Windows 再启动游戏"
+                }
+                DevNodeOperation::Enable => {
+                    "显示器当前仍处于禁用状态时，请在设备管理器中展开“监视器”手动启用它，或重启 Windows 恢复显示"
+                }
+                DevNodeOperation::QueryStatus => {
+                    "请关闭占用显示设备的软件后重试；反复出现时请重启 Windows"
+                }
+            };
+            format!(
+                "CONFIGRET 23（CR_REMOVE_VETOED，操作被否决）：Windows 或某个正在运行的组件否决了{vetoed_what}；\
+                 该接口不返回否决来源，无法进一步定位。{recovery}"
+            )
+        }
+        configret_codes::NOT_DISABLEABLE => {
+            "CONFIGRET 40（CR_NOT_DISABLEABLE，设备不可禁用）：该显示器或其驱动不允许禁用设备节点。\
+             请更新显卡与显示器驱动后重试；若仍被拒绝，说明该显示器不支持禁用监视器路线"
+                .to_string()
+        }
+        configret_codes::QUERY_VETOED => {
+            "CONFIGRET 42（CR_QUERY_VETOED，查询被否决）：Windows 或某个正在运行的组件否决了设备状态查询；\
+             该接口不返回否决来源。请关闭占用显示设备的软件后重试；反复出现时请重启 Windows"
+                .to_string()
+        }
+        configret_codes::ACCESS_DENIED => {
+            "CONFIGRET 51（CR_ACCESS_DENIED，权限不足）：当前进程没有完成该操作所需的管理员权限。\
+             请以管理员身份重新启动 ValStretch，确认 UAC 提示通过后再试"
+                .to_string()
+        }
+        other => format!(
+            "CONFIGRET {other}（未归类返回码）：Windows 配置管理器返回了 ValStretch 未识别的错误码。\
+             请重启 Windows 后重试；若持续出现，请更新显卡驱动，并在反馈时附上该错误码"
+        ),
+    }
+}
+
 /// Monitor devnode 当前状态。`devinst` 是短生命周期句柄，因此不对外暴露或持久化。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonitorDeviceState {
@@ -89,7 +181,7 @@ where
 
 #[cfg(windows)]
 mod imp {
-    use super::MonitorDeviceState;
+    use super::{describe_configret, DevNodeOperation, MonitorDeviceState};
     use anyhow::{bail, Context, Result};
     use std::mem::size_of;
     use std::time::{Duration, Instant};
@@ -232,8 +324,8 @@ mod imp {
             }
             if result != CR_SUCCESS {
                 bail!(
-                    "CM_Disable_DevNode({instance_id}) 失败，CONFIGRET {}",
-                    result.0
+                    "CM_Disable_DevNode({instance_id}) 失败：{}",
+                    describe_configret(result.0, DevNodeOperation::Disable)
                 );
             }
         }
@@ -255,8 +347,8 @@ mod imp {
             }
             if result != CR_SUCCESS {
                 bail!(
-                    "CM_Enable_DevNode({instance_id}) 失败，CONFIGRET {}",
-                    result.0
+                    "CM_Enable_DevNode({instance_id}) 失败：{}",
+                    describe_configret(result.0, DevNodeOperation::Enable)
                 );
             }
         }
@@ -327,8 +419,8 @@ mod imp {
         let result = CM_Get_DevNode_Status(&mut status, &mut problem, devinst, 0);
         if result != CR_SUCCESS {
             bail!(
-                "CM_Get_DevNode_Status({instance_id}) 失败，CONFIGRET {}",
-                result.0
+                "CM_Get_DevNode_Status({instance_id}) 失败：{}",
+                describe_configret(result.0, DevNodeOperation::QueryStatus)
             );
         }
         Ok(MonitorDeviceState {
@@ -394,6 +486,81 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remove_vetoed_disable_guidance_names_cause_and_recovery() {
+        let text = describe_configret(configret_codes::REMOVE_VETOED, DevNodeOperation::Disable);
+
+        assert!(text.contains("CONFIGRET 23"));
+        assert!(text.contains("CR_REMOVE_VETOED"));
+        assert!(text.contains("否决了对显示器的禁用"));
+        assert!(text.contains("不返回否决来源"));
+        assert!(text.contains("重新启动 VALORANT"));
+    }
+
+    #[test]
+    fn remove_vetoed_enable_guidance_prioritizes_manual_recovery() {
+        let text = describe_configret(configret_codes::REMOVE_VETOED, DevNodeOperation::Enable);
+
+        assert!(text.contains("否决了对显示器的启用"));
+        assert!(text.contains("设备管理器"));
+        assert!(text.contains("重启 Windows"));
+        assert!(!text.contains("重新启动 VALORANT"));
+    }
+
+    #[test]
+    fn access_denied_guidance_requests_elevation() {
+        let text = describe_configret(configret_codes::ACCESS_DENIED, DevNodeOperation::Disable);
+
+        assert!(text.contains("CONFIGRET 51"));
+        assert!(text.contains("CR_ACCESS_DENIED"));
+        assert!(text.contains("管理员"));
+    }
+
+    #[test]
+    fn stale_instance_guidance_covers_all_topology_codes() {
+        for code in [
+            configret_codes::INVALID_DEVNODE,
+            configret_codes::NO_SUCH_DEVNODE,
+            configret_codes::DEVICE_NOT_THERE,
+        ] {
+            let text = describe_configret(code, DevNodeOperation::QueryStatus);
+            assert!(text.contains(&format!("CONFIGRET {code}")));
+            assert!(text.contains("设备实例已失效"));
+            assert!(text.contains("刷新显示模式"));
+        }
+    }
+
+    #[test]
+    fn not_disableable_guidance_states_route_limitation() {
+        let text = describe_configret(configret_codes::NOT_DISABLEABLE, DevNodeOperation::Disable);
+
+        assert!(text.contains("CR_NOT_DISABLEABLE"));
+        assert!(text.contains("不支持禁用监视器路线"));
+    }
+
+    #[test]
+    fn unknown_configret_keeps_the_raw_code() {
+        let text = describe_configret(4711, DevNodeOperation::QueryStatus);
+
+        assert!(text.contains("CONFIGRET 4711"));
+        assert!(text.contains("未归类返回码"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn configret_literals_match_windows_crate_constants() {
+        use windows::Win32::Devices::DeviceAndDriverInstallation as d;
+
+        assert_eq!(d::CR_INVALID_DEVNODE.0, configret_codes::INVALID_DEVNODE);
+        assert_eq!(d::CR_NO_SUCH_DEVNODE.0, configret_codes::NO_SUCH_DEVNODE);
+        assert_eq!(d::CR_FAILURE.0, configret_codes::FAILURE);
+        assert_eq!(d::CR_REMOVE_VETOED.0, configret_codes::REMOVE_VETOED);
+        assert_eq!(d::CR_DEVICE_NOT_THERE.0, configret_codes::DEVICE_NOT_THERE);
+        assert_eq!(d::CR_NOT_DISABLEABLE.0, configret_codes::NOT_DISABLEABLE);
+        assert_eq!(d::CR_QUERY_VETOED.0, configret_codes::QUERY_VETOED);
+        assert_eq!(d::CR_ACCESS_DENIED.0, configret_codes::ACCESS_DENIED);
+    }
 
     fn monitor(instance_id: &str, started: bool) -> MonitorDeviceState {
         MonitorDeviceState {

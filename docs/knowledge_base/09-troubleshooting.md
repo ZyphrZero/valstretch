@@ -258,6 +258,21 @@ NVIDIA override (`0x67`) 是独立开关。用户可在高级设置显式开启�
 
 不要把自动模式开关来回切换当作重试同一 PID 的方法。
 
+### CONFIGRET 返回码对照
+
+`CM_Disable_DevNode` / `CM_Enable_DevNode` / `CM_Get_DevNode_Status` 的失败码由 `monitor_device::describe_configret` 翻译为常量名、根因与引导（数值为十进制，与 cfgmgr32.h 的 `CR_*` 常量一致，windows crate 字面量由测试锁定）：
+
+| 数值 | 常量 | 含义 |
+| --- | --- | --- |
+| 5 / 13 / 36 | CR_INVALID_DEVNODE / CR_NO_SUCH_DEVNODE / CR_DEVICE_NOT_THERE | 显示拓扑已变化，此前记录的 Monitor 实例失效 |
+| 19 | CR_FAILURE | 配置管理器通用失败，无具体原因 |
+| 23 | CR_REMOVE_VETOED | Windows 或运行中的组件否决了禁用/启用；接口不返回否决来源。常见于远程桌面、串流、录屏、覆盖层占用显示设备，或系统正在执行其他显示切换 |
+| 40 | CR_NOT_DISABLEABLE | 该显示器或其驱动不允许禁用设备节点 |
+| 42 | CR_QUERY_VETOED | 设备状态查询被否决 |
+| 51 | CR_ACCESS_DENIED | 当前进程缺少管理员权限 |
+
+实测案例：用户报告 `CM_Disable_DevNode ... CONFIGRET 23`，即 `CR_REMOVE_VETOED`——设备已通过 `DN_DISABLEABLE` 预检，但在禁用瞬间被系统或组件否决；引导用户关闭占用显示设备的软件后重启游戏，反复出现则重启 Windows。
+
 ## 12. 出现遗留 Monitor journal
 
 ### 手动 journal
