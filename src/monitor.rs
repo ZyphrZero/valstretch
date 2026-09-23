@@ -5,6 +5,7 @@
 //! - 检测到游戏退出（运行 -> 未运行）：按事务保存的精确文件列表还原 ini，恢复桌面分辨率。
 //! - 监控停止时若仍处于“已应用”状态，会自动做一次还原，避免残留。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
@@ -155,62 +156,60 @@ where
         let mut processes = watcher.valorant_processes();
         set_game_running(&cb, &mut game_running, !processes.is_empty());
 
-        let process_pid = failed_pid
-            .process_to_apply(&processes)
-            .map(|process| process.pid);
-        if let Some(process_pid) = process_pid {
-            let process = processes
-                .iter_mut()
-                .find(|process| process.pid == process_pid)
-                .expect("failed PID guard selected a process from this list");
+        for process in &mut processes {
             watcher.wait_for_region_evidence(process, Duration::from_millis(300));
-            match select_config_root(&cfg, process).and_then(|selected| {
-                let exit_watch = ProcessExitWatch::open(process.pid)?;
-                apply_all(&selected, cfg.width, cfg.height)
-                    .map(|components| (selected, components, exit_watch))
-            }) {
-                Ok((selected, components, exit_watch)) => {
-                    let files = components.files.len();
-                    let from = components.from_res;
-                    let to = components.to_res;
-                    let applied_state = AppliedState {
-                        files: components.files,
-                        saved_res: from,
-                        transaction_id: components.transaction_id,
-                        exit_watch,
-                    };
-                    cb(MonitorEvent::Applied {
-                        files,
-                        from_res: from,
-                        to_res: to,
-                        region: selected.region,
-                    });
-                    // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
-                    match scaling::apply_fullscreen_scaling() {
-                        ScalingReport::Applied { targets, warning } => {
-                            let lang = monitor_language(&cfg);
-                            cb(MonitorEvent::Log(format_scaling_applied(lang, targets)));
-                            if let Some(warning) = warning {
-                                cb(MonitorEvent::Log(format_scaling_warning(lang, &warning)));
-                            }
-                        }
-                        ScalingReport::NoTargets => {}
-                        ScalingReport::Failed(e) => cb(MonitorEvent::Error(format_scaling_failed(
-                            monitor_language(&cfg),
-                            &e,
-                        ))),
-                    }
+        }
 
-                    applied = Some(applied_state);
-                }
-                Err(e) => {
-                    if failed_pid.record_failure(process.pid) {
-                        log::error!("VALORANT PID {} 自动应用拉伸配置失败: {e:#}", process.pid);
-                        cb(MonitorEvent::Error(format_apply_failed(
-                            monitor_language(&cfg),
-                            &e,
-                        )));
+        let Some(process) = failed_pid.process_to_apply(&processes) else {
+            sleep_responsive(cfg.poll_interval, &stop);
+            continue;
+        };
+        match select_config_root(&cfg, &process).and_then(|selected| {
+            let exit_watch = ProcessExitWatch::open(process.pid)?;
+            apply_all(&selected, cfg.width, cfg.height)
+                .map(|components| (selected, components, exit_watch))
+        }) {
+            Ok((selected, components, exit_watch)) => {
+                let files = components.files.len();
+                let from = components.from_res;
+                let to = components.to_res;
+                let applied_state = AppliedState {
+                    files: components.files,
+                    saved_res: from,
+                    transaction_id: components.transaction_id,
+                    exit_watch,
+                };
+                cb(MonitorEvent::Applied {
+                    files,
+                    from_res: from,
+                    to_res: to,
+                    region: selected.region,
+                });
+                // 自动把 GPU 缩放设为全屏，消除两侧黑边（仅 NVIDIA）。
+                match scaling::apply_fullscreen_scaling() {
+                    ScalingReport::Applied { targets, warning } => {
+                        let lang = monitor_language(&cfg);
+                        cb(MonitorEvent::Log(format_scaling_applied(lang, targets)));
+                        if let Some(warning) = warning {
+                            cb(MonitorEvent::Log(format_scaling_warning(lang, &warning)));
+                        }
                     }
+                    ScalingReport::NoTargets => {}
+                    ScalingReport::Failed(e) => cb(MonitorEvent::Error(format_scaling_failed(
+                        monitor_language(&cfg),
+                        &e,
+                    ))),
+                }
+
+                applied = Some(applied_state);
+            }
+            Err(e) => {
+                if failed_pid.record_failure(process.pid) {
+                    log::error!("VALORANT PID {} 自动应用拉伸配置失败: {e:#}", process.pid);
+                    cb(MonitorEvent::Error(format_apply_failed(
+                        monitor_language(&cfg),
+                        &e,
+                    )));
                 }
             }
         }
@@ -240,30 +239,18 @@ struct AppliedState {
 
 #[derive(Debug, Default)]
 struct FailedPidGuard {
-    pid: Option<u32>,
+    pids: HashSet<u32>,
 }
 
 impl FailedPidGuard {
-    fn process_to_apply<'a>(
-        &mut self,
-        processes: &'a [ValorantProcess],
-    ) -> Option<&'a ValorantProcess> {
-        if let Some(pid) = self.pid {
-            if processes.iter().any(|process| process.pid == pid) {
-                return None;
-            }
-            self.pid = None;
-        }
-
-        processes.first()
+    fn process_to_apply(&mut self, processes: &[ValorantProcess]) -> Option<ValorantProcess> {
+        self.pids
+            .retain(|pid| processes.iter().any(|process| process.pid == *pid));
+        process::select_process_for_monitor(processes, &self.pids, process::foreground_process_id())
     }
 
     fn record_failure(&mut self, pid: u32) -> bool {
-        if self.pid == Some(pid) {
-            return false;
-        }
-        self.pid = Some(pid);
-        true
+        self.pids.insert(pid)
     }
 }
 
@@ -1155,7 +1142,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_pid_blocks_until_it_exits_then_allows_a_new_pid() {
+    fn failed_pid_does_not_block_other_pids_and_is_retried_after_exit() {
         let failed = fake_process(100);
         let new_process = fake_process(200);
         let mut guard = FailedPidGuard::default();
@@ -1168,15 +1155,26 @@ mod tests {
             100
         );
         assert!(guard.record_failure(100));
-        assert!(guard
-            .process_to_apply(&[failed.clone(), new_process.clone()])
-            .is_none());
         assert_eq!(
             guard
-                .process_to_apply(std::slice::from_ref(&new_process))
+                .process_to_apply(&[failed.clone(), new_process.clone()])
                 .unwrap()
                 .pid,
             200
+        );
+        assert!(guard.record_failure(200));
+        assert!(guard
+            .process_to_apply(&[failed.clone(), new_process.clone()])
+            .is_none());
+        assert!(guard
+            .process_to_apply(std::slice::from_ref(&new_process))
+            .is_none());
+        assert_eq!(
+            guard
+                .process_to_apply(std::slice::from_ref(&fake_process(300)))
+                .unwrap()
+                .pid,
+            300
         );
     }
 

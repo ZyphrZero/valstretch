@@ -1775,7 +1775,7 @@ mod ui_contract_tests {
             .split_once("if let Some(cycle) = active.as_ref() {")
             .unwrap()
             .1
-            .split_once("let processes = watcher.valorant_processes();")
+            .split_once("let mut processes = watcher.valorant_processes();")
             .unwrap()
             .0;
 

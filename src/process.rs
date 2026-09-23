@@ -1,13 +1,13 @@
 //! VALORANT 游戏进程检测。
 
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// VALORANT 游戏主进程名。
 pub const VALORANT_PROCESS: &str = "VALORANT-Win64-Shipping.exe";
@@ -19,6 +19,7 @@ const INTL_PUBLISHER_DIR: &str = "Riot Games";
 const WEGAME_APPS_DIR: &str = "WeGameApps";
 const WEGAME_RAIL_APPS_DIR: &str = "rail_apps";
 const WEGAME_CN_GAME_DIRS: [&str; 2] = ["无畏契约(2001715)", "VALORANT(2001715)"];
+const MAX_PARENT_PROCESS_DEPTH: usize = 8;
 const REGION_EVIDENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 #[cfg(windows)]
 const SECONDARY_EVIDENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
@@ -47,6 +48,12 @@ pub struct ValorantProcess {
     pub live_root: Option<PathBuf>,
     pub region: Option<GameRegion>,
     pub region_detection: RegionDetection,
+}
+
+#[derive(Debug, Clone)]
+struct ParentProcess {
+    name: String,
+    exe: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,7 +109,8 @@ impl ProcessWatcher {
 
     /// 返回正在运行的 VALORANT 进程 PID / 路径，并综合多种独立证据判断区服。
     pub fn valorant_process(&mut self) -> Option<ValorantProcess> {
-        self.valorant_processes().into_iter().next()
+        let processes = self.valorant_processes();
+        select_process_for_monitor(&processes, &HashSet::new(), foreground_process_id())
     }
 
     /// 返回全部正在运行的 VALORANT 进程，按 PID 稳定排序。
@@ -134,56 +142,92 @@ impl ProcessWatcher {
             ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
         );
 
-        let mut parent_pids = pids
-            .iter()
-            .filter_map(|pid| self.sys.process(*pid).and_then(|process| process.parent()))
-            .collect::<Vec<_>>();
-        parent_pids.sort_unstable_by_key(|pid| pid.as_u32());
-        parent_pids.dedup();
-        if !parent_pids.is_empty() {
-            self.sys.refresh_processes_specifics(
-                ProcessesToUpdate::Some(&parent_pids),
-                true,
-                ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
-            );
-        }
+        let parent_chains = self.parent_process_chains(&pids);
 
         self.region_cache
             .retain(|pid, _| pids.iter().any(|candidate| candidate.as_u32() == *pid));
         self.secondary_evidence
             .retain(|pid, _| pids.iter().any(|candidate| candidate.as_u32() == *pid));
 
-        let mut processes = pids
-            .into_iter()
-            .filter_map(|pid| {
-                let process = self.sys.process(pid)?;
-                let exe = process.exe().map(Path::to_path_buf);
-                let live_root = exe.as_deref().and_then(live_root_from_process_path);
-                let parent = process
-                    .parent()
-                    .and_then(|parent_pid| self.sys.process(parent_pid));
-                let parent_name = parent.map(|parent| parent.name().to_string_lossy().into_owned());
-                let parent_exe = parent
-                    .and_then(|parent| parent.exe())
-                    .map(Path::to_path_buf);
-                let detection = self.detect_region(
-                    pid.as_u32(),
-                    exe.as_deref(),
-                    live_root.as_deref(),
-                    parent_name.as_deref(),
-                    parent_exe.as_deref(),
-                );
-                Some(ValorantProcess {
-                    pid: pid.as_u32(),
-                    exe,
-                    live_root,
-                    region: detection.region,
-                    region_detection: detection,
-                })
-            })
-            .collect::<Vec<_>>();
+        let mut processes = Vec::with_capacity(pids.len());
+        for pid in pids {
+            let Some(process) = self.sys.process(pid) else {
+                continue;
+            };
+            let exe = process.exe().map(Path::to_path_buf);
+            let live_root = exe.as_deref().and_then(live_root_from_process_path);
+            let parent_chain = parent_chains
+                .get(&pid.as_u32())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let detection = self.detect_region(
+                pid.as_u32(),
+                exe.as_deref(),
+                live_root.as_deref(),
+                parent_chain,
+            );
+            processes.push(ValorantProcess {
+                pid: pid.as_u32(),
+                exe,
+                live_root,
+                region: detection.region,
+                region_detection: detection,
+            });
+        }
         processes.sort_by_key(|process| process.pid);
         processes
+    }
+
+    fn parent_process_chains(&mut self, pids: &[Pid]) -> HashMap<u32, Vec<ParentProcess>> {
+        let mut frontier = pids
+            .iter()
+            .filter_map(|pid| {
+                self.sys
+                    .process(*pid)
+                    .and_then(|process| process.parent())
+                    .map(|parent| (pid.as_u32(), parent))
+            })
+            .collect::<Vec<_>>();
+        let mut visited = pids
+            .iter()
+            .map(|pid| (pid.as_u32(), HashSet::from([*pid])))
+            .collect::<HashMap<_, _>>();
+        let mut chains = HashMap::<u32, Vec<ParentProcess>>::new();
+
+        for _ in 0..MAX_PARENT_PROCESS_DEPTH {
+            let mut current = frontier
+                .into_iter()
+                .filter(|(owner, pid)| visited.entry(*owner).or_default().insert(*pid))
+                .collect::<Vec<_>>();
+            if current.is_empty() {
+                break;
+            }
+
+            let mut refresh_pids = current.iter().map(|(_, pid)| *pid).collect::<Vec<_>>();
+            refresh_pids.sort_unstable_by_key(|pid| pid.as_u32());
+            refresh_pids.dedup();
+            self.sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&refresh_pids),
+                true,
+                ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+            );
+
+            let mut next = Vec::new();
+            for (owner, pid) in current.drain(..) {
+                let Some(process) = self.sys.process(pid) else {
+                    continue;
+                };
+                chains.entry(owner).or_default().push(ParentProcess {
+                    name: process.name().to_string_lossy().into_owned(),
+                    exe: process.exe().map(Path::to_path_buf),
+                });
+                if let Some(parent) = process.parent() {
+                    next.push((owner, parent));
+                }
+            }
+            frontier = next;
+        }
+        chains
     }
 
     fn detect_region(
@@ -191,8 +235,7 @@ impl ProcessWatcher {
         pid: u32,
         exe: Option<&Path>,
         live_root: Option<&Path>,
-        parent_name: Option<&str>,
-        parent_exe: Option<&Path>,
+        parent_chain: &[ParentProcess],
     ) -> RegionDetection {
         let now = Instant::now();
         if let Some(cached) = self.region_cache.get(&pid) {
@@ -204,7 +247,13 @@ impl ProcessWatcher {
         }
 
         self.refresh_secondary_evidence(pid, exe);
-        let mut evidence = primary_region_evidence(exe, live_root, parent_name, parent_exe);
+        let mut evidence = primary_region_evidence(exe, live_root, None, None);
+        append_parent_chain_evidence(
+            &mut evidence,
+            parent_chain
+                .iter()
+                .map(|parent| (Some(parent.name.as_str()), parent.exe.as_deref())),
+        );
         if let Some(secondary) = self.secondary_evidence.get(&pid) {
             evidence.extend(secondary.evidence.iter().cloned());
         }
@@ -426,6 +475,12 @@ pub fn wait_for_process_window_mode(
     )
 }
 
+/// Return the process owning the foreground window when Windows provides one.
+/// This is a display-transaction preference only and does not contribute region evidence.
+pub fn foreground_process_id() -> Option<u32> {
+    imp::foreground_process_id()
+}
+
 fn wait_for_process_window(
     pid: u32,
     expectation: WindowExpectation,
@@ -634,6 +689,15 @@ fn append_parent_evidence(
     }
 }
 
+fn append_parent_chain_evidence<'a>(
+    evidence: &mut Vec<RegionEvidence>,
+    ancestors: impl IntoIterator<Item = (Option<&'a str>, Option<&'a Path>)>,
+) {
+    for (name, exe) in ancestors {
+        append_parent_evidence(evidence, name, exe);
+    }
+}
+
 fn resolve_region_evidence(evidence: Vec<RegionEvidence>) -> RegionDetection {
     let mut source_scores = [[0u32; 4]; 2];
     for item in &evidence {
@@ -670,6 +734,7 @@ fn resolve_region_evidence(evidence: Vec<RegionEvidence>) -> RegionDetection {
         evidence,
         conflict,
         secondary_pending: false,
+        process_selection_ambiguous: false,
     }
 }
 
@@ -1043,9 +1108,19 @@ mod imp {
     use windows::Win32::Foundation::{DWM_E_COMPOSITIONDISABLED, HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Dwm::DwmFlush;
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClientRect, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        GW_OWNER,
+        EnumWindows, GetClientRect, GetForegroundWindow, GetWindow, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, GW_OWNER,
     };
+
+    pub(super) fn foreground_process_id() -> Option<u32> {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        (pid != 0).then_some(pid)
+    }
 
     struct EnumContext {
         pid: u32,
@@ -1147,12 +1222,16 @@ pub struct RegionDetection {
     pub evidence: Vec<RegionEvidence>,
     pub conflict: bool,
     pub secondary_pending: bool,
+    pub process_selection_ambiguous: bool,
 }
 
 impl RegionDetection {
     pub fn summary(&self) -> String {
         if self.evidence.is_empty() {
-            return if self.secondary_pending {
+            return if self.process_selection_ambiguous {
+                "多个 VALORANT PID 同时运行，但至少一个 PID 的区服未知，无法确认当前游戏区服"
+                    .to_string()
+            } else if self.secondary_pending {
                 "路径和父进程没有确认区服，数字签名与活动连接证据仍在后台检查".to_string()
             } else {
                 "没有获得路径、父进程、签名或网络连接证据".to_string()
@@ -1177,11 +1256,85 @@ impl RegionDetection {
         } else {
             evidence
         };
+        let evidence = if self.process_selection_ambiguous {
+            format!("多个 VALORANT PID 无法关联到唯一当前区服；{evidence}")
+        } else {
+            evidence
+        };
         if self.secondary_pending {
             format!("{evidence}；签名与活动连接证据仍在后台检查")
         } else {
             evidence
         }
+    }
+}
+
+/// Prefer the foreground game window; when its PID is unavailable, don't infer cfg ownership from
+/// PID order if multiple VALORANT processes are running.
+pub fn select_process_for_monitor(
+    processes: &[ValorantProcess],
+    excluded_pids: &HashSet<u32>,
+    preferred_pid: Option<u32>,
+) -> Option<ValorantProcess> {
+    let available = processes
+        .iter()
+        .filter(|process| !excluded_pids.contains(&process.pid))
+        .collect::<Vec<_>>();
+    if available.is_empty() {
+        return None;
+    }
+    if let Some(process) = preferred_pid.and_then(|pid| {
+        processes
+            .iter()
+            .find(|process| process.pid == pid && !excluded_pids.contains(&pid))
+    }) {
+        return Some(process.clone());
+    }
+    if processes.len() == 1 {
+        return available.into_iter().next().cloned();
+    }
+
+    let mut supported_regions = Vec::new();
+    for process in processes {
+        if let Some(region) = process.region {
+            push_unique_region(&mut supported_regions, region);
+        } else if process.region_detection.conflict {
+            for evidence in &process.region_detection.evidence {
+                push_unique_region(&mut supported_regions, evidence.region);
+            }
+        }
+    }
+
+    let mut selected = available
+        .into_iter()
+        .min_by_key(|process| process.pid)
+        .cloned()?;
+    let evidence = processes
+        .iter()
+        .flat_map(|process| {
+            process.region_detection.evidence.iter().map(move |item| {
+                let mut item = item.clone();
+                item.detail = format!("PID {}：{}", process.pid, item.detail);
+                item
+            })
+        })
+        .collect();
+    selected.region = None;
+    selected.region_detection = RegionDetection {
+        region: None,
+        evidence,
+        conflict: supported_regions.len() > 1,
+        secondary_pending: processes
+            .iter()
+            .any(|process| process.region_detection.secondary_pending),
+        process_selection_ambiguous: true,
+    };
+    Some(selected)
+}
+
+fn push_unique_region(regions: &mut Vec<GameRegion>, region: GameRegion) {
+    if !regions.contains(&region) {
+        regions.push(region);
     }
 }
 
@@ -1194,6 +1347,10 @@ mod imp {
         bail!("VALORANT 游戏窗口探针仅支持 Windows")
     }
 
+    pub(super) fn foreground_process_id() -> Option<u32> {
+        None
+    }
+
     pub(super) fn flush_desktop_composition() -> Result<DesktopCompositionSync> {
         bail!("桌面合成同步仅支持 Windows")
     }
@@ -1202,6 +1359,7 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::path::PathBuf;
 
     fn process_path(publisher: &str) -> PathBuf {
@@ -1252,6 +1410,25 @@ mod tests {
             .join("Binaries")
             .join("Win64")
             .join(VALORANT_PROCESS)
+    }
+
+    fn identified_process(pid: u32, region: GameRegion) -> ValorantProcess {
+        ValorantProcess {
+            pid,
+            exe: None,
+            live_root: None,
+            region: Some(region),
+            region_detection: RegionDetection {
+                region: Some(region),
+                evidence: vec![RegionEvidence {
+                    region,
+                    source: RegionEvidenceSource::ProcessPath,
+                    confidence: RegionEvidenceConfidence::High,
+                    detail: format!("PID {pid} process path"),
+                }],
+                ..RegionDetection::default()
+            },
+        }
     }
 
     #[test]
@@ -1316,6 +1493,206 @@ mod tests {
         assert_eq!(detection.region, None);
         assert!(detection.conflict);
         assert!(detection.summary().contains("证据冲突"));
+    }
+
+    #[test]
+    fn supplied_cn_and_intl_install_paths_are_independently_identified() {
+        let cn_exe = Path::new(r"F:\ACLOS\Tencent Games\VALORANT\live\VALORANT.exe");
+        let intl_exe = Path::new(r"F:\Riot Games\VALORANT\live\VALORANT.exe");
+
+        let cn_live_root = live_root_from_process_path(cn_exe).unwrap();
+        let intl_live_root = live_root_from_process_path(intl_exe).unwrap();
+        let cn = resolve_region_evidence(primary_region_evidence(
+            Some(cn_exe),
+            Some(&cn_live_root),
+            None,
+            None,
+        ));
+        let intl = resolve_region_evidence(primary_region_evidence(
+            Some(intl_exe),
+            Some(&intl_live_root),
+            None,
+            None,
+        ));
+
+        assert_eq!(cn.region, Some(GameRegion::Cn));
+        assert_eq!(
+            cn_live_root,
+            PathBuf::from(r"F:\ACLOS\Tencent Games\VALORANT\live")
+        );
+        assert_eq!(intl.region, Some(GameRegion::Intl));
+        assert_eq!(
+            intl_live_root,
+            PathBuf::from(r"F:\Riot Games\VALORANT\live")
+        );
+    }
+
+    #[test]
+    fn launcher_evidence_is_found_beyond_the_direct_parent() {
+        let ancestors = [
+            (
+                Some("CrashHandler.exe"),
+                Some(Path::new(r"C:\Games\VALORANT\CrashHandler.exe")),
+            ),
+            (
+                Some("RiotClientServices.exe"),
+                Some(Path::new(
+                    r"C:\Program Files\Riot Games\RiotClientServices.exe",
+                )),
+            ),
+        ];
+        let mut evidence = Vec::new();
+
+        append_parent_chain_evidence(&mut evidence, ancestors);
+
+        let detection = resolve_region_evidence(evidence);
+        assert_eq!(detection.region, Some(GameRegion::Intl));
+        assert!(detection.evidence.iter().any(|item| {
+            item.source == RegionEvidenceSource::ParentProcess
+                && item.detail.contains("RiotClientServices.exe")
+        }));
+    }
+
+    #[test]
+    fn opposite_parent_and_signature_evidence_make_a_clear_cn_path_unknown() {
+        let exe = Path::new(
+            r"F:\ACLOS\Tencent Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe",
+        );
+        let live_root = live_root_from_process_path(exe).unwrap();
+        let mut evidence = primary_region_evidence(Some(exe), Some(&live_root), None, None);
+        append_parent_chain_evidence(
+            &mut evidence,
+            [(
+                Some("RiotClientServices.exe"),
+                Some(Path::new(
+                    r"C:\Program Files\Riot Games\RiotClientServices.exe",
+                )),
+            )],
+        );
+        evidence.push(RegionEvidence {
+            region: GameRegion::Intl,
+            source: RegionEvidenceSource::Signature,
+            confidence: RegionEvidenceConfidence::High,
+            detail: "Riot Games, Inc.".to_string(),
+        });
+
+        let detection = resolve_region_evidence(evidence);
+
+        assert_eq!(detection.region, None);
+        assert!(detection.conflict);
+    }
+
+    #[test]
+    fn unknown_parallel_pid_prevents_cfg_selection_from_an_identified_pid() {
+        let unknown = ValorantProcess {
+            pid: 10,
+            exe: None,
+            live_root: None,
+            region: None,
+            region_detection: RegionDetection::default(),
+        };
+        let intl = identified_process(20, GameRegion::Intl);
+
+        let selected = select_process_for_monitor(&[unknown, intl], &HashSet::new(), None).unwrap();
+
+        assert_eq!(selected.pid, 10);
+        assert_eq!(selected.region, None);
+        assert!(selected.region_detection.process_selection_ambiguous);
+        assert!(selected
+            .region_detection
+            .summary()
+            .contains("多个 VALORANT PID"));
+    }
+
+    #[test]
+    fn multiple_pids_without_a_foreground_identity_leave_cfg_region_unknown() {
+        let processes = [
+            identified_process(100, GameRegion::Cn),
+            identified_process(200, GameRegion::Cn),
+        ];
+
+        let selected = select_process_for_monitor(&processes, &HashSet::new(), None).unwrap();
+
+        assert_eq!(selected.pid, 100);
+        assert_eq!(selected.region, None);
+        assert!(selected.region_detection.process_selection_ambiguous);
+    }
+
+    #[test]
+    fn opposite_region_pids_leave_cfg_selection_unknown() {
+        let processes = [
+            identified_process(100, GameRegion::Cn),
+            identified_process(200, GameRegion::Intl),
+        ];
+
+        let selected = select_process_for_monitor(&processes, &HashSet::new(), None).unwrap();
+
+        assert_eq!(selected.pid, 100);
+        assert_eq!(selected.region, None);
+        assert!(selected.region_detection.conflict);
+        assert!(selected.region_detection.process_selection_ambiguous);
+        assert!(selected.region_detection.summary().contains("PID 200"));
+
+        let foreground_selected =
+            select_process_for_monitor(&processes, &HashSet::new(), Some(200)).unwrap();
+        assert_eq!(foreground_selected.pid, 200);
+        assert_eq!(foreground_selected.region, Some(GameRegion::Intl));
+        assert!(!foreground_selected.region_detection.conflict);
+        assert!(
+            !foreground_selected
+                .region_detection
+                .process_selection_ambiguous
+        );
+    }
+
+    #[test]
+    fn conflicting_foreground_pid_does_not_fall_back_to_another_regions_pid() {
+        let foreground = ValorantProcess {
+            pid: 200,
+            exe: None,
+            live_root: None,
+            region: None,
+            region_detection: RegionDetection {
+                evidence: vec![
+                    RegionEvidence {
+                        region: GameRegion::Cn,
+                        source: RegionEvidenceSource::ParentProcess,
+                        confidence: RegionEvidenceConfidence::High,
+                        detail: "WeGame 祖先进程".to_string(),
+                    },
+                    RegionEvidence {
+                        region: GameRegion::Intl,
+                        source: RegionEvidenceSource::ProcessPath,
+                        confidence: RegionEvidenceConfidence::High,
+                        detail: "Riot 游戏路径".to_string(),
+                    },
+                ],
+                conflict: true,
+                ..RegionDetection::default()
+            },
+        };
+        let processes = [identified_process(100, GameRegion::Cn), foreground];
+
+        let selected = select_process_for_monitor(&processes, &HashSet::new(), Some(200)).unwrap();
+
+        assert_eq!(selected.pid, 200);
+        assert_eq!(selected.region, None);
+        assert!(selected.region_detection.conflict);
+        assert!(!selected.region_detection.process_selection_ambiguous);
+    }
+
+    #[test]
+    fn a_failed_pid_does_not_hide_another_running_game_pid() {
+        let processes = [
+            identified_process(100, GameRegion::Cn),
+            identified_process(200, GameRegion::Cn),
+        ];
+        let failed = [100].into_iter().collect();
+
+        let selected = select_process_for_monitor(&processes, &failed, Some(200)).unwrap();
+
+        assert_eq!(selected.pid, 200);
+        assert_eq!(selected.region, Some(GameRegion::Cn));
     }
 
     #[test]

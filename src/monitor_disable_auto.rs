@@ -464,7 +464,7 @@ fn run_loop<F>(
 {
     let mut watcher = ProcessWatcher::new();
     let mut active: Option<ActiveCycle> = None;
-    let mut failed_pid = None;
+    let mut failed_pids = HashSet::new();
     emit_phase(&callback, MonitorDisableAutoPhase::WaitingForGame, None);
 
     while !stop.load(Ordering::SeqCst) {
@@ -502,34 +502,48 @@ fn run_loop<F>(
                         if let (Some(config_root), Some(region)) =
                             (cycle.config_root.as_deref(), cycle.region)
                         {
-                            let reassert_result = if cfg.window_mode == 1 && cfg.fill {
-                                reassert_monitor_auto_config_after_exit(
-                                    config_root,
-                                    region,
-                                    &callback,
-                                )
-                            } else {
-                                reassert_monitor_auto_config_after_exit_with_targets(
-                                    config_root,
-                                    region,
-                                    cfg.window_mode,
-                                    cfg.fill,
-                                    &callback,
-                                )
-                            };
-                            if let Err(error) = reassert_result {
-                                log::warn!(
-                                    "游戏退出后重新写入并检查{}配置失败（目录 {}）: {error:#}",
-                                    region.name(),
-                                    config_root.display()
-                                );
+                            let other_process_pid =
+                                other_running_game_pid(&watcher.valorant_processes(), cycle.pid);
+                            if let Some(other_process_pid) = other_process_pid {
                                 callback(MonitorDisableAutoEvent::ConfigWarning {
-                                    region: Some(region),
-                                    detail: config_warning_detail(
-                                        &error,
-                                        "游戏退出后重新写入并检查配置失败",
+                                    region: None,
+                                    detail: format!(
+                                        "VALORANT PID {} 退出时另有 PID {} 正在运行，无法确认后者是否属于同一区服；已跳过对目录 {} 的退出后配置重写，避免修改另一服的 GameUserSettings.ini。请退出全部 VALORANT，再启动目标区服并重新开启自动模式重试。",
+                                        cycle.pid,
+                                        other_process_pid,
+                                        config_root.display()
                                     ),
                                 });
+                            } else {
+                                let reassert_result = if cfg.window_mode == 1 && cfg.fill {
+                                    reassert_monitor_auto_config_after_exit(
+                                        config_root,
+                                        region,
+                                        &callback,
+                                    )
+                                } else {
+                                    reassert_monitor_auto_config_after_exit_with_targets(
+                                        config_root,
+                                        region,
+                                        cfg.window_mode,
+                                        cfg.fill,
+                                        &callback,
+                                    )
+                                };
+                                if let Err(error) = reassert_result {
+                                    log::warn!(
+                                        "游戏退出后重新写入并检查{}配置失败（目录 {}）: {error:#}",
+                                        region.name(),
+                                        config_root.display()
+                                    );
+                                    callback(MonitorDisableAutoEvent::ConfigWarning {
+                                        region: Some(region),
+                                        detail: config_warning_detail(
+                                            &error,
+                                            "游戏退出后重新写入并检查配置失败",
+                                        ),
+                                    });
+                                }
                             }
                         }
                     }
@@ -548,24 +562,27 @@ fn run_loop<F>(
             continue;
         }
 
-        let processes = watcher.valorant_processes();
-        if let Some(pid) = failed_pid {
-            if processes.iter().any(|process| process.pid == pid) {
-                sleep_responsive(cfg.poll_interval, &stop);
-                continue;
-            }
-            failed_pid = None;
+        let mut processes = watcher.valorant_processes();
+        let previous_failed_count = failed_pids.len();
+        failed_pids.retain(|pid| processes.iter().any(|process| process.pid == *pid));
+        if failed_pids.len() < previous_failed_count {
             emit_phase(&callback, MonitorDisableAutoPhase::WaitingForGame, None);
         }
 
-        let Some(mut process) = processes.into_iter().next() else {
+        if cfg.modify_cfg {
+            for process in &mut processes {
+                watcher.wait_for_region_evidence(process, Duration::from_millis(300));
+            }
+        }
+
+        let Some(process) = process::select_process_for_monitor(
+            &processes,
+            &failed_pids,
+            process::foreground_process_id(),
+        ) else {
             sleep_responsive(cfg.poll_interval, &stop);
             continue;
         };
-
-        if cfg.modify_cfg {
-            watcher.wait_for_region_evidence(&mut process, Duration::from_millis(300));
-        }
 
         let region_label = process.region.map(GameRegion::name).unwrap_or("未知区服");
         callback(MonitorDisableAutoEvent::Log(format!(
@@ -602,7 +619,7 @@ fn run_loop<F>(
         let exit_watch = match ProcessExitWatch::open(process.pid) {
             Ok(watch) => watch,
             Err(error) => {
-                failed_pid = Some(process.pid);
+                failed_pids.insert(process.pid);
                 callback(MonitorDisableAutoEvent::FailedForPid {
                     pid: process.pid,
                     error: format!("打开进程退出句柄失败: {error:#}"),
@@ -622,7 +639,7 @@ fn run_loop<F>(
         ) {
             Ok(cycle) => active = Some(cycle),
             Err(BeginCycleError::Recovered(error)) => {
-                failed_pid = Some(process.pid);
+                failed_pids.insert(process.pid);
                 callback(MonitorDisableAutoEvent::FailedForPid {
                     pid: process.pid,
                     error: format!("{error:#}"),
@@ -687,6 +704,13 @@ where
         files: report.files.len(),
     });
     Ok(())
+}
+
+fn other_running_game_pid(processes: &[ValorantProcess], exiting_pid: u32) -> Option<u32> {
+    processes
+        .iter()
+        .find(|process| process.pid != exiting_pid)
+        .map(|process| process.pid)
 }
 
 fn begin_cycle<F>(
@@ -1260,7 +1284,9 @@ mod tests {
     use super::*;
     use crate::display::AvailableDisplayMode;
     use crate::driver_modes::GpuVendor;
-    use crate::process::RegionDetection;
+    use crate::process::{
+        RegionDetection, RegionEvidence, RegionEvidenceConfidence, RegionEvidenceSource,
+    };
 
     fn write_non_compliant_intl_config(tag: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!(
@@ -1472,6 +1498,138 @@ FullscreenMode=0\n",
         assert!(warnings[0]
             .detail
             .contains("无法从运行中的 VALORANT PID 确认区服"));
+    }
+
+    #[test]
+    fn dual_configured_roots_never_replace_missing_or_conflicting_process_evidence() {
+        let base = std::env::temp_dir().join(format!(
+            "valstretch_dual_region_roots_{}_{}",
+            std::process::id(),
+            transaction_id()
+        ));
+        let cn_root = base.join("configured-cn");
+        let intl_root = base.join("configured-intl");
+        std::fs::create_dir_all(&cn_root).unwrap();
+        std::fs::create_dir_all(&intl_root).unwrap();
+        let cfg = MonitorDisableAutoConfig {
+            config_root_cn: cn_root.clone(),
+            config_root_intl: intl_root.clone(),
+            target_mode_id: "target".to_string(),
+            guide_delay: Duration::from_secs(1),
+            poll_interval: Duration::from_millis(250),
+            modify_cfg: true,
+            window_mode: 1,
+            fill: true,
+        };
+        let cn_live_root = PathBuf::from(r"F:\ACLOS\Tencent Games\VALORANT\live");
+        let intl_live_root = PathBuf::from(r"F:\Riot Games\VALORANT\live");
+        let cn_process = ValorantProcess {
+            pid: 10,
+            exe: None,
+            live_root: Some(cn_live_root.clone()),
+            region: Some(GameRegion::Cn),
+            region_detection: RegionDetection::default(),
+        };
+        let intl_process = ValorantProcess {
+            pid: 20,
+            exe: None,
+            live_root: Some(intl_live_root),
+            region: Some(GameRegion::Intl),
+            region_detection: RegionDetection::default(),
+        };
+
+        assert_eq!(
+            select_process_config(&cfg, &cn_process).config_root,
+            Some(cn_live_root)
+        );
+        assert_eq!(
+            select_process_config(&cfg, &intl_process).config_root,
+            Some(intl_root.clone())
+        );
+
+        let multi_pid_process = process::select_process_for_monitor(
+            &[cn_process.clone(), intl_process.clone()],
+            &HashSet::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(multi_pid_process.region, None);
+        let multi_pid_config = select_process_config(&cfg, &multi_pid_process);
+        assert_eq!(multi_pid_config.config_root, None);
+        assert!(multi_pid_config
+            .detection_detail
+            .contains("多个 VALORANT PID"));
+
+        let unknown_process = ValorantProcess {
+            pid: 30,
+            exe: None,
+            live_root: Some(PathBuf::from(r"F:\ACLOS\Tencent Games\VALORANT\live")),
+            region: None,
+            region_detection: RegionDetection::default(),
+        };
+        let unknown = select_process_config(&cfg, &unknown_process);
+        assert_eq!(unknown.config_root, None);
+        assert!(
+            optional_config_warning_with_targets(&unknown, cfg.window_mode, cfg.fill).is_some()
+        );
+
+        let conflict_process = ValorantProcess {
+            pid: 40,
+            exe: None,
+            live_root: Some(PathBuf::from(r"F:\Riot Games\VALORANT\live")),
+            region: None,
+            region_detection: RegionDetection {
+                evidence: vec![
+                    RegionEvidence {
+                        region: GameRegion::Cn,
+                        source: RegionEvidenceSource::ParentProcess,
+                        confidence: RegionEvidenceConfidence::High,
+                        detail: "WeGame 祖先进程".to_string(),
+                    },
+                    RegionEvidence {
+                        region: GameRegion::Intl,
+                        source: RegionEvidenceSource::ProcessPath,
+                        confidence: RegionEvidenceConfidence::High,
+                        detail: "Riot Games 进程路径".to_string(),
+                    },
+                ],
+                conflict: true,
+                ..RegionDetection::default()
+            },
+        };
+        let conflict = select_process_config(&cfg, &conflict_process);
+        assert_eq!(conflict.config_root, None);
+        assert_eq!(conflict.region, None);
+        assert!(
+            optional_config_warning_with_targets(&conflict, cfg.window_mode, cfg.fill).is_some()
+        );
+
+        assert!(cn_root.is_dir());
+        assert!(intl_root.is_dir());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn config_reassertion_waits_until_other_valorant_pids_exit() {
+        let processes = [
+            ValorantProcess {
+                pid: 10,
+                exe: None,
+                live_root: None,
+                region: Some(GameRegion::Cn),
+                region_detection: RegionDetection::default(),
+            },
+            ValorantProcess {
+                pid: 20,
+                exe: None,
+                live_root: None,
+                region: Some(GameRegion::Intl),
+                region_detection: RegionDetection::default(),
+            },
+        ];
+
+        assert_eq!(other_running_game_pid(&processes, 10), Some(20));
+        assert_eq!(other_running_game_pid(&processes[..1], 10), None);
     }
 
     #[test]
