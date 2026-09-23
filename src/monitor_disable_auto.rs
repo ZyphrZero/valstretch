@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,7 @@ const GUIDE_WINDOW_MODE_TIMEOUT: Duration = Duration::from_secs(15);
 const GAME_WINDOW_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const GAME_WINDOW_STABLE_SAMPLES: usize = 3;
 const CONFIG_MANAGER_PROBLEM_DISABLED: u32 = 22;
+static AUTO_TRANSACTION_LOCK: Mutex<()> = Mutex::new(());
 const AUTO_TARGET_REQUIRED_GUIDANCE: &str = "所选自动目标已不存在或不可用。请先创建需要的拉伸分辨率，再在“可应用分辨率”列表中点击“设为目标”；1280x882 是引导分辨率";
 pub const WATCHDOG_HELPER_ARG: &str = "--valstretch-monitor-auto-watchdog";
 const WATCHDOG: WatchdogSpec = WatchdogSpec {
@@ -758,40 +759,43 @@ where
     }
 
     let mut ops = SystemTransactionOps;
-    let apply_result = apply_external_state(
-        &mut journal,
-        &mut ops,
-        guide_delay,
-        || stop.load(Ordering::SeqCst) || exit_watch.has_exited(Duration::ZERO).unwrap_or(true),
-        |phase, journal| {
-            let ui_phase = match phase {
-                MonitorAutoTransactionPhase::WaitingForGameWindow => {
-                    Some(MonitorDisableAutoPhase::WaitingForGameWindow)
+    let apply_result = {
+        let _guard = auto_transaction_guard().map_err(BeginCycleError::Recovered)?;
+        apply_external_state(
+            &mut journal,
+            &mut ops,
+            guide_delay,
+            || stop.load(Ordering::SeqCst) || exit_watch.has_exited(Duration::ZERO).unwrap_or(true),
+            |phase, journal| {
+                let ui_phase = match phase {
+                    MonitorAutoTransactionPhase::WaitingForGameWindow => {
+                        Some(MonitorDisableAutoPhase::WaitingForGameWindow)
+                    }
+                    MonitorAutoTransactionPhase::DisablingMonitors => {
+                        Some(MonitorDisableAutoPhase::DisablingMonitors)
+                    }
+                    MonitorAutoTransactionPhase::SwitchingGuideMode => {
+                        Some(MonitorDisableAutoPhase::SwitchingGuideMode)
+                    }
+                    MonitorAutoTransactionPhase::WaitingForGuideWindow => {
+                        Some(MonitorDisableAutoPhase::WaitingForGuideWindow)
+                    }
+                    MonitorAutoTransactionPhase::WaitingForGuideDelay => {
+                        Some(MonitorDisableAutoPhase::WaitingForGuideDelay)
+                    }
+                    MonitorAutoTransactionPhase::SwitchingTargetMode => {
+                        Some(MonitorDisableAutoPhase::SwitchingTargetMode)
+                    }
+                    MonitorAutoTransactionPhase::Active => Some(MonitorDisableAutoPhase::Active),
+                    _ => None,
+                };
+                if let Some(phase) = ui_phase {
+                    emit_phase(callback, phase, Some(process.pid));
                 }
-                MonitorAutoTransactionPhase::DisablingMonitors => {
-                    Some(MonitorDisableAutoPhase::DisablingMonitors)
-                }
-                MonitorAutoTransactionPhase::SwitchingGuideMode => {
-                    Some(MonitorDisableAutoPhase::SwitchingGuideMode)
-                }
-                MonitorAutoTransactionPhase::WaitingForGuideWindow => {
-                    Some(MonitorDisableAutoPhase::WaitingForGuideWindow)
-                }
-                MonitorAutoTransactionPhase::WaitingForGuideDelay => {
-                    Some(MonitorDisableAutoPhase::WaitingForGuideDelay)
-                }
-                MonitorAutoTransactionPhase::SwitchingTargetMode => {
-                    Some(MonitorDisableAutoPhase::SwitchingTargetMode)
-                }
-                MonitorAutoTransactionPhase::Active => Some(MonitorDisableAutoPhase::Active),
-                _ => None,
-            };
-            if let Some(phase) = ui_phase {
-                emit_phase(callback, phase, Some(process.pid));
-            }
-            save_journal_to_path(&path, journal)
-        },
-    );
+                save_journal_to_path(&path, journal)
+            },
+        )
+    };
 
     let composition_warning = match apply_result {
         Ok(warning) => warning,
@@ -1083,14 +1087,20 @@ fn validate_monitor_states(monitors: &[MonitorDeviceState]) -> Result<()> {
         if !seen.insert(monitor.instance_id.to_ascii_uppercase()) {
             bail!("Monitor 列表包含重复 instance ID: {}", monitor.instance_id);
         }
-        if monitor.started && !monitor.disableable {
-            bail!("Monitor {} 未报告 DN_DISABLEABLE", monitor.instance_id);
-        }
     }
     Ok(())
 }
 
 fn ensure_all_monitors_started_for_auto(monitors: &[MonitorDeviceState]) -> Result<()> {
+    if let Some(monitor) = monitors
+        .iter()
+        .find(|monitor| monitor.started && !monitor.disableable)
+    {
+        bail!(
+            "Monitor {} 未报告 DN_DISABLEABLE，无法由自动模式安全停用。请在设备管理器确认该设备状态正常后，刷新显示器状态并重新开启自动模式",
+            monitor.instance_id
+        );
+    }
     let stopped = monitors.iter().filter(|monitor| !monitor.started).count();
     if stopped == 0 {
         return Ok(());
@@ -1127,6 +1137,73 @@ pub fn restore_pending_transaction() -> Result<bool> {
     Ok(true)
 }
 
+/// 自动事务运行期间应用面板选择，并将其作为该事务的恢复目标。
+pub fn set_monitor_enabled_during_auto(
+    instance_id: &str,
+    enabled: bool,
+) -> Result<Vec<MonitorDeviceState>> {
+    if !monitor_device::process_is_elevated()? {
+        bail!("自动模式中的 Monitor 操作需要管理员权限；请以管理员身份重新启动 ValStretch 后再试");
+    }
+    let _guard = auto_transaction_guard()?;
+    let path = journal_path()?;
+    let mut journal =
+        load_journal_from_path(&path)?.context("Monitor 自动事务已结束；请刷新显示器状态后重试")?;
+    if journal.phase != MonitorAutoTransactionPhase::Active {
+        bail!(
+            "Monitor 自动事务当前处于 {:?} 阶段，暂不能手动切换；请等待自动模式进入运行状态后重试",
+            journal.phase
+        );
+    }
+    let index = journal
+        .monitors
+        .iter()
+        .position(|monitor| monitor.instance_id.eq_ignore_ascii_case(instance_id))
+        .with_context(|| {
+            format!("Monitor {instance_id} 不在自动事务快照中；请刷新显示器状态后重试")
+        })?;
+    let current = monitor_device::enumerate_present_monitors()?
+        .into_iter()
+        .find(|monitor| monitor.instance_id.eq_ignore_ascii_case(instance_id))
+        .with_context(|| {
+            format!("Monitor {instance_id} 已不在 present 设备列表中；请刷新显示器状态后重试")
+        })?;
+    let previous = journal.monitors[index].clone();
+
+    let mut target = current.clone();
+    target.started = enabled;
+    journal.monitors[index] = target;
+    save_journal_to_path(&path, &journal)
+        .context("保存自动恢复中的 Monitor 状态目标失败；设备状态尚未更改")?;
+
+    let result = if current.started == enabled {
+        Ok(current)
+    } else if enabled {
+        monitor_device::enable_monitor(instance_id, DEVICE_STATE_TIMEOUT)
+    } else {
+        monitor_device::disable_monitor(instance_id, DEVICE_STATE_TIMEOUT)
+    };
+    match result {
+        Ok(state) => {
+            journal.monitors[index] = state;
+            save_journal_to_path(&path, &journal)
+                .context("Monitor 已切换，但无法刷新自动恢复记录；请保持 ValStretch 运行，退出游戏后检查恢复状态")?;
+            monitor_device::enumerate_present_monitors()
+        }
+        Err(operation_error) => {
+            journal.monitors[index] = previous;
+            let rollback = save_journal_to_path(&path, &journal);
+            match rollback {
+                Ok(()) => Err(operation_error)
+                    .with_context(|| format!("设置 Monitor {instance_id} 状态失败")),
+                Err(rollback_error) => Err(anyhow!(
+                    "设置 Monitor {instance_id} 状态失败: {operation_error:#}\n恢复原状态记录也失败: {rollback_error:#}"
+                )),
+            }
+        }
+    }
+}
+
 pub fn run_recovery_watchdog(parent_pid: u32, transaction_id: &str) -> Result<()> {
     let path = journal_path()?;
     recovery::run_watchdog(parent_pid, &path, transaction_id, WATCHDOG, || {
@@ -1147,6 +1224,17 @@ fn restore_transaction_if(transaction_id: &str) -> Result<()> {
 }
 
 fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableAutoJournal) -> Result<()> {
+    let _guard = auto_transaction_guard()?;
+    if let Some(current) = load_journal_from_path(path)? {
+        if current.transaction_id != journal.transaction_id {
+            bail!(
+                "Monitor 自动事务 ID 在恢复前发生变化: expected {}, actual {}",
+                journal.transaction_id,
+                current.transaction_id
+            );
+        }
+        *journal = current;
+    }
     let mut errors = Vec::new();
     journal.phase = MonitorAutoTransactionPhase::Restoring;
     if let Err(error) = save_journal_to_path(path, journal) {
@@ -1161,6 +1249,12 @@ fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableAutoJournal)
     } else {
         bail!(errors.join("\n"))
     }
+}
+
+fn auto_transaction_guard() -> Result<MutexGuard<'static, ()>> {
+    AUTO_TRANSACTION_LOCK
+        .lock()
+        .map_err(|_| anyhow!("Monitor 自动事务锁损坏；请重启 ValStretch 后重试"))
 }
 
 fn validate_journal(journal: &MonitorDisableAutoJournal) -> Result<()> {

@@ -59,6 +59,7 @@ const MAIN_WINDOW_WIDTH: f32 = 400.0;
 const TOAST_WIDTH: f32 = 420.0;
 const TOAST_HEIGHT: f32 = 76.0;
 const TOAST_MARGIN: f32 = 24.0;
+static MONITOR_STATUS_REFRESHING: AtomicBool = AtomicBool::new(false);
 const TOAST_TIMEOUT_TICK: Duration = Duration::from_millis(50);
 const THEME_CROSSFADE_DURATION: Duration = Duration::from_millis(160);
 const THEME_CROSSFADE_FRAME: Duration = Duration::from_millis(8);
@@ -211,6 +212,8 @@ fn delete_driver_mode_message(
 struct TrayState {
     tray: WinTray,
     _timer: slint::Timer,
+    last_language: Cell<Option<i32>>,
+    last_auto_mode_state: Cell<Option<(bool, bool)>>,
 }
 
 #[cfg(not(windows))]
@@ -1614,6 +1617,172 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let ui_weak = ui.as_weak();
+        ui.on_refresh_monitor_panel(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                refresh_monitor_panel_async(&ui);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let monitor_disable_slot = monitor_disable_slot.clone();
+        let monitor_slot = monitor_slot.clone();
+        let tray_state = tray_state.clone();
+        ui.on_set_monitor_enabled(move |instance_id, enabled| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            if ui.get_resolution_route() != 1
+                || ui.get_driver_mode_busy()
+                || ui.get_monitor_panel_busy()
+            {
+                return;
+            }
+            let automatic_active = ui.get_auto_mode();
+            if automatic_active
+                && ui.get_monitor_auto_phase_key().as_str() != "monitor_auto.phase_active"
+            {
+                return;
+            }
+            if MONITOR_STATUS_REFRESHING
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+
+            if !automatic_active && lock_manual_monitor_slot(&monitor_disable_slot).is_none() {
+                match request_monitor_elevation(
+                    ui_language(&ui),
+                    elevation::ElevationPurpose::ManualMonitor,
+                ) {
+                    Ok(MonitorElevationDecision::Ready) => {}
+                    Ok(MonitorElevationDecision::Declined) => {
+                        MONITOR_STATUS_REFRESHING.store(false, Ordering::SeqCst);
+                        report_elevation_declined(&ui);
+                        return;
+                    }
+                    Ok(MonitorElevationDecision::Relaunched) => {
+                        MONITOR_STATUS_REFRESHING.store(false, Ordering::SeqCst);
+                        quit_application(&monitor_slot, &monitor_disable_slot, &tray_state);
+                        return;
+                    }
+                    Err(error) => {
+                        MONITOR_STATUS_REFRESHING.store(false, Ordering::SeqCst);
+                        let message = tr(
+                            &ui,
+                            "runtime.monitor_state_change_failed",
+                            [
+                                instance_id.to_string(),
+                                format!("检查管理员权限失败: {error:#}。请确认 UAC 未被禁用，然后再次切换该显示器状态重试"),
+                            ],
+                        );
+                        push_log(&ui, &format_error_line(&ui, &message));
+                        set_status(&ui, &message, ToastKind::Error);
+                        return;
+                    }
+                }
+            }
+
+            let instance_id = instance_id.to_string();
+            let active = if automatic_active {
+                None
+            } else {
+                lock_manual_monitor_slot(&monitor_disable_slot).take()
+            };
+            ui.set_monitor_panel_busy(true);
+            ui.set_driver_mode_busy(true);
+            let weak = ui.as_weak();
+            let monitor_disable_slot_for_worker = monitor_disable_slot.clone();
+            std::thread::spawn(move || {
+                let (active, operation_result, state_result) = if automatic_active {
+                    match monitor_disable_auto::set_monitor_enabled_during_auto(
+                        &instance_id,
+                        enabled,
+                    ) {
+                        Ok(states) => (None, Ok(()), Ok(states)),
+                        Err(error) => {
+                            (None, Err(error), monitor_device::enumerate_present_monitors())
+                        }
+                    }
+                } else if let Some(mut active) = active {
+                    let result = active.set_monitor_enabled(&instance_id, enabled);
+                    let states = monitor_device::enumerate_present_monitors();
+                    (Some(active), result, states)
+                } else {
+                    let result = monitor_disable_route::set_monitor_enabled(&instance_id, enabled);
+                    match result {
+                        Ok(active) => (
+                            Some(active),
+                            Ok(()),
+                            monitor_device::enumerate_present_monitors(),
+                        ),
+                        Err(error) => (
+                            None,
+                            Err(error),
+                            monitor_device::enumerate_present_monitors(),
+                        ),
+                    }
+                };
+                let state_refresh_error = state_result
+                    .as_ref()
+                    .err()
+                    .map(|error| format!("{error:#}"));
+                let state_verified = state_refresh_error.is_none();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if !automatic_active {
+                        *lock_manual_monitor_slot(&monitor_disable_slot_for_worker) = active;
+                        ui.set_monitor_route_active(
+                            lock_manual_monitor_slot(&monitor_disable_slot_for_worker).is_some(),
+                        );
+                    }
+                    apply_monitor_panel_result(&ui, state_result);
+                    match operation_result {
+                        Ok(()) if state_verified => {
+                            let state = if enabled {
+                                t(&ui, "monitor_auto.device_enabled")
+                            } else {
+                                t(&ui, "monitor_auto.device_disabled")
+                            };
+                            let message = tr(
+                                &ui,
+                                "runtime.monitor_state_changed",
+                                [instance_id, state],
+                            );
+                            push_log(&ui, &message);
+                            set_status(&ui, &message, ToastKind::Success);
+                        }
+                        Ok(()) => {
+                            let message = ui.get_monitor_panel_error().to_string();
+                            push_log(&ui, &format_error_line(&ui, &message));
+                            set_status(&ui, &message, ToastKind::Error);
+                        }
+                        Err(error) => {
+                            let detail = state_refresh_error.map_or_else(
+                                || format!("{error:#}"),
+                                |refresh_error| {
+                                    format!("{error:#}\n操作后的状态复查也失败: {refresh_error}")
+                                },
+                            );
+                            let message = tr(
+                                &ui,
+                                "runtime.monitor_state_change_failed",
+                                [instance_id, detail],
+                            );
+                            ui.set_monitor_panel_error(message.clone().into());
+                            push_log(&ui, &format_error_line(&ui, &message));
+                            set_status(&ui, &message, ToastKind::Error);
+                        }
+                    }
+                    ui.set_monitor_panel_busy(false);
+                    ui.set_driver_mode_busy(false);
+                });
+                MONITOR_STATUS_REFRESHING.store(false, Ordering::SeqCst);
+            });
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
         ui.on_set_monitor_auto_target(move |mode_id| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -2654,9 +2823,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // ---- 持久化应用设置 ----
     {
         let ui_weak = ui.as_weak();
+        let persisted_autostart = Rc::new(Cell::new((
+            saved.launch_at_startup,
+            saved.startup_minimized_to_tray,
+        )));
+        let pending_autostart = Rc::new(Cell::new(None));
+        let persisted_autostart_for_callback = Rc::clone(&persisted_autostart);
+        let pending_autostart_for_callback = Rc::clone(&pending_autostart);
         ui.on_persist_settings(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                persist_settings(&ui);
+                let current_autostart = (
+                    ui.get_launch_at_startup(),
+                    ui.get_startup_minimized_to_tray(),
+                );
+                if pending_autostart_for_callback.get() == Some(current_autostart) {
+                    pending_autostart_for_callback.set(None);
+                }
+                persist_settings(
+                    &ui,
+                    &persisted_autostart_for_callback,
+                    &pending_autostart_for_callback,
+                );
             }
         });
     }
@@ -2877,13 +3064,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             monitor_slot.clone(),
             monitor_disable_slot.clone(),
         )?;
-        if saved.launch_at_startup {
+        #[cfg(windows)]
+        if let Err(e) =
+            autostart::synchronize(saved.launch_at_startup, saved.startup_minimized_to_tray)
+        {
             // 自启动同步失败不再中止启动：失败只影响下次登录自启，主功能应继续可用。
-            if let Err(e) = autostart::synchronize(true, saved.startup_minimized_to_tray) {
-                let message = tr(&ui, "runtime.autostart_sync_failed", [format!("{e:#}")]);
-                push_log(&ui, &format_error_line(&ui, &message));
-                set_status(&ui, &message, ToastKind::Error);
-            }
+            report_autostart_error(&ui, &e);
         }
     }
     let start_hidden_to_tray =
@@ -2972,6 +3158,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+
+    let _monitor_status_timer = slint::Timer::default();
+    let ui_weak = ui.as_weak();
+    _monitor_status_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(1200),
+        move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                refresh_monitor_panel_async(&ui);
+            }
+        },
+    );
+    refresh_monitor_panel_async(&ui);
 
     // 托盘常驻场景不能依赖“最后一个窗口关闭就退出”的默认模式；
     // close-to-tray 把主窗口隐藏后，事件循环仍必须继续运行，才能接收托盘点击与菜单事件。
@@ -3573,6 +3772,80 @@ fn present_monitor_count_for_hint() -> Option<usize> {
             None
         }
     }
+}
+
+fn apply_monitor_panel_result(
+    ui: &AppWindow,
+    result: anyhow::Result<Vec<monitor_device::MonitorDeviceState>>,
+) {
+    match result {
+        Ok(monitors) => {
+            let count = monitors.len();
+            let started = monitors.iter().filter(|monitor| monitor.started).count();
+            let rows = monitors
+                .into_iter()
+                .map(|monitor| MonitorPanelRow {
+                    instance_id: monitor.instance_id.into(),
+                    started: monitor.started,
+                    disableable: monitor.disableable,
+                })
+                .collect::<Vec<_>>();
+            ui.set_monitor_panel_rows(ModelRc::new(VecModel::from(rows)));
+            ui.set_monitor_panel_summary(
+                tr(
+                    ui,
+                    "monitor_auto.device_count",
+                    [
+                        count.to_string(),
+                        started.to_string(),
+                        (count - started).to_string(),
+                    ],
+                )
+                .into(),
+            );
+            ui.set_monitor_panel_error("".into());
+        }
+        Err(error) => {
+            ui.set_monitor_panel_expanded(true);
+            ui.set_monitor_panel_rows(ModelRc::new(VecModel::from(Vec::<MonitorPanelRow>::new())));
+            ui.set_monitor_panel_summary(t(ui, "monitor_auto.status_unavailable").into());
+            ui.set_monitor_panel_error(
+                tr(
+                    ui,
+                    "runtime.monitor_panel_refresh_failed",
+                    [format!("{error:#}")],
+                )
+                .into(),
+            );
+        }
+    }
+}
+
+fn refresh_monitor_panel_async(ui: &AppWindow) {
+    if ui.get_resolution_route() != 1
+        || ui.get_driver_mode_busy()
+        || ui.get_monitor_panel_busy()
+        || (ui.get_auto_mode()
+            && !matches!(
+                ui.get_monitor_auto_phase_key().as_str(),
+                "monitor_auto.phase_waiting" | "monitor_auto.phase_active"
+            ))
+        || MONITOR_STATUS_REFRESHING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+    {
+        return;
+    }
+    ui.set_monitor_panel_busy(true);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let result = monitor_device::enumerate_present_monitors();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            apply_monitor_panel_result(&ui, result);
+            ui.set_monitor_panel_busy(false);
+        });
+        MONITOR_STATUS_REFRESHING.store(false, Ordering::SeqCst);
+    });
 }
 
 fn multi_monitor_hint_visible(monitor_count: Option<usize>) -> bool {
@@ -4391,8 +4664,12 @@ fn initialize_tray(
     monitor_disable_slot: ManualMonitorSlot,
 ) -> anyhow::Result<()> {
     let tooltip = format!("ValStretch v{}", env!("CARGO_PKG_VERSION"));
-    let (tray, rx) = WinTray::new(&tooltip, &t(ui, "tray.show"), &t(ui, "tray.exit"))?;
-
+    let (tray, rx) = WinTray::new(
+        &tooltip,
+        &t(ui, "tray.show"),
+        &t(ui, "tray.auto_mode"),
+        &t(ui, "tray.exit"),
+    )?;
     let ui_weak = ui.as_weak();
     let monitor_slot_for_events = monitor_slot.clone();
     let monitor_disable_slot_for_events = monitor_disable_slot.clone();
@@ -4402,6 +4679,9 @@ fn initialize_tray(
         slint::TimerMode::Repeated,
         Duration::from_millis(100),
         move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_tray_text(&ui, &tray_state_for_events);
+            }
             while let Ok(event) = rx.try_recv() {
                 match event {
                     TrayEvent::Toggle => {
@@ -4416,6 +4696,13 @@ fn initialize_tray(
                     TrayEvent::Show => {
                         if let Some(ui) = ui_weak.upgrade() {
                             show_from_tray(&ui);
+                        }
+                    }
+                    TrayEvent::ToggleAutoMode => {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            if tray_auto_mode_toggle_enabled(&ui) {
+                                ui.invoke_auto_mode_toggled(!ui.get_auto_mode());
+                            }
                         }
                     }
                     TrayEvent::Exit => {
@@ -4443,7 +4730,10 @@ fn initialize_tray(
     *tray_state.borrow_mut() = Some(TrayState {
         tray,
         _timer: timer,
+        last_language: Cell::new(None),
+        last_auto_mode_state: Cell::new(None),
     });
+    sync_tray_text(ui, &tray_state);
     Ok(())
 }
 
@@ -4966,14 +5256,40 @@ fn sync_runtime_text(ui: &AppWindow, tray_state: &Rc<RefCell<Option<TrayState>>>
 
 #[cfg(windows)]
 fn sync_tray_text(ui: &AppWindow, tray_state: &Rc<RefCell<Option<TrayState>>>) {
-    if let Some(state) = tray_state.borrow().as_ref() {
+    let mut tray_state = tray_state.borrow_mut();
+    let Some(state) = tray_state.as_mut() else {
+        return;
+    };
+
+    let language = ui.get_language();
+    if state.last_language.get() != Some(language) {
         state.tray.set_label(TrayItem::Show, &t(ui, "tray.show"));
+        state
+            .tray
+            .set_label(TrayItem::AutoMode, &t(ui, "tray.auto_mode"));
         state.tray.set_label(TrayItem::Exit, &t(ui, "tray.exit"));
+        state.last_language.set(Some(language));
+        // ModifyMenuW may reset the item's check state while replacing its text.
+        state.last_auto_mode_state.set(None);
+    }
+
+    let auto_mode_state = (tray_auto_mode_toggle_enabled(ui), ui.get_auto_mode());
+    if state.last_auto_mode_state.get() != Some(auto_mode_state) {
+        state
+            .tray
+            .set_auto_mode_state(auto_mode_state.0, auto_mode_state.1);
+        state.last_auto_mode_state.set(Some(auto_mode_state));
     }
 }
 
 #[cfg(not(windows))]
 fn sync_tray_text(_ui: &AppWindow, _tray_state: &Rc<RefCell<Option<TrayState>>>) {}
+
+fn tray_auto_mode_toggle_enabled(ui: &AppWindow) -> bool {
+    ui.get_resolution_route() == 1
+        && ui.get_mode() == 0
+        && (ui.get_auto_mode() || (!ui.get_driver_mode_busy() && !ui.get_auto_configuring()))
+}
 
 fn format_auto_detected_existing(ui: &AppWindow, region: i32, count: usize) -> String {
     tr(
@@ -5282,6 +5598,29 @@ fn handle_monitor_auto_event(ui: &AppWindow, event: MonitorDisableAutoEvent) {
                 MonitorDisableAutoPhase::Stopped => "monitor_auto.phase_disabled",
             };
             ui.set_monitor_auto_phase_key(key.into());
+            match phase {
+                MonitorDisableAutoPhase::RecheckingPrerequisites
+                | MonitorDisableAutoPhase::WaitingForGameWindow
+                | MonitorDisableAutoPhase::DisablingMonitors
+                | MonitorDisableAutoPhase::SwitchingGuideMode
+                | MonitorDisableAutoPhase::WaitingForGuideWindow
+                | MonitorDisableAutoPhase::WaitingForGuideDelay
+                | MonitorDisableAutoPhase::SwitchingTargetMode
+                | MonitorDisableAutoPhase::Active
+                | MonitorDisableAutoPhase::Restoring => {
+                    ui.set_monitor_panel_rows(ModelRc::new(VecModel::from(
+                        Vec::<MonitorPanelRow>::new(),
+                    )));
+                    ui.set_monitor_panel_summary(t(ui, "monitor_auto.status_syncing").into());
+                    ui.set_monitor_panel_busy(true);
+                }
+                MonitorDisableAutoPhase::WaitingForGame
+                | MonitorDisableAutoPhase::FailedForPid
+                | MonitorDisableAutoPhase::Stopped => {
+                    ui.set_monitor_panel_busy(false);
+                    refresh_monitor_panel_async(ui);
+                }
+            }
             ui.set_game_running(matches!(
                 phase,
                 MonitorDisableAutoPhase::RecheckingPrerequisites
@@ -5309,6 +5648,8 @@ fn handle_monitor_auto_event(ui: &AppWindow, event: MonitorDisableAutoEvent) {
             original,
             target,
         } => {
+            ui.set_monitor_panel_busy(false);
+            refresh_monitor_panel_async(ui);
             ui.set_game_running(true);
             ui.set_original_res(spaced_res(original.width, original.height));
             ui.set_current_res(spaced_res(
@@ -5329,6 +5670,8 @@ fn handle_monitor_auto_event(ui: &AppWindow, event: MonitorDisableAutoEvent) {
             set_status(ui, &message, ToastKind::Success);
         }
         MonitorDisableAutoEvent::Restored { original } => {
+            ui.set_monitor_panel_busy(false);
+            refresh_monitor_panel_async(ui);
             ui.set_game_running(false);
             ui.set_current_res(spaced_res(original.width, original.height));
             let message = tr(
@@ -5366,6 +5709,8 @@ fn handle_monitor_auto_event(ui: &AppWindow, event: MonitorDisableAutoEvent) {
             );
         }
         MonitorDisableAutoEvent::FailedForPid { pid, error } => {
+            ui.set_monitor_panel_busy(false);
+            refresh_monitor_panel_async(ui);
             ui.set_game_running(true);
             ui.set_monitor_auto_phase_key("monitor_auto.phase_failed_pid".into());
             let message = tr(
@@ -5377,6 +5722,8 @@ fn handle_monitor_auto_event(ui: &AppWindow, event: MonitorDisableAutoEvent) {
             set_status(ui, &message, ToastKind::Error);
         }
         MonitorDisableAutoEvent::Fatal(error) => {
+            ui.set_monitor_panel_busy(false);
+            refresh_monitor_panel_async(ui);
             let message = tr(ui, "runtime.monitor_auto_fatal", [error]);
             push_log(ui, &format_error_line(ui, &message));
             ui.invoke_auto_mode_toggled(false);
@@ -5401,8 +5748,12 @@ fn save_settings(ui: &AppWindow) {
     }
 }
 
-/// 保存设置并同步外部系统状态（当前仅 Windows HKCU Run 自启动项）。
-fn persist_settings(ui: &AppWindow) {
+/// 保存设置并同步 Windows 登录任务。系统任务成功后才提交相关设置。
+fn persist_settings(
+    ui: &AppWindow,
+    persisted_autostart: &Cell<(bool, bool)>,
+    pending_autostart: &Cell<Option<(bool, bool)>>,
+) {
     let s = match current_settings(ui) {
         Ok(settings) => settings,
         Err(e) => {
@@ -5411,18 +5762,59 @@ fn persist_settings(ui: &AppWindow) {
         }
     };
 
-    let launch_at_startup = s.launch_at_startup;
-    let startup_minimized_to_tray = s.startup_minimized_to_tray;
-    if let Err(e) = s.save() {
-        log::error!("{e:#}");
-        return;
+    let next_autostart = (s.launch_at_startup, s.startup_minimized_to_tray);
+    let previous_autostart = persisted_autostart.get();
+    let autostart_changed = next_autostart != previous_autostart;
+
+    if autostart_changed {
+        if let Err(error) = autostart::synchronize(next_autostart.0, next_autostart.1) {
+            let rollback = autostart::synchronize(previous_autostart.0, previous_autostart.1)
+                .err()
+                .map(|rollback| format!("；恢复此前 Windows 登录任务也失败: {rollback:#}"))
+                .unwrap_or_default();
+            restore_autostart_controls(ui, previous_autostart, pending_autostart);
+            report_autostart_error(ui, &anyhow::anyhow!("{error:#}{rollback}"));
+            return;
+        }
     }
 
-    if let Err(e) = autostart::synchronize(launch_at_startup, startup_minimized_to_tray) {
-        let message = tr(ui, "runtime.autostart_sync_failed", [format!("{e:#}")]);
-        push_log(ui, &format_error_line(ui, &message));
-        set_status(ui, &message, ToastKind::Error);
+    if let Err(error) = s.save() {
+        if autostart_changed {
+            let rollback = autostart::synchronize(previous_autostart.0, previous_autostart.1)
+                .err()
+                .map(|rollback| format!("；恢复此前 Windows 登录任务也失败: {rollback:#}"))
+                .unwrap_or_default();
+            restore_autostart_controls(ui, previous_autostart, pending_autostart);
+            report_autostart_error(
+                ui,
+                &anyhow::anyhow!("保存开机自启动设置失败: {error:#}{rollback}"),
+            );
+        } else {
+            log::error!("保存设置失败: {error:#}");
+        }
+        return;
     }
+    persisted_autostart.set(next_autostart);
+}
+
+fn restore_autostart_controls(
+    ui: &AppWindow,
+    previous: (bool, bool),
+    pending_autostart: &Cell<Option<(bool, bool)>>,
+) {
+    pending_autostart.set(Some(previous));
+    if ui.get_launch_at_startup() != previous.0 {
+        ui.set_launch_at_startup(previous.0);
+    }
+    if ui.get_startup_minimized_to_tray() != previous.1 {
+        ui.set_startup_minimized_to_tray(previous.1);
+    }
+}
+
+fn report_autostart_error(ui: &AppWindow, error: &anyhow::Error) {
+    let message = tr(ui, "runtime.autostart_sync_failed", [format!("{error:#}")]);
+    push_log(ui, &format_error_line(ui, &message));
+    set_status(ui, &message, ToastKind::Error);
 }
 
 /// 从 UI 读取应用设置并校验。失败时返回错误，不修正、不回退。

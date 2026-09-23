@@ -102,7 +102,7 @@ valstretch/
 - `src/sensitivity.rs`：提供 16:9 → 4:3 参考换算，以及同 DPI、同 `cm/360` 口径下基于视角旋转系数的 CS2 / VALORANT 双向灵敏度换算与结果格式化。
 - `src/app_paths.rs` / `src/atomic_file.rs`：统一 `%APPDATA%\valstretch` 数据路径，以及同目录临时文件、刷新和写穿透原子替换。
 - `src/recovery.rs`：系统事务共用的严格 journal 读写、事务 ID、Windows 原子替换条件重试和父进程 watchdog 握手。
-- `src/autostart.rs`：唯一的 HKCU Run 自启动注册、StartupApproved 清理、兼容性标记检查和写后回读验证。
+- `src/autostart.rs`：唯一的 Windows 登录计划任务实现，按当前进程权限设置运行级别，以交互式用户令牌启动并在创建后回读确认；迁移时清理旧 HKCU Run 项。
 - `src/settings.rs`：设置文件完整严格 schema、校验和原子保存。
 - `src/i18n.rs`：编译期嵌入并加载简体中文、英文、繁体中文（台湾/香港）、日语、韩语和俄语文案资源，按稳定语言索引提供查找与插值。
 - `src/app_controller.rs`：启动阶段载入的 `Settings` 所有者。Slint 回调仍生成并校验下一份完整设置后保存；控制器不持有 UI 或 Monitor 线程，避免跨线程共享可变设置。
@@ -530,7 +530,7 @@ dist\SHA256SUMS.txt
 
 发布工作流调用 `release.cmd` 时不会传入 `-Pack`，因此 ZIP 中发布的是 `target\dist\valstretch.exe`，即未经过 VMProtect 的普通构建。发布包校验只允许主程序 `valstretch.exe`，不会把 `display-probe.exe` 放入 ZIP。构建产物同时上传为 Actions artifact；工作流使用内置 `GITHUB_TOKEN` 创建或更新 GitHub Release，并上传 ZIP 与校验文件，不需要额外保存长期访问令牌。
 
-也可以在 Actions 页面手动运行 `Windows Release`，填写与 `Cargo.toml` 完全一致的 Tag，例如当前版本使用 `v0.5.3`，并选择 Draft / Prerelease。若该 Tag 尚不存在，Release 步骤会把它创建在本次手动运行所选提交上；若 Tag 已存在，工作流会切换到该 Tag 的提交重新构建，并创建 Release 或覆盖已有 Release 的资产，避免发布内容与 Tag 指向的源码不一致。预发布版本使用与 package version 一致的 Tag（例如 package version 为 `0.5.3-rc.1` 时使用 `v0.5.3-rc.1`），并会自动标记为 prerelease。
+也可以在 Actions 页面手动运行 `Windows Release`，填写与 `Cargo.toml` 完全一致的 Tag，例如当前版本使用 `v0.5.4`，并选择 Draft / Prerelease。若该 Tag 尚不存在，Release 步骤会把它创建在本次手动运行所选提交上；若 Tag 已存在，工作流会切换到该 Tag 的提交重新构建，并创建 Release 或覆盖已有 Release 的资产，避免发布内容与 Tag 指向的源码不一致。预发布版本使用与 package version 一致的 Tag（例如 package version 为 `0.5.4-rc.1` 时使用 `v0.5.4-rc.1`），并会自动标记为 prerelease。
 
 ## VMProtect 发布注意事项
 
@@ -589,9 +589,9 @@ monitor_auto_region          # 历史兼容字段；自动路线不再读取
 
 旧开发版写入的 `borderless_window` 或任何不属于当前 schema 的字段都会使整个文件被拒绝，不会被删除后回写。`monitor_auto_region` 为严格 schema 中保留的历史字段，只允许 `0` 或 `1`，不参与自动路线判定，保存时重置为 `0`。目标 ID 不从旧宽高或现有同尺寸模式推断；引导停留时间必须显式存在且合法。路线 1 自动模式若缺少自动视图或目标 ID会直接报配置校验错误；不再要求存在区服配置路径，缺少路径、识别证据冲突或配置修复失败会给出警告并允许自动周期继续。
 
-开机自启动由 `launch_at_startup` 和 `startup_minimized_to_tray` 控制，唯一实现集中在 `src/autostart.rs`。它将带引号的当前 exe 完整路径写到 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch`，托盘静默启动时追加 `/silent`；不会同时创建启动文件夹快捷方式或计划任务。启用时会删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\ValStretch`，随后回读并逐项验证 Run 命令完全一致、StartupApproved 值不存在且 exe 没有 `RUNASADMIN`。临时目录内的 exe 会被明确拒绝，用户必须先完整解压到固定目录。
+开机自启动由 `launch_at_startup` 和 `startup_minimized_to_tray` 控制，唯一实现集中在 `src/autostart.rs`。它生成 `ValStretch` 或 `ValStretch (Admin)` 的登录触发计划任务，使用当前 Windows 用户的交互式令牌；普通进程创建 `LeastPrivilege` 任务，已提升进程创建 `HighestAvailable` 任务。静默启动通过任务参数 `/silent` 传递。任务以 UTF-16 XML 注册到任务计划程序，创建后查询确认存在；切换权限级别时删除旧任务。成功迁移后清理旧 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch` 值和对应 StartupApproved 标记。exe 位于临时目录时拒绝启用，用户必须先完整解压到固定目录。
 
-程序还严格读取 HKCU、HKLM 的 `Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`，检测以当前 exe 完整路径为名的值是否包含 `RUNASADMIN`。Windows 登录不会正常启动带该兼容性标记的 HKCU Run 程序，因此命中时拒绝宣称自启成功，并指导用户到“属性 -> 兼容性”取消；程序不自动删除用户或第三方设置的标记。注册表同步失败发生在 `settings.json` 保存之后，会通过状态、日志和 Toast 明确说明下次登录可能不会启动及同一开关的重试方法，但不会终止当前 ValStretch 会话。登录早期 Explorer 尚未接受托盘图标时，托盘线程会在有限窗口内重试；最终失败会显示原生启动错误，而不是静默退出。
+用户开关提交时先同步计划任务，成功后再保存 `settings.json`；任务操作失败会恢复 UI 开关并保留此前设置。启动时无论开关状态都会同步一次，以便清理旧 Run 项或移除关闭的任务；同步失败只影响下次登录，不会终止当前 ValStretch 会话。Windows 登录早期 Explorer 尚未接受托盘图标时，托盘线程会在有限窗口内重试；最终失败会显示原生启动错误，而不是静默退出。
 
 持久化恢复与路线 1 使用七个互不替代的状态文件：
 

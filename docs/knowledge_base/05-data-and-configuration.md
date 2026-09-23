@@ -78,7 +78,7 @@
 | `show_log` | `false` | 是否展开运行日志 |
 | `dark_mode` | `true` | 暗色主题 |
 | `language` | 按系统语言 | `0..=6`，映射见 i18n 章节 |
-| `launch_at_startup` | `false` | 是否写入 HKCU Run；启用时同时清除 ValStretch 的 StartupApproved 禁用标记 |
+| `launch_at_startup` | `false` | 是否创建当前用户登录计划任务；启动时清理旧版 HKCU Run 项 |
 | `startup_minimized_to_tray` | `false` | 自启动命令是否附加 `/silent`；要求 `launch_at_startup=true` |
 | `close_to_tray` | `false` | 主窗口关闭按钮改为隐藏到托盘 |
 | `notify_enabled` | `true` | 是否显示屏幕 Toast |
@@ -354,36 +354,29 @@ Registry 区分：
 
 保存 `mode_id -> normalized hotkey`。持久化绑定和运行时 `RegisterHotKey` 集合分开：暂时不可见的模式保留磁盘绑定，但不进行系统注册。
 
-## 13. Windows 注册表状态
+## 13. Windows 启动状态
 
-本节只记录启动和兼容性状态。性能优化涉及的注册表路径、目标值和即时写入顺序见 [Windows 性能优化子系统](12-performance-optimization.md)。
+本节记录登录计划任务和迁移时清理的旧注册表状态。性能优化涉及的注册表路径、目标值和即时写入顺序见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
-开机启动的正式命令写入当前用户：
+开机启动由 Windows 任务计划程序管理，任务名称是：
+
+```text
+ValStretch
+ValStretch (Admin)
+```
+
+两者按当前进程权限择一创建，触发器为当前用户登录，主体使用 `InteractiveToken`；管理员进程创建 `HighestAvailable` 运行级别，普通进程创建 `LeastPrivilege`。任务动作指向当前 exe，启用“自启动后最小化到托盘”时传入 `/silent`。任务定义以 UTF-16 XML 暂存于 `%APPDATA%\valstretch\tasks`，创建后通过 `schtasks /Query` 确认。启动文件夹快捷方式不是受支持的启动来源。
+
+旧版安装可能留有以下 Run 项和任务管理器禁用标记：
 
 ```text
 HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch
-```
-
-值为带引号的当前 exe 完整路径；启用“自启动后最小化到托盘”时追加 `/silent`。它由 `autostart::synchronize()` 统一管理；启动文件夹和计划任务都不是受支持的第二实现。
-
-任务管理器“启动应用”禁用 ValStretch 后，Windows 还会写入：
-
-```text
 HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\ValStretch
 ```
 
-仅重写 Run 值不足以重新启用该项目。用户在应用内重新开启自启动时，`autostart` 会删除本条目的禁用标记；键或值不存在视为无需处理，其他打开、删除或关闭错误显式返回。写入后还会回读确认 Run 命令完全相等且 StartupApproved 值确实不存在。
+`autostart::synchronize()` 会删除旧 Run 值及对应禁用标记；键或值不存在视为无需处理，注册表删除失败会保留为明确错误。启动时也会同步一次，因而可清理旧项。任务创建成功会查询确认；关闭开关时删除用户任务并验证不存在。非提升进程不能删除管理员级任务，会要求以管理员身份运行后重试。
 
-另一个阻塞源是当前 exe 的兼容性 `RUNASADMIN` 标记：
-
-```text
-HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers
-HKLM\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers
-```
-
-这里的 value name 是当前 exe 完整路径。`autostart` 依次严格读取 HKCU、HKLM，只要值包含 `RUNASADMIN` 就拒绝启用并提示用户到“属性 -> 兼容性”取消“以管理员身份运行此程序”；读取本身失败也会显式上报，不能按“未设置”继续。程序只检测和指导，不自动删除用户或第三方设置的兼容性标记。ValStretch 常规启动不需要永久管理员兼容性标记；Monitor 路线在需要时单独要求提权。
-
-`persist_settings()` 先原子保存 `settings.json`，再同步和验证注册表。因此注册表失败时设置文件可能已记录 `launch_at_startup=true`，但 UI 必须通过状态文案、运行日志和 Toast 明确说明“下次登录可能不会启动”、具体失败对象及同一开关的重试入口。应用启动时再次同步失败只影响下次登录，不得终止当前会话，也不得宣称自启已生效。临时目录中的 exe 会在写入 Run 前被拒绝。
+`persist_settings()` 先同步计划任务，成功后才原子保存 `settings.json`。同步失败时 UI 恢复此前两个自启开关，不保存新状态；若设置文件保存失败，则尝试恢复此前的 Windows 登录任务，并在错误中合并报告恢复失败。应用启动时同步失败只影响下次登录，不终止当前会话。临时目录中的 exe 会在创建任务前被拒绝。
 
 ## 14. 数据恢复原则
 

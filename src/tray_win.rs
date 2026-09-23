@@ -1,7 +1,7 @@
 //! 原生 Win32 系统托盘实现（不依赖 tray-icon / muda）。
 //!
 //! 在专用线程上创建一个 message-only 窗口，经 `Shell_NotifyIconW` 注册托盘图标，
-//! wndproc 处理鼠标回调与弹出菜单，把用户意图（切换显示 / 显示 / 退出）通过
+//! wndproc 处理鼠标回调与弹出菜单，把用户意图（切换显示、显示、自动模式、退出）通过
 //! mpsc channel 投递回主线程消费。
 //!
 //! 关键：`NOTIFYICONDATAW.cbSize` 必须显式设为 `sizeof`——这是上游 tray-icon 至今
@@ -27,11 +27,12 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadImageW, ModifyMenuW,
-    PostMessageW, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu, TranslateMessage, GWLP_USERDATA, HICON,
-    HMENU, HWND_MESSAGE, IMAGE_ICON, LR_DEFAULTCOLOR, MF_BYCOMMAND, MF_SEPARATOR, MF_STRING, MSG,
+    AppendMenuW, CheckMenuItem, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, DispatchMessageW, EnableMenuItem, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+    LoadImageW, ModifyMenuW, PostMessageW, PostThreadMessageW, RegisterClassExW,
+    RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu,
+    TranslateMessage, GWLP_USERDATA, HICON, HMENU, HWND_MESSAGE, IMAGE_ICON, LR_DEFAULTCOLOR,
+    MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
     TPM_BOTTOMALIGN, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
     WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
 };
@@ -57,6 +58,8 @@ pub enum TrayEvent {
     Toggle,
     /// 菜单「显示」。
     Show,
+    /// 菜单「自动模式」：仅用于禁用 Monitor 路线。
+    ToggleAutoMode,
     /// 菜单「退出」。
     Exit,
     /// 已注册的驱动模式全局快捷键。
@@ -215,6 +218,7 @@ fn rollback_suffix(failures: &[HotkeyRollbackFailure]) -> String {
 /// 可改文案的菜单项。
 pub enum TrayItem {
     Show,
+    AutoMode,
     Exit,
 }
 
@@ -224,7 +228,8 @@ const TRAY_ICON_ID: u32 = 1;
 const HOTKEY_ID_BASE: i32 = 0x4000;
 const HOTKEY_ID_LAST: i32 = 0xBFFF;
 const ID_SHOW: usize = 1001;
-const ID_EXIT: usize = 1002;
+const ID_AUTO_MODE: usize = 1002;
+const ID_EXIT: usize = 1003;
 const WCLASS: PCWSTR = windows::core::w!("ValStretchTrayClass");
 
 /// wndproc 私有上下文，经 `GWLP_USERDATA` 挂在窗口上。
@@ -260,6 +265,7 @@ impl WinTray {
     pub fn new(
         tooltip: &str,
         show_label: &str,
+        auto_mode_label: &str,
         exit_label: &str,
     ) -> std::io::Result<(WinTray, Receiver<TrayEvent>)> {
         let (event_tx, event_rx) = mpsc::channel();
@@ -269,12 +275,20 @@ impl WinTray {
 
         let tooltip_wide = widen(tooltip);
         let show_wide = widen(show_label);
+        let auto_mode_wide = widen(auto_mode_label);
         let exit_wide = widen(exit_label);
 
         std::thread::Builder::new()
             .name("valstretch-tray".to_string())
             .spawn(move || {
-                tray_main(event_tx, init_tx, tooltip_wide, show_wide, exit_wide);
+                tray_main(
+                    event_tx,
+                    init_tx,
+                    tooltip_wide,
+                    show_wide,
+                    auto_mode_wide,
+                    exit_wide,
+                );
             })?;
 
         let (hwnd_ptr, menu_ptr, thread_id) = init_rx
@@ -297,6 +311,7 @@ impl WinTray {
     pub fn set_label(&self, item: TrayItem, text: &str) {
         let id = match item {
             TrayItem::Show => ID_SHOW,
+            TrayItem::AutoMode => ID_AUTO_MODE,
             TrayItem::Exit => ID_EXIT,
         };
         let wide = widen(text);
@@ -308,6 +323,22 @@ impl WinTray {
                 MF_BYCOMMAND | MF_STRING,
                 id,
                 PCWSTR(wide.as_ptr()),
+            );
+        }
+    }
+
+    /// 同步禁用 Monitor 路线自动模式的可用状态与勾选状态。
+    pub fn set_auto_mode_state(&self, route_enabled: bool, checked: bool) {
+        unsafe {
+            let _ = CheckMenuItem(
+                self.menu,
+                ID_AUTO_MODE as u32,
+                (MF_BYCOMMAND | if checked { MF_CHECKED } else { MF_UNCHECKED }).0,
+            );
+            let _ = EnableMenuItem(
+                self.menu,
+                ID_AUTO_MODE as u32,
+                MF_BYCOMMAND | if route_enabled { MF_ENABLED } else { MF_GRAYED },
             );
         }
     }
@@ -591,6 +622,7 @@ fn tray_main(
     init_tx: mpsc::SyncSender<std::io::Result<(usize, usize, u32)>>,
     tooltip: Vec<u16>,
     show_label: Vec<u16>,
+    auto_mode_label: Vec<u16>,
     exit_label: Vec<u16>,
 ) {
     let result = (|| -> std::io::Result<(HWND, HMENU, u32)> {
@@ -613,6 +645,14 @@ fn tray_main(
             let menu =
                 CreatePopupMenu().map_err(|_| std::io::Error::other("CreatePopupMenu 失败"))?;
             if AppendMenuW(menu, MF_STRING, ID_SHOW, PCWSTR(show_label.as_ptr())).is_err()
+                || AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).is_err()
+                || AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    ID_AUTO_MODE,
+                    PCWSTR(auto_mode_label.as_ptr()),
+                )
+                .is_err()
                 || AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).is_err()
                 || AppendMenuW(menu, MF_STRING, ID_EXIT, PCWSTR(exit_label.as_ptr())).is_err()
             {
@@ -798,6 +838,9 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 match id as usize {
                     ID_SHOW => {
                         let _ = ctx.tx.send(TrayEvent::Show);
+                    }
+                    ID_AUTO_MODE => {
+                        let _ = ctx.tx.send(TrayEvent::ToggleAutoMode);
                     }
                     ID_EXIT => {
                         let _ = ctx.tx.send(TrayEvent::Exit);

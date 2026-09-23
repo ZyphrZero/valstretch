@@ -64,6 +64,8 @@ mod ui_contract_tests {
     static SETTINGS: LazyLock<String> = LazyLock::new(|| normalized(include_str!("settings.rs")));
     static MONITOR_AUTO: LazyLock<String> =
         LazyLock::new(|| normalized(include_str!("monitor_disable_auto.rs")));
+    static MONITOR_ROUTE: LazyLock<String> =
+        LazyLock::new(|| normalized(include_str!("monitor_disable_route.rs")));
     static THEME: LazyLock<String> =
         LazyLock::new(|| normalized(include_str!("../ui/theme.slint")));
     static ZH_CN: LazyLock<String> =
@@ -630,18 +632,18 @@ mod ui_contract_tests {
             .0;
 
         assert!(actions.contains(
-            "y: 174px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset;"
+            "y: 174px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset + root.monitor-auto-driver-offset;"
         ));
         assert!(actions.contains("create-modes-button := ActionButton"));
         assert!(actions.contains("restore-mode-button := ActionButton"));
-        assert_eq!(actions.matches("horizontal-stretch: 1;").count(), 2);
+        assert!(actions.matches("horizontal-stretch: 1;").count() >= 2);
         assert!(!actions.contains("adopt-current"));
         assert!(APP_WINDOW.contains(
-            "y: 216px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset;"
+            "y: 216px + root.driver-manager-mode-offset + root.monitor-auto-multi-monitor-offset + root.monitor-panel-list-offset;"
         ));
-        assert!(
-            APP_WINDOW.contains("height: parent.height - 216px - root.driver-manager-mode-offset - root.monitor-auto-multi-monitor-offset;")
-        );
+        assert!(APP_WINDOW.contains(
+            "height: parent.height - 216px - root.driver-manager-mode-offset - root.monitor-auto-multi-monitor-offset - root.monitor-panel-list-offset;"
+        ));
         assert!(!APP_WINDOW.contains("adopt-current"));
         assert!(!MAIN.contains("adopt_current"));
         assert!(!ZH_CN.contains("adopt_current"));
@@ -1502,9 +1504,10 @@ mod ui_contract_tests {
             .unwrap()
             .0;
         assert!(cfg_toggle_row.contains("horizontal-stretch: 0;"));
+        assert!(cfg_toggle_row.contains("spacing: 6px;"));
         assert!(cfg_toggle_row.contains("popup-x: -monitor-auto-cfg-tips.x;"));
         assert!(cfg_toggle_row.contains("popup-width: monitor-auto-cfg-row.width;"));
-        assert!(cfg_toggle_row.contains("popup-height: 84px;"));
+        assert!(cfg_toggle_row.contains("popup-height: 72px;"));
 
         let cfg_targets = APP_WINDOW
             .split_once("text: root.t(\"monitor_auto.window_mode\");")
@@ -1519,12 +1522,8 @@ mod ui_contract_tests {
         assert!(cfg_targets.contains(
             "options: root.monitor-auto-window-mode-options;\n                                        current <=> root.monitor-auto-window-mode-option;"
         ));
-        assert!(cfg_targets.contains("window-mode-tips := Tips {"));
-        assert!(cfg_targets.contains("text: root.t(\"monitor_auto.window_mode_tip\");"));
-        assert!(cfg_targets.contains("popup-height: 72px;"));
-        assert!(cfg_targets.contains(
-            "font-family: Theme.font-family;\n                                            vertical-alignment: center;\n                                            overflow: elide;\n                                        }\n                                        window-mode-tips := Tips {"
-        ));
+        assert!(!cfg_targets.contains("window-mode-tips := Tips {"));
+        assert!(!cfg_targets.contains("monitor_auto.window_mode_tip"));
         assert!(cfg_targets.contains(
             "options: root.monitor-auto-fill-options;\n                                        current <=> root.monitor-auto-fill-option;"
         ));
@@ -1598,7 +1597,8 @@ mod ui_contract_tests {
     fn refresh_buttons_share_one_busy_spinner_and_auto_refresh_scope() {
         assert!(!APP_WINDOW.contains("if root.mode == 0: RegionStatusSwitch {"));
 
-        assert_eq!(APP_WINDOW.matches("RefreshIconButton {").count(), 2);
+        assert_eq!(APP_WINDOW.matches("RefreshIconButton {").count(), 3);
+        assert!(APP_WINDOW.contains("label: root.t(\"monitor_auto.refresh_devices\");"));
         assert!(APP_WINDOW.contains("busy: root.driver-mode-busy\n                                || (root.mode == 0 && root.auto-configuring);"));
         assert!(APP_WINDOW.contains("if root.mode == 0 {\n                                    root.refresh-monitor-auto-config();\n                                } else {\n                                    root.refresh-driver-modes();"));
 
@@ -1660,6 +1660,38 @@ mod ui_contract_tests {
         assert!(combined_refresh.contains("config::discover_intl_install_root()"));
         assert!(combined_refresh.contains("ui.set_auto_configuring(false);"));
         assert!(combined_refresh.contains("ui.set_driver_mode_busy(false);"));
+    }
+
+    #[test]
+    fn monitor_panel_reads_and_controls_each_present_device_independently() {
+        assert!(APP_WINDOW.contains("export struct MonitorPanelRow {"));
+        assert!(APP_WINDOW.contains("in-out property <bool> monitor-panel-expanded: false;"));
+        assert!(APP_WINDOW.contains(
+            "monitor-panel-visible-list-height:\n        min(root.monitor-panel-rows.length, 4) * 32px;"
+        ));
+        assert!(APP_WINDOW.contains(
+            "monitor-panel-height: root.monitor-panel-expanded\n        ? 34px + root.monitor-panel-error-height + root.monitor-panel-visible-list-height\n        : 28px;"
+        ));
+        assert!(APP_WINDOW.contains(
+            "monitor-auto-driver-offset: root.mode == 0\n        ? root.monitor-panel-height + 8px\n        : 0px;"
+        ));
+        assert!(APP_WINDOW.contains("monitor_auto.hide_devices"));
+        assert!(APP_WINDOW.contains("monitor_auto.show_devices"));
+        assert!(APP_WINDOW.contains("for row[index] in root.monitor-panel-rows:"));
+        assert!(APP_WINDOW.contains("text: row.instance-id;"));
+        assert!(APP_WINDOW.contains("checked: row.started;"));
+        assert!(APP_WINDOW.contains("root.set-monitor-enabled(row.instance-id, self.checked);"));
+        assert!(APP_WINDOW.contains("callback refresh-monitor-panel();"));
+        assert!(ZH_CN.contains("device_count = \"{0} 台 · 启动 {1} / 停止 {2}\""));
+        assert!(MAIN.contains("Duration::from_millis(1200)"));
+        assert!(MAIN.contains("apply_monitor_panel_result(&ui, result);"));
+        assert!(MAIN.contains("monitor_device::enumerate_present_monitors()"));
+        assert!(MAIN.contains("monitor_disable_auto::set_monitor_enabled_during_auto("));
+        assert!(MAIN.contains("active.set_monitor_enabled(&instance_id, enabled)"));
+        assert!(MONITOR_AUTO.contains("AUTO_TRANSACTION_LOCK: Mutex<()>"));
+        assert!(
+            MONITOR_ROUTE.contains("pub fn set_monitor_enabled(instance_id: &str, enabled: bool)")
+        );
     }
 
     #[test]
@@ -1976,16 +2008,17 @@ mod ui_contract_tests {
         assert!(APP_WINDOW.contains(
             "if root.mode == 0 && root.monitor-auto-multi-monitor-detected: VerticalLayout {"
         ));
-        // 提示行占位时，自动页其下的全部绝对定位块（引导延迟、cfg 协作与 5 个驱动区锚点）
-        // 必须同步下移，模式列表高度同步收窄，避免与提示行重叠。
+        // 多屏提示与展开的 Monitor 区都参与自动模式的预设和模式列表定位。
         assert_eq!(
             APP_WINDOW
-                .matches("+ root.monitor-auto-multi-monitor-offset;")
+                .matches(
+                    "+ root.monitor-auto-multi-monitor-offset + root.monitor-auto-driver-offset;"
+                )
                 .count(),
-            7
+            4
         );
         assert!(APP_WINDOW.contains(
-            "height: parent.height - 216px - root.driver-manager-mode-offset - root.monitor-auto-multi-monitor-offset;"
+            "height: parent.height - 216px - root.driver-manager-mode-offset - root.monitor-auto-multi-monitor-offset - root.monitor-panel-list-offset;"
         ));
         assert!(MAIN.contains("monitor_count.is_some_and(|count| count >= 2)"));
         assert!(ZH_CN

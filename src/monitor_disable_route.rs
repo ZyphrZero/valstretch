@@ -63,6 +63,62 @@ impl ActiveMonitorDisableRoute {
         self.restored = true;
         Ok(())
     }
+
+    /// 应用单台设备状态，并将该选择保存为本事务的恢复目标。
+    pub fn set_monitor_enabled(&mut self, instance_id: &str, enabled: bool) -> Result<()> {
+        let index = self
+            .journal
+            .monitors
+            .iter()
+            .position(|monitor| monitor.instance_id.eq_ignore_ascii_case(instance_id))
+            .with_context(|| {
+                format!("Monitor {instance_id} 不在当前事务快照中；请刷新显示器状态后重试")
+            })?;
+        let current = monitor_device::enumerate_present_monitors()?
+            .into_iter()
+            .find(|monitor| monitor.instance_id.eq_ignore_ascii_case(instance_id))
+            .with_context(|| {
+                format!("Monitor {instance_id} 已不在 present 设备列表中；请刷新显示器状态后重试")
+            })?;
+        let previous = self.journal.monitors[index].clone();
+        let path = journal_path()?;
+
+        let mut target = current.clone();
+        target.started = enabled;
+        self.journal.monitors[index] = target;
+        if let Err(error) = save_journal_to_path(&path, &self.journal) {
+            self.journal.monitors[index] = previous;
+            return Err(error).context("保存 Monitor 手动状态目标失败；设备状态尚未更改");
+        }
+
+        let result = if current.started == enabled {
+            Ok(current)
+        } else if enabled {
+            monitor_device::enable_monitor(instance_id, DEVICE_STATE_TIMEOUT)
+        } else {
+            monitor_device::disable_monitor(instance_id, DEVICE_STATE_TIMEOUT)
+        };
+        match result {
+            Ok(state) => {
+                self.journal.monitors[index] = state;
+                self.journal.phase = MonitorDisablePhase::Active;
+                save_journal_to_path(&path, &self.journal)
+                    .context("Monitor 状态已改变，但刷新恢复记录失败；请保持 ValStretch 运行并点击“启用 Monitor”重试")?;
+                Ok(())
+            }
+            Err(operation_error) => {
+                self.journal.monitors[index] = previous;
+                let rollback = save_journal_to_path(&path, &self.journal);
+                match rollback {
+                    Ok(()) => Err(operation_error)
+                        .with_context(|| format!("设置 Monitor {instance_id} 状态失败")),
+                    Err(rollback_error) => Err(anyhow!(
+                        "设置 Monitor {instance_id} 状态失败: {operation_error:#}\n恢复原状态记录也失败: {rollback_error:#}"
+                    )),
+                }
+            }
+        }
+    }
 }
 
 impl Drop for ActiveMonitorDisableRoute {
@@ -209,6 +265,71 @@ fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableJournal) -> 
 }
 
 fn validate_monitor_states(monitors: &[MonitorDeviceState]) -> Result<()> {
+    validate_monitor_snapshot(monitors, true)?;
+    for monitor in monitors {
+        if monitor.started && !monitor.disableable {
+            bail!(
+                "Monitor {} 未报告 DN_DISABLEABLE，拒绝执行批量禁用",
+                monitor.instance_id
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 为单台 Monitor 状态操作创建可恢复的手动事务。
+pub fn set_monitor_enabled(instance_id: &str, enabled: bool) -> Result<ActiveMonitorDisableRoute> {
+    let path = journal_path()?;
+    if path.exists() {
+        bail!(
+            "存在尚未恢复的 Monitor 禁用路线事务: {}。请先点击“启用 Monitor”恢复该事务，再重试",
+            path.display()
+        );
+    }
+    if crate::monitor_disable_auto::has_pending_transaction()? {
+        bail!("存在尚未恢复的 Monitor 自动事务。请以管理员身份重新启动 ValStretch 完成恢复，再重试单台显示器操作");
+    }
+    if !monitor_device::process_is_elevated()? {
+        bail!("单台 Monitor 操作需要管理员权限；请以管理员身份重新启动 ValStretch，再次点击该显示器的开关");
+    }
+
+    let monitors = monitor_device::enumerate_present_monitors()?;
+    validate_monitor_snapshot(&monitors, false)?;
+    if !monitors
+        .iter()
+        .any(|monitor| monitor.instance_id.eq_ignore_ascii_case(instance_id))
+    {
+        bail!("Monitor {instance_id} 已不在 present 设备列表中；请刷新显示器状态后重试");
+    }
+
+    let journal = MonitorDisableJournal {
+        schema_version: JOURNAL_SCHEMA_VERSION,
+        transaction_id: recovery::transaction_id(),
+        phase: MonitorDisablePhase::Prepared,
+        monitors,
+    };
+    save_journal_to_path(&path, &journal)?;
+    if let Err(error) = start_recovery_watchdog(&journal) {
+        let _ = fs::remove_file(&path);
+        return Err(error).context("启动 Monitor 恢复看门狗失败，单台显示器尚未更改");
+    }
+
+    let mut active = ActiveMonitorDisableRoute {
+        journal,
+        restored: false,
+    };
+    if let Err(operation_error) = active.set_monitor_enabled(instance_id, enabled) {
+        return match active.restore() {
+            Ok(()) => Err(operation_error).context("单台 Monitor 操作失败，已恢复操作前的全部显示器状态"),
+            Err(restore_error) => Err(anyhow!(
+                "单台 Monitor 操作失败: {operation_error:#}\n随后恢复操作前显示器状态也失败: {restore_error:#}"
+            )),
+        };
+    }
+    Ok(active)
+}
+
+fn validate_monitor_snapshot(monitors: &[MonitorDeviceState], require_started: bool) -> Result<()> {
     if monitors.is_empty() {
         bail!("设备管理器中没有 present Monitor，拒绝开始事务");
     }
@@ -223,17 +344,11 @@ fn validate_monitor_states(monitors: &[MonitorDeviceState]) -> Result<()> {
                 monitor.instance_id
             );
         }
-        if monitor.started && !monitor.disableable {
-            bail!(
-                "Monitor {} 未报告 DN_DISABLEABLE，拒绝执行批量禁用",
-                monitor.instance_id
-            );
-        }
         if monitor.started {
             started += 1;
         }
     }
-    if started == 0 {
+    if require_started && started == 0 {
         bail!("全部 present Monitor 均已停止，没有可禁用的设备");
     }
     Ok(())
@@ -254,7 +369,7 @@ fn validate_journal(journal: &MonitorDisableJournal) -> Result<()> {
     if !recovery::valid_transaction_id(&journal.transaction_id) {
         bail!("Monitor 禁用路线 journal 事务 ID 无效");
     }
-    validate_monitor_states(&journal.monitors)
+    validate_monitor_snapshot(&journal.monitors, false)
 }
 
 fn save_journal_to_path(path: &Path, journal: &MonitorDisableJournal) -> Result<()> {
@@ -342,6 +457,20 @@ mod tests {
         }];
         let error = validate_monitor_states(&monitors).unwrap_err();
         assert!(error.to_string().contains("没有可禁用"));
+    }
+
+    #[test]
+    fn per_device_restore_targets_allow_every_monitor_to_be_stopped() {
+        let monitors = vec![MonitorDeviceState {
+            instance_id: r"DISPLAY\STOPPED\1".to_string(),
+            devnode_status: 0,
+            problem_code: 22,
+            started: false,
+            disableable: false,
+        }];
+
+        validate_monitor_snapshot(&monitors, false).unwrap();
+        assert!(validate_monitor_states(&monitors).is_err());
     }
 
     #[test]

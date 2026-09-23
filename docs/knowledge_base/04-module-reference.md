@@ -40,7 +40,7 @@
 - `current_settings()`：从 UI 组装完整 `Settings`。
 - `persist_settings()`：校验、保存并同步外部系统状态。
 - `load_settings_with_recovery()` / `load_hotkeys_with_recovery()`：严格加载；用户确认后隔离无效文件并创建全新默认文件。
-- `autostart::synchronize()`：同步并回读验证当前 exe 的唯一 HKCU Run 启动项。
+- `autostart::synchronize()`：同步并查询验证当前用户的 Windows 登录计划任务，并清理旧版 HKCU Run 启动项。
 - `quit_application()`：正常退出和恢复编排。
 
 改动注意：后台线程必须通过 Slint event loop 更新 UI；面向用户的底层错误要在这里映射成一致的 i18n 引导文案。
@@ -521,7 +521,7 @@ UI 使用定时器 drain，避免从日志线程直接触碰 Slint。
 | 改缩放设置 | `scaling.rs` | `amd_adlx.rs`、`main.rs` UI 回滚、settings |
 | 改灵敏度换算 | `sensitivity.rs` | `main.rs` callback、`app-window.slint`、模块单测、用户知识库 |
 | 改性能优化 | `performance.rs` | `main.rs`、`app-window.slint`、UI 契约、性能专题文档 |
-| 改开机自启动 | `main.rs` | HKCU Run、StartupApproved、AppCompatFlags、i18n、用户排障 |
+| 改开机自启动 | `main.rs`、`autostart.rs` | schtasks、登录任务 XML、旧 Run 项迁移、i18n、用户排障 |
 | 新增设置 | `settings.rs` | `main.rs`、Slint、i18n、测试 |
 | 改 UI | `.slint` | `main.rs` callback、`lib.rs` 契约测试 |
 | 改托盘/快捷键 | `tray_win.rs` | `driver_mode_hotkeys.rs`、`main.rs` |
