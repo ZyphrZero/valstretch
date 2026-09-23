@@ -10,6 +10,7 @@ manual = "수동"
 cn = "CN"
 intl = "국제"
 current = "현재 지역"
+unknown = "알 수 없는 지역"
 detected = "감지됨"
 not_detected = "감지되지 않음"
 
@@ -82,7 +83,6 @@ confirm_delete = "삭제"
 
 [monitor_auto]
 title = "Monitor 자동 스트레치"
-region_bound = "자동 지역"
 redetect = "재감지"
 set_target = "대상 설정"
 target_selected = "자동 대상"

@@ -10,6 +10,7 @@ manual = "手動"
 cn = "CN"
 intl = "インターナショナル"
 current = "現在のリージョン"
+unknown = "不明なリージョン"
 detected = "検出済み"
 not_detected = "未検出"
 
@@ -82,7 +83,6 @@ confirm_delete = "削除"
 
 [monitor_auto]
 title = "Monitor 自動ストレッチ"
-region_bound = "自動リージョン"
 redetect = "再検出"
 set_target = "目標に設定"
 target_selected = "自動目標"

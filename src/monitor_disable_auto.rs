@@ -80,7 +80,6 @@ pub struct MonitorDisableAutoJournal {
 pub struct MonitorDisableAutoConfig {
     pub config_root_cn: PathBuf,
     pub config_root_intl: PathBuf,
-    pub monitor_auto_region: GameRegion,
     pub target_mode_id: String,
     pub guide_delay: Duration,
     pub poll_interval: Duration,
@@ -124,7 +123,7 @@ pub enum MonitorDisableAutoEvent {
         files: usize,
     },
     ConfigWarning {
-        region: GameRegion,
+        region: Option<GameRegion>,
         detail: String,
     },
     FailedForPid {
@@ -175,12 +174,6 @@ impl MonitorDisableAuto {
             }
         }
         let prepared = prepare_session(&cfg)?;
-        for warning in &prepared.config_warnings {
-            callback(MonitorDisableAutoEvent::ConfigWarning {
-                region: warning.region,
-                detail: warning.detail.clone(),
-            });
-        }
         let catalog = driver_modes::enumerate_primary_modes()?;
         callback(MonitorDisableAutoEvent::ModesPrepared(catalog));
         let stop = Arc::new(AtomicBool::new(false));
@@ -214,12 +207,11 @@ impl Drop for MonitorDisableAuto {
 struct PreparedSession {
     guide_mode: ResolvedDriverMode,
     target_mode: ResolvedDriverMode,
-    config_warnings: Vec<ConfigWarningDetail>,
 }
 
 #[derive(Debug, Clone)]
 struct ConfigWarningDetail {
-    region: GameRegion,
+    region: Option<GameRegion>,
     detail: String,
 }
 
@@ -229,14 +221,15 @@ struct ActiveCycle {
     transaction_id: String,
     original: DisplayModeSnapshot,
     config_root: Option<PathBuf>,
-    region: GameRegion,
+    region: Option<GameRegion>,
     exit_watch: ProcessExitWatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SelectedProcessConfig {
     config_root: Option<PathBuf>,
-    region: GameRegion,
+    region: Option<GameRegion>,
+    detection_detail: String,
 }
 
 fn config_warning_detail(error: &anyhow::Error, fallback: &str) -> String {
@@ -296,7 +289,6 @@ fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
     ) {
         bail!("1280x882 是引导分辨率，不能设为自动目标；请创建并选择其他拉伸分辨率");
     }
-    let config_warnings = collect_bound_config_warnings(cfg);
     let guide_mode = driver_modes::ensure_monitor_auto_guide_mode()?;
     let verified_target = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)
         .context(AUTO_TARGET_REQUIRED_GUIDANCE)?;
@@ -307,36 +299,7 @@ fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
     Ok(PreparedSession {
         guide_mode,
         target_mode: verified_target,
-        config_warnings,
     })
-}
-
-fn collect_bound_config_warnings(cfg: &MonitorDisableAutoConfig) -> Vec<ConfigWarningDetail> {
-    if !cfg.modify_cfg {
-        return Vec::new();
-    }
-    let selected = SelectedProcessConfig {
-        config_root: configured_region_root(cfg, cfg.monitor_auto_region),
-        region: cfg.monitor_auto_region,
-    };
-    let warning = if cfg.window_mode == 1 && cfg.fill {
-        optional_config_warning(&selected)
-    } else {
-        optional_config_warning_with_targets(&selected, cfg.window_mode, cfg.fill)
-    };
-    warning.into_iter().collect()
-}
-
-fn configured_region_root(cfg: &MonitorDisableAutoConfig, region: GameRegion) -> Option<PathBuf> {
-    let root = match region {
-        GameRegion::Cn => &cfg.config_root_cn,
-        GameRegion::Intl => &cfg.config_root_intl,
-    };
-    (!root.as_os_str().is_empty()).then(|| root.clone())
-}
-
-fn optional_config_warning(selected: &SelectedProcessConfig) -> Option<ConfigWarningDetail> {
-    optional_config_warning_with_targets(selected, 1, true)
 }
 
 fn optional_config_warning_with_targets(
@@ -344,32 +307,49 @@ fn optional_config_warning_with_targets(
     window_mode: i32,
     fill: bool,
 ) -> Option<ConfigWarningDetail> {
+    let Some(region) = selected.region else {
+        return Some(ConfigWarningDetail {
+            region: None,
+            detail: format!(
+                "无法从运行中的 VALORANT PID 确认区服，已跳过自动配置检查与修改。{}\n若希望自动修正 cfg，请确认使用受支持的 Riot Client/WeGame 安装布局，并在高级设置填写该区服目录；处理后关闭并重新开启自动模式重试。若网吧或云端环境隐藏进程路径且父进程也不可见，需要启动环境提供可区分的进程路径或父进程；本次 Monitor 和显示模式流程不受影响。",
+                selected.detection_detail,
+            ),
+        });
+    };
     let Some(root) = selected.config_root.as_deref() else {
         return Some(ConfigWarningDetail {
-            region: selected.region,
-            detail: "未配置对应区服目录，已跳过自动配置检查与修改".to_string(),
+            region: Some(region),
+            detail: format!(
+                "未配置{}对应目录，已跳过自动配置检查与修改。{}\n请在高级设置中自动检测或浏览选择该区服的配置目录，然后关闭并重新开启自动模式重试。",
+                region.name(),
+                selected.detection_detail
+            ),
         });
     };
 
     let ready = if window_mode == 1 && fill {
-        ensure_region_config_ready(root, selected.region)
+        ensure_region_config_ready(root, region)
     } else {
-        ensure_region_config_ready_with_targets(root, selected.region, window_mode, fill)
+        ensure_region_config_ready_with_targets(root, region, window_mode, fill)
     };
     match ready {
         Ok(Some(_)) => None,
         Ok(None) => Some(ConfigWarningDetail {
-            region: selected.region,
-            detail: "未找到游戏实际使用的 GameUserSettings.ini，已跳过自动配置修改".to_string(),
+            region: Some(region),
+            detail: format!(
+                "未找到{}实际使用的 GameUserSettings.ini，已跳过自动配置修改。{}\n请启动该区服 VALORANT，进入主界面保存一项游戏设置并正常退出，再重新检测目录并关闭后重新开启自动模式重试。",
+                region.name(),
+                selected.detection_detail
+            ),
         }),
         Err(error) => {
             log::warn!(
                 "自动检查或修改{}配置失败（目录 {}）: {error:#}",
-                selected.region.name(),
+                region.name(),
                 root.display()
             );
             Some(ConfigWarningDetail {
-                region: selected.region,
+                region: Some(region),
                 detail: config_warning_detail(&error, "自动配置检查或修改失败"),
             })
         }
@@ -453,12 +433,24 @@ fn ensure_same_display_source(
     Ok(())
 }
 
-fn select_process_config(cfg: &MonitorDisableAutoConfig) -> SelectedProcessConfig {
-    let region = cfg.monitor_auto_region;
-    let config_root = configured_region_root(cfg, region);
+fn select_process_config(
+    cfg: &MonitorDisableAutoConfig,
+    process: &ValorantProcess,
+) -> SelectedProcessConfig {
+    let region = process.region;
+    let config_root = match region {
+        Some(GameRegion::Cn) => process.live_root.clone().or_else(|| {
+            (!cfg.config_root_cn.as_os_str().is_empty()).then(|| cfg.config_root_cn.clone())
+        }),
+        Some(GameRegion::Intl) => {
+            (!cfg.config_root_intl.as_os_str().is_empty()).then(|| cfg.config_root_intl.clone())
+        }
+        None => None,
+    };
     SelectedProcessConfig {
         config_root,
         region,
+        detection_detail: process.region_detection.summary(),
     }
 }
 
@@ -507,17 +499,19 @@ fn run_loop<F>(
                         original: cycle.original,
                     });
                     if confirmed_game_exit {
-                        if let Some(config_root) = cycle.config_root.as_deref() {
+                        if let (Some(config_root), Some(region)) =
+                            (cycle.config_root.as_deref(), cycle.region)
+                        {
                             let reassert_result = if cfg.window_mode == 1 && cfg.fill {
                                 reassert_monitor_auto_config_after_exit(
                                     config_root,
-                                    cycle.region,
+                                    region,
                                     &callback,
                                 )
                             } else {
                                 reassert_monitor_auto_config_after_exit_with_targets(
                                     config_root,
-                                    cycle.region,
+                                    region,
                                     cfg.window_mode,
                                     cfg.fill,
                                     &callback,
@@ -526,11 +520,11 @@ fn run_loop<F>(
                             if let Err(error) = reassert_result {
                                 log::warn!(
                                     "游戏退出后重新写入并检查{}配置失败（目录 {}）: {error:#}",
-                                    cycle.region.name(),
+                                    region.name(),
                                     config_root.display()
                                 );
                                 callback(MonitorDisableAutoEvent::ConfigWarning {
-                                    region: cycle.region,
+                                    region: Some(region),
                                     detail: config_warning_detail(
                                         &error,
                                         "游戏退出后重新写入并检查配置失败",
@@ -564,12 +558,24 @@ fn run_loop<F>(
             emit_phase(&callback, MonitorDisableAutoPhase::WaitingForGame, None);
         }
 
-        let Some(process) = processes.into_iter().next() else {
+        let Some(mut process) = processes.into_iter().next() else {
             sleep_responsive(cfg.poll_interval, &stop);
             continue;
         };
 
-        let mut selected = select_process_config(&cfg);
+        if cfg.modify_cfg {
+            watcher.wait_for_region_evidence(&mut process, Duration::from_millis(300));
+        }
+
+        let region_label = process.region.map(GameRegion::name).unwrap_or("未知区服");
+        callback(MonitorDisableAutoEvent::Log(format!(
+            "VALORANT PID {} 区服识别结果：{}；{}",
+            process.pid,
+            region_label,
+            process.region_detection.summary()
+        )));
+
+        let mut selected = select_process_config(&cfg, &process);
         if !cfg.modify_cfg {
             selected.config_root = None;
         }
@@ -1254,6 +1260,7 @@ mod tests {
     use super::*;
     use crate::display::AvailableDisplayMode;
     use crate::driver_modes::GpuVendor;
+    use crate::process::RegionDetection;
 
     fn write_non_compliant_intl_config(tag: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!(
@@ -1364,7 +1371,6 @@ FullscreenMode=0\n",
         let cfg = MonitorDisableAutoConfig {
             config_root_cn: PathBuf::new(),
             config_root_intl: root.clone(),
-            monitor_auto_region: GameRegion::Intl,
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(500),
@@ -1373,7 +1379,17 @@ FullscreenMode=0\n",
             fill: true,
         };
 
-        assert!(collect_bound_config_warnings(&cfg).is_empty());
+        let process = ValorantProcess {
+            pid: 1,
+            exe: None,
+            live_root: Some(root.clone()),
+            region: Some(GameRegion::Intl),
+            region_detection: RegionDetection::default(),
+        };
+        let selected = select_process_config(&cfg, &process);
+        assert!(
+            optional_config_warning_with_targets(&selected, cfg.window_mode, cfg.fill).is_none()
+        );
 
         let report = config::inspect_monitor_auto_config(&root, GameRegion::Intl);
         assert!(report.is_compliant());
@@ -1393,7 +1409,6 @@ FullscreenMode=0\n",
         let cfg = MonitorDisableAutoConfig {
             config_root_cn: PathBuf::new(),
             config_root_intl: root.clone(),
-            monitor_auto_region: GameRegion::Intl,
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(500),
@@ -1402,7 +1417,17 @@ FullscreenMode=0\n",
             fill: true,
         };
 
-        let warnings = collect_bound_config_warnings(&cfg);
+        let process = ValorantProcess {
+            pid: 1,
+            exe: None,
+            live_root: Some(root.clone()),
+            region: Some(GameRegion::Intl),
+            region_detection: RegionDetection::default(),
+        };
+        let selected = select_process_config(&cfg, &process);
+        let warnings = optional_config_warning_with_targets(&selected, cfg.window_mode, cfg.fill)
+            .into_iter()
+            .collect::<Vec<_>>();
         assert_eq!(warnings.len(), 1);
         assert!(!warnings[0].detail.contains("自动配置检查或修改失败"));
         assert!(warnings[0].detail.starts_with("需要处理：\n- 配置文件："));
@@ -1422,7 +1447,6 @@ FullscreenMode=0\n",
         let cfg = MonitorDisableAutoConfig {
             config_root_cn: PathBuf::new(),
             config_root_intl: PathBuf::new(),
-            monitor_auto_region: GameRegion::Cn,
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
@@ -1432,10 +1456,22 @@ FullscreenMode=0\n",
         };
 
         validate_runtime_config(&cfg).unwrap();
-        let warnings = collect_bound_config_warnings(&cfg);
+        let process = ValorantProcess {
+            pid: 1,
+            exe: None,
+            live_root: None,
+            region: None,
+            region_detection: RegionDetection::default(),
+        };
+        let selected = select_process_config(&cfg, &process);
+        let warnings = optional_config_warning_with_targets(&selected, cfg.window_mode, cfg.fill)
+            .into_iter()
+            .collect::<Vec<_>>();
         assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].region, GameRegion::Cn);
-        assert!(warnings[0].detail.contains("未配置对应区服目录"));
+        assert_eq!(warnings[0].region, None);
+        assert!(warnings[0]
+            .detail
+            .contains("无法从运行中的 VALORANT PID 确认区服"));
     }
 
     #[test]
@@ -1443,7 +1479,6 @@ FullscreenMode=0\n",
         let cfg = MonitorDisableAutoConfig {
             config_root_cn: PathBuf::from("missing-cn-root"),
             config_root_intl: PathBuf::from("missing-intl-root"),
-            monitor_auto_region: GameRegion::Intl,
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
@@ -1452,7 +1487,6 @@ FullscreenMode=0\n",
             fill: false,
         };
 
-        assert!(collect_bound_config_warnings(&cfg).is_empty());
         validate_runtime_config(&cfg).unwrap();
     }
 
@@ -1891,11 +1925,10 @@ bLastConfirmedShouldLetterbox=True\r\n",
     }
 
     #[test]
-    fn explicit_region_binding_selects_config_without_process_path() {
+    fn process_region_selects_config_without_ui_binding() {
         let cfg = MonitorDisableAutoConfig {
             config_root_cn: PathBuf::from("stale-cn-selection"),
             config_root_intl: PathBuf::from("local-intl-config"),
-            monitor_auto_region: GameRegion::Cn,
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
@@ -1903,11 +1936,19 @@ bLastConfirmedShouldLetterbox=True\r\n",
             window_mode: 1,
             fill: true,
         };
+        let process = ValorantProcess {
+            pid: 10,
+            exe: None,
+            live_root: None,
+            region: Some(GameRegion::Cn),
+            region_detection: RegionDetection::default(),
+        };
         assert_eq!(
-            select_process_config(&cfg),
+            select_process_config(&cfg, &process),
             SelectedProcessConfig {
                 config_root: Some(PathBuf::from("stale-cn-selection")),
-                region: GameRegion::Cn,
+                region: Some(GameRegion::Cn),
+                detection_detail: "没有获得路径、父进程、签名或网络连接证据".to_string(),
             }
         );
     }
@@ -1931,7 +1972,6 @@ bLastConfirmedShouldLetterbox=False\n",
         let cfg = MonitorDisableAutoConfig {
             config_root_cn: PathBuf::new(),
             config_root_intl: root.clone(),
-            monitor_auto_region: GameRegion::Intl,
             target_mode_id: "target".to_string(),
             guide_delay: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
@@ -1940,7 +1980,17 @@ bLastConfirmedShouldLetterbox=False\n",
             fill: true,
         };
 
-        assert!(collect_bound_config_warnings(&cfg).is_empty());
+        let process = ValorantProcess {
+            pid: 11,
+            exe: None,
+            live_root: None,
+            region: Some(GameRegion::Intl),
+            region_detection: RegionDetection::default(),
+        };
+        let selected = select_process_config(&cfg, &process);
+        assert!(
+            optional_config_warning_with_targets(&selected, cfg.window_mode, cfg.fill).is_none()
+        );
         let _ = fs::remove_dir_all(root);
     }
 

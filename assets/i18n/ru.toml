@@ -10,6 +10,7 @@ manual = "Ручной"
 cn = "CN"
 intl = "Международный"
 current = "Текущий регион"
+unknown = "Неизвестный регион"
 detected = "Обнаружен"
 not_detected = "Не обнаружен"
 
@@ -82,7 +83,6 @@ confirm_delete = "Удалить"
 
 [monitor_auto]
 title = "Авторастяжение Monitor"
-region_bound = "Авто-регион"
 redetect = "Обнаружить заново"
 set_target = "Назначить целью"
 target_selected = "Автоцель"

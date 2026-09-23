@@ -1,7 +1,9 @@
 //! VALORANT 游戏进程检测。
 
 use anyhow::{bail, Context, Result};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,6 +19,9 @@ const INTL_PUBLISHER_DIR: &str = "Riot Games";
 const WEGAME_APPS_DIR: &str = "WeGameApps";
 const WEGAME_RAIL_APPS_DIR: &str = "rail_apps";
 const WEGAME_CN_GAME_DIRS: [&str; 2] = ["无畏契约(2001715)", "VALORANT(2001715)"];
+const REGION_EVIDENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+const SECONDARY_EVIDENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameRegion {
@@ -36,21 +41,41 @@ impl GameRegion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValorantProcess {
     pub pid: u32,
-    /// 进程可执行文件路径。某些网吧/虚拟化环境会拒绝或隐藏该路径，
-    /// 这时仍保留进程用于显式区服绑定的自动路线。
+    /// 进程可执行文件路径。某些环境会拒绝或隐藏该路径；区服识别会继续
+    /// 尝试父进程、签名和网络连接证据，但不会把进程名本身当作区服证据。
     pub exe: Option<PathBuf>,
     pub live_root: Option<PathBuf>,
     pub region: Option<GameRegion>,
+    pub region_detection: RegionDetection,
+}
+
+#[derive(Debug, Clone)]
+struct CachedRegionDetection {
+    exe: Option<PathBuf>,
+    detection: RegionDetection,
+    checked_at: Instant,
+}
+
+struct SecondaryEvidenceState {
+    evidence: Vec<RegionEvidence>,
+    checked_at: Instant,
+    pending: Option<Receiver<Vec<RegionEvidence>>>,
 }
 
 /// 进程监视器，内部复用一个 `System` 实例以减少开销。
 pub struct ProcessWatcher {
     sys: System,
+    region_cache: HashMap<u32, CachedRegionDetection>,
+    secondary_evidence: HashMap<u32, SecondaryEvidenceState>,
 }
 
 impl ProcessWatcher {
     pub fn new() -> Self {
-        Self { sys: System::new() }
+        Self {
+            sys: System::new(),
+            region_cache: HashMap::new(),
+            secondary_evidence: HashMap::new(),
+        }
     }
 
     /// 刷新进程列表并判断指定名称的进程是否正在运行（不区分大小写，`.exe` 可省略）。
@@ -75,15 +100,14 @@ impl ProcessWatcher {
         self.is_running(VALORANT_PROCESS)
     }
 
-    /// 返回正在运行的 VALORANT 进程 PID / 路径，并尽力根据固定安装后缀判断区服。
+    /// 返回正在运行的 VALORANT 进程 PID / 路径，并综合多种独立证据判断区服。
     pub fn valorant_process(&mut self) -> Option<ValorantProcess> {
         self.valorant_processes().into_iter().next()
     }
 
     /// 返回全部正在运行的 VALORANT 进程，按 PID 稳定排序。
     ///
-    /// 传统 cfg 自动路线仍按进程路径识别区服；禁用 Monitor 自动路线使用显式绑定时，
-    /// 即使路径不可读也可以继续获得进程 PID。
+    /// 进程名只用于筛选 VALORANT PID，不能单独决定区服。
     pub fn valorant_processes(&mut self) -> Vec<ValorantProcess> {
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -110,23 +134,191 @@ impl ProcessWatcher {
             ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
         );
 
+        let mut parent_pids = pids
+            .iter()
+            .filter_map(|pid| self.sys.process(*pid).and_then(|process| process.parent()))
+            .collect::<Vec<_>>();
+        parent_pids.sort_unstable_by_key(|pid| pid.as_u32());
+        parent_pids.dedup();
+        if !parent_pids.is_empty() {
+            self.sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&parent_pids),
+                true,
+                ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+            );
+        }
+
+        self.region_cache
+            .retain(|pid, _| pids.iter().any(|candidate| candidate.as_u32() == *pid));
+        self.secondary_evidence
+            .retain(|pid, _| pids.iter().any(|candidate| candidate.as_u32() == *pid));
+
         let mut processes = pids
             .into_iter()
             .filter_map(|pid| {
                 let process = self.sys.process(pid)?;
                 let exe = process.exe().map(Path::to_path_buf);
                 let live_root = exe.as_deref().and_then(live_root_from_process_path);
-                let region = live_root.as_deref().and_then(game_region_from_live_root);
+                let parent = process
+                    .parent()
+                    .and_then(|parent_pid| self.sys.process(parent_pid));
+                let parent_name = parent.map(|parent| parent.name().to_string_lossy().into_owned());
+                let parent_exe = parent
+                    .and_then(|parent| parent.exe())
+                    .map(Path::to_path_buf);
+                let detection = self.detect_region(
+                    pid.as_u32(),
+                    exe.as_deref(),
+                    live_root.as_deref(),
+                    parent_name.as_deref(),
+                    parent_exe.as_deref(),
+                );
                 Some(ValorantProcess {
                     pid: pid.as_u32(),
                     exe,
                     live_root,
-                    region,
+                    region: detection.region,
+                    region_detection: detection,
                 })
             })
             .collect::<Vec<_>>();
         processes.sort_by_key(|process| process.pid);
         processes
+    }
+
+    fn detect_region(
+        &mut self,
+        pid: u32,
+        exe: Option<&Path>,
+        live_root: Option<&Path>,
+        parent_name: Option<&str>,
+        parent_exe: Option<&Path>,
+    ) -> RegionDetection {
+        let now = Instant::now();
+        if let Some(cached) = self.region_cache.get(&pid) {
+            if cached.exe.as_deref() == exe
+                && now.duration_since(cached.checked_at) < REGION_EVIDENCE_REFRESH_INTERVAL
+            {
+                return cached.detection.clone();
+            }
+        }
+
+        self.refresh_secondary_evidence(pid, exe);
+        let mut evidence = primary_region_evidence(exe, live_root, parent_name, parent_exe);
+        if let Some(secondary) = self.secondary_evidence.get(&pid) {
+            evidence.extend(secondary.evidence.iter().cloned());
+        }
+        let mut detection = resolve_region_evidence(evidence);
+        detection.secondary_pending = self
+            .secondary_evidence
+            .get(&pid)
+            .is_some_and(|secondary| secondary.pending.is_some());
+        self.region_cache.insert(
+            pid,
+            CachedRegionDetection {
+                exe: exe.map(Path::to_path_buf),
+                detection: detection.clone(),
+                checked_at: now,
+            },
+        );
+        detection
+    }
+
+    fn refresh_secondary_evidence(&mut self, pid: u32, exe: Option<&Path>) {
+        #[cfg(windows)]
+        {
+            let now = Instant::now();
+            let state =
+                self.secondary_evidence
+                    .entry(pid)
+                    .or_insert_with(|| SecondaryEvidenceState {
+                        evidence: Vec::new(),
+                        checked_at: now - SECONDARY_EVIDENCE_REFRESH_INTERVAL,
+                        pending: None,
+                    });
+            if let Some(receiver) = state.pending.as_ref() {
+                match receiver.try_recv() {
+                    Ok(evidence) => {
+                        state.evidence.extend(evidence);
+                        state.checked_at = now;
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        state.pending = None;
+                        state.checked_at = now;
+                    }
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
+            if state.pending.is_none()
+                && now.duration_since(state.checked_at) >= SECONDARY_EVIDENCE_REFRESH_INTERVAL
+            {
+                let executable = exe.map(Path::to_path_buf);
+                let (sender, receiver) = mpsc::channel();
+                thread::spawn(move || {
+                    let signature_evidence = executable
+                        .as_deref()
+                        .map(signature_region_evidence)
+                        .unwrap_or_default();
+                    let _ = sender.send(signature_evidence);
+                    let _ = sender.send(network_region_evidence(pid));
+                });
+                state.pending = Some(receiver);
+                state.checked_at = now;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (pid, exe);
+    }
+
+    /// Give background signature and reverse-DNS checks a bounded window before cfg collaboration.
+    /// Timeout leaves the display transaction free to proceed without cfg edits.
+    pub fn wait_for_region_evidence(&mut self, process: &mut ValorantProcess, timeout: Duration) {
+        if !process.region_detection.secondary_pending {
+            return;
+        }
+        let Some(state) = self.secondary_evidence.get_mut(&process.pid) else {
+            return;
+        };
+        if state.pending.is_none() {
+            return;
+        }
+        let started = Instant::now();
+        loop {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            let result = state
+                .pending
+                .as_ref()
+                .expect("pending evidence receiver was checked")
+                .recv_timeout(remaining);
+            match result {
+                Ok(evidence) => state.evidence.extend(evidence),
+                Err(RecvTimeoutError::Disconnected) => {
+                    state.pending = None;
+                    break;
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+            }
+        }
+        state.checked_at = Instant::now();
+        let mut combined = process
+            .region_detection
+            .evidence
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.source,
+                    RegionEvidenceSource::ProcessPath | RegionEvidenceSource::ParentProcess
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        combined.extend(state.evidence.iter().cloned());
+        process.region_detection = resolve_region_evidence(combined);
+        process.region = process.region_detection.region;
+        process.region_detection.secondary_pending = state.pending.is_some();
     }
 }
 
@@ -295,6 +487,511 @@ fn process_name_matches(actual: &str, expected: &str) -> bool {
     actual.eq_ignore_ascii_case(expected) || actual.eq_ignore_ascii_case(bare)
 }
 
+fn primary_region_evidence(
+    exe: Option<&Path>,
+    live_root: Option<&Path>,
+    parent_name: Option<&str>,
+    parent_exe: Option<&Path>,
+) -> Vec<RegionEvidence> {
+    let mut evidence = Vec::new();
+
+    if let Some(path) = exe {
+        append_path_evidence(&mut evidence, path, live_root);
+    }
+    append_parent_evidence(&mut evidence, parent_name, parent_exe);
+    evidence
+}
+
+fn append_path_evidence(evidence: &mut Vec<RegionEvidence>, path: &Path, live_root: Option<&Path>) {
+    let normalized = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if let Some(live_root) = live_root {
+        if let Some(region) = game_region_from_live_root(live_root) {
+            evidence.push(RegionEvidence {
+                region,
+                source: RegionEvidenceSource::ProcessPath,
+                confidence: RegionEvidenceConfidence::High,
+                detail: format!(
+                    "识别到受支持的 {} 游戏 live 目录: {}",
+                    region.name(),
+                    live_root.display()
+                ),
+            });
+        }
+    }
+
+    let cn_markers = [
+        ("tencent", "路径包含 Tencent"),
+        ("wegame", "路径包含 WeGame"),
+        ("无畏契约", "路径包含无畏契约"),
+        ("wegameapps", "路径包含 WeGameApps"),
+        ("rail_apps", "路径包含 rail_apps"),
+    ];
+    for (marker, detail) in cn_markers {
+        if normalized.contains(marker) {
+            evidence.push(RegionEvidence {
+                region: GameRegion::Cn,
+                source: RegionEvidenceSource::ProcessPath,
+                confidence: RegionEvidenceConfidence::Medium,
+                detail: detail.to_string(),
+            });
+        }
+    }
+    if normalized
+        .split('/')
+        .any(|component| component == "qq" || component.starts_with("qq"))
+    {
+        evidence.push(RegionEvidence {
+            region: GameRegion::Cn,
+            source: RegionEvidenceSource::ProcessPath,
+            confidence: RegionEvidenceConfidence::Medium,
+            detail: "路径包含 QQ 启动器标记".to_string(),
+        });
+    }
+
+    for (marker, detail) in [
+        ("riot games", "路径包含 Riot Games"),
+        ("riot client", "路径包含 Riot Client"),
+    ] {
+        if normalized.contains(marker) {
+            evidence.push(RegionEvidence {
+                region: GameRegion::Intl,
+                source: RegionEvidenceSource::ProcessPath,
+                confidence: RegionEvidenceConfidence::Medium,
+                detail: detail.to_string(),
+            });
+        }
+    }
+}
+
+fn append_parent_evidence(
+    evidence: &mut Vec<RegionEvidence>,
+    parent_name: Option<&str>,
+    parent_exe: Option<&Path>,
+) {
+    let mut combined = String::new();
+    if let Some(name) = parent_name {
+        combined.push_str(name);
+        combined.push(' ');
+    }
+    if let Some(path) = parent_exe {
+        combined.push_str(&path.to_string_lossy());
+    }
+    let normalized = combined.replace('\\', "/").to_ascii_lowercase();
+
+    let process_name = parent_name
+        .unwrap_or_default()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let executable_name = parent_exe
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let launcher_names = [
+        "wegame.exe",
+        "wegameclient.exe",
+        "wegame_launcher.exe",
+        "tgp_daemon.exe",
+        "qq.exe",
+        "qqgame.exe",
+    ];
+    if launcher_names.contains(&process_name.as_str())
+        || launcher_names.contains(&executable_name.as_str())
+        || normalized.contains("/tencent/")
+        || normalized.contains("/tencent games/")
+        || normalized.contains("/wegame/")
+        || normalized.contains("/wegameapps/")
+        || normalized.contains("/qq/")
+    {
+        evidence.push(RegionEvidence {
+            region: GameRegion::Cn,
+            source: RegionEvidenceSource::ParentProcess,
+            confidence: RegionEvidenceConfidence::High,
+            detail: format!(
+                "父进程疑似腾讯/WeGame 启动器: {}",
+                parent_name.unwrap_or("未知进程")
+            ),
+        });
+    }
+
+    if normalized.contains("riotclientservices.exe")
+        || normalized.contains("riot client")
+        || normalized.contains("riot games")
+    {
+        evidence.push(RegionEvidence {
+            region: GameRegion::Intl,
+            source: RegionEvidenceSource::ParentProcess,
+            confidence: RegionEvidenceConfidence::High,
+            detail: format!(
+                "父进程疑似 Riot Client: {}",
+                parent_name.unwrap_or("未知进程")
+            ),
+        });
+    }
+}
+
+fn resolve_region_evidence(evidence: Vec<RegionEvidence>) -> RegionDetection {
+    let mut source_scores = [[0u32; 4]; 2];
+    for item in &evidence {
+        let region_index = match item.region {
+            GameRegion::Cn => 0,
+            GameRegion::Intl => 1,
+        };
+        let source_index = match item.source {
+            RegionEvidenceSource::ProcessPath => 0,
+            RegionEvidenceSource::ParentProcess => 1,
+            RegionEvidenceSource::Signature => 2,
+            RegionEvidenceSource::Network => 3,
+        };
+        source_scores[region_index][source_index] =
+            source_scores[region_index][source_index].max(evidence_weight(item));
+    }
+    let scores: [u32; 2] = [source_scores[0].iter().sum(), source_scores[1].iter().sum()];
+
+    let conflict = scores[0] > 0
+        && scores[1] > 0
+        && (scores[0].abs_diff(scores[1]) <= 2
+            || scores[0].min(scores[1]) * 2 >= scores[0].max(scores[1]));
+    let region = if conflict {
+        None
+    } else if scores[0] > scores[1] {
+        Some(GameRegion::Cn)
+    } else if scores[1] > scores[0] {
+        Some(GameRegion::Intl)
+    } else {
+        None
+    };
+    RegionDetection {
+        region,
+        evidence,
+        conflict,
+        secondary_pending: false,
+    }
+}
+
+fn evidence_weight(item: &RegionEvidence) -> u32 {
+    match (item.source, item.confidence) {
+        (RegionEvidenceSource::ProcessPath, RegionEvidenceConfidence::High) => 8,
+        (RegionEvidenceSource::ProcessPath, RegionEvidenceConfidence::Medium) => 4,
+        (RegionEvidenceSource::ParentProcess, RegionEvidenceConfidence::High) => 7,
+        (RegionEvidenceSource::ParentProcess, RegionEvidenceConfidence::Medium) => 5,
+        (RegionEvidenceSource::Signature, RegionEvidenceConfidence::High) => 7,
+        (RegionEvidenceSource::Signature, RegionEvidenceConfidence::Medium) => 4,
+        (RegionEvidenceSource::Network, RegionEvidenceConfidence::High) => 6,
+        (RegionEvidenceSource::Network, RegionEvidenceConfidence::Medium) => 4,
+    }
+}
+
+fn evidence_source_name(source: RegionEvidenceSource) -> &'static str {
+    match source {
+        RegionEvidenceSource::ProcessPath => "路径",
+        RegionEvidenceSource::ParentProcess => "父进程",
+        RegionEvidenceSource::Signature => "数字签名",
+        RegionEvidenceSource::Network => "网络连接",
+    }
+}
+
+fn evidence_confidence_name(confidence: RegionEvidenceConfidence) -> &'static str {
+    match confidence {
+        RegionEvidenceConfidence::Medium => "中可信度",
+        RegionEvidenceConfidence::High => "高可信度",
+    }
+}
+
+fn classify_network_hostname(hostname: &str) -> Option<GameRegion> {
+    let hostname = hostname.to_ascii_lowercase();
+    if [
+        "tencent.com",
+        "tencentgames.com",
+        "qq.com",
+        "wegame.com",
+        "qcloud.com",
+    ]
+    .iter()
+    .any(|domain| hostname == *domain || hostname.ends_with(&format!(".{domain}")))
+    {
+        Some(GameRegion::Cn)
+    } else if ["riotgames.com", "riotcdn.net", "riotcdn.com"]
+        .iter()
+        .any(|domain| hostname == *domain || hostname.ends_with(&format!(".{domain}")))
+    {
+        Some(GameRegion::Intl)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn signature_region_evidence(path: &Path) -> Vec<RegionEvidence> {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Security::Cryptography::{
+        CertCloseStore, CertFindCertificateInStore, CertFreeCertificateContext, CertGetNameStringW,
+        CryptMsgClose, CryptMsgGetParam, CryptQueryObject, CERT_FIND_SUBJECT_CERT, CERT_INFO,
+        CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED,
+        CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED, CERT_QUERY_FORMAT_FLAG_ALL,
+        CERT_QUERY_OBJECT_FILE, CMSG_SIGNER_INFO, CMSG_SIGNER_INFO_PARAM, HCERTSTORE,
+        PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    };
+    use windows::Win32::Security::WinTrust::{
+        WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO,
+        WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE, WTD_REVOKE_NONE,
+        WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+    };
+
+    let path_wide = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(path_wide.as_ptr()),
+        ..Default::default()
+    };
+    let mut trust_data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE,
+        ..Default::default()
+    };
+    trust_data.Anonymous.pFile = &mut file_info;
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let status = unsafe {
+        WinVerifyTrust(
+            HWND::default(),
+            &mut action,
+            &mut trust_data as *mut WINTRUST_DATA as *mut c_void,
+        )
+    };
+    trust_data.dwStateAction = WTD_STATEACTION_CLOSE;
+    let _ = unsafe {
+        WinVerifyTrust(
+            HWND::default(),
+            &mut action,
+            &mut trust_data as *mut WINTRUST_DATA as *mut c_void,
+        )
+    };
+    if status != 0 {
+        return Vec::new();
+    }
+
+    let mut store = HCERTSTORE::default();
+    let mut message = std::ptr::null_mut::<c_void>();
+    let queried = unsafe {
+        CryptQueryObject(
+            CERT_QUERY_OBJECT_FILE,
+            path_wide.as_ptr() as *const c_void,
+            windows::Win32::Security::Cryptography::CERT_QUERY_CONTENT_TYPE_FLAGS(
+                CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED.0
+                    | CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED.0,
+            ),
+            CERT_QUERY_FORMAT_FLAG_ALL,
+            0,
+            None,
+            None,
+            None,
+            Some(&mut store),
+            Some(&mut message),
+            None,
+        )
+    };
+    if queried.is_err() {
+        return Vec::new();
+    }
+
+    let mut evidence = Vec::new();
+    let mut signer_size = 0u32;
+    if unsafe { CryptMsgGetParam(message, CMSG_SIGNER_INFO_PARAM, 0, None, &mut signer_size) }
+        .is_ok()
+        && signer_size >= size_of::<CMSG_SIGNER_INFO>() as u32
+    {
+        let mut signer_storage = vec![0usize; (signer_size as usize).div_ceil(size_of::<usize>())];
+        if unsafe {
+            CryptMsgGetParam(
+                message,
+                CMSG_SIGNER_INFO_PARAM,
+                0,
+                Some(signer_storage.as_mut_ptr() as *mut c_void),
+                &mut signer_size,
+            )
+        }
+        .is_ok()
+        {
+            let signer = unsafe { &*(signer_storage.as_ptr() as *const CMSG_SIGNER_INFO) };
+            let mut signer_info = CERT_INFO {
+                Issuer: signer.Issuer,
+                SerialNumber: signer.SerialNumber,
+                ..Default::default()
+            };
+            let certificate = unsafe {
+                CertFindCertificateInStore(
+                    store,
+                    X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                    0,
+                    CERT_FIND_SUBJECT_CERT,
+                    Some(&mut signer_info as *mut CERT_INFO as *const c_void),
+                    None,
+                )
+            };
+            if !certificate.is_null() {
+                let mut name = [0u16; 512];
+                let name_len = unsafe {
+                    CertGetNameStringW(
+                        certificate,
+                        CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                        0,
+                        None,
+                        Some(&mut name),
+                    )
+                } as usize;
+                let subject =
+                    String::from_utf16_lossy(&name[..name_len.saturating_sub(1).min(name.len())]);
+                let subject_lower = subject.to_ascii_lowercase();
+                if subject_lower.contains("tencent") || subject.contains("腾讯") {
+                    evidence.push(RegionEvidence {
+                        region: GameRegion::Cn,
+                        source: RegionEvidenceSource::Signature,
+                        confidence: RegionEvidenceConfidence::High,
+                        detail: format!("Authenticode 签名主体: {subject}"),
+                    });
+                } else if subject_lower.contains("riot games") {
+                    evidence.push(RegionEvidence {
+                        region: GameRegion::Intl,
+                        source: RegionEvidenceSource::Signature,
+                        confidence: RegionEvidenceConfidence::Medium,
+                        detail: format!("Authenticode 签名主体: {subject}"),
+                    });
+                }
+                let _ = unsafe { CertFreeCertificateContext(Some(certificate)) };
+            }
+        }
+    }
+
+    let _ = unsafe { CertCloseStore(Some(store), 0) };
+    if !message.is_null() {
+        let _ = unsafe { CryptMsgClose(Some(message as *const c_void)) };
+    }
+    evidence
+}
+
+#[cfg(not(windows))]
+fn signature_region_evidence(_path: &Path) -> Vec<RegionEvidence> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn network_region_evidence(pid: u32) -> Vec<RegionEvidence> {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_ESTAB, TCP_TABLE_OWNER_PID_ALL,
+    };
+    use windows::Win32::Networking::WinSock::{
+        socklen_t, GetNameInfoW, AF_INET, IN_ADDR, IN_ADDR_0, NI_NAMEREQD, SOCKADDR_IN,
+    };
+
+    let mut size = 0u32;
+    let first = unsafe {
+        GetExtendedTcpTable(
+            None,
+            &mut size,
+            false,
+            AF_INET.0 as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
+    };
+    if first != ERROR_INSUFFICIENT_BUFFER.0 || size == 0 {
+        return Vec::new();
+    }
+
+    let mut buffer = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+    let result = unsafe {
+        GetExtendedTcpTable(
+            Some(buffer.as_mut_ptr() as *mut c_void),
+            &mut size,
+            false,
+            AF_INET.0 as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
+    };
+    if result != 0 {
+        return Vec::new();
+    }
+
+    let table = buffer.as_ptr() as *const MIB_TCPTABLE_OWNER_PID;
+    let count = unsafe { (*table).dwNumEntries as usize };
+    let rows = unsafe { std::slice::from_raw_parts((*table).table.as_ptr(), count) };
+    let mut evidence = Vec::new();
+    for row in rows.iter().filter(|row| {
+        row.dwOwningPid == pid
+            && row.dwState == MIB_TCP_STATE_ESTAB.0 as u32
+            && row.dwRemoteAddr != 0
+    }) {
+        let address = SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: row.dwRemoteAddr,
+                },
+            },
+            ..Default::default()
+        };
+        let mut host = [0u16; 256];
+        let status = unsafe {
+            GetNameInfoW(
+                &address as *const SOCKADDR_IN as *const _,
+                socklen_t(size_of::<SOCKADDR_IN>() as i32),
+                Some(&mut host),
+                None,
+                NI_NAMEREQD as i32,
+            )
+        };
+        if status != 0 {
+            continue;
+        }
+        let host = String::from_utf16_lossy(
+            &host[..host
+                .iter()
+                .position(|value| *value == 0)
+                .unwrap_or(host.len())],
+        );
+        if let Some(region) = classify_network_hostname(&host) {
+            if evidence
+                .iter()
+                .any(|item: &RegionEvidence| item.detail.ends_with(&host))
+            {
+                continue;
+            }
+            evidence.push(RegionEvidence {
+                region,
+                source: RegionEvidenceSource::Network,
+                confidence: RegionEvidenceConfidence::Medium,
+                detail: format!("活动 TCP 连接反向解析域名: {host}"),
+            });
+        }
+    }
+    evidence
+}
+
+#[cfg(not(windows))]
+fn network_region_evidence(_pid: u32) -> Vec<RegionEvidence> {
+    Vec::new()
+}
+
 fn live_root_from_process_path(path: &Path) -> Option<PathBuf> {
     path.ancestors()
         .find(|p| game_region_from_live_root(p).is_some())
@@ -422,6 +1119,72 @@ mod imp {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionEvidenceSource {
+    ProcessPath,
+    ParentProcess,
+    Signature,
+    Network,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionEvidenceConfidence {
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionEvidence {
+    pub region: GameRegion,
+    pub source: RegionEvidenceSource,
+    pub confidence: RegionEvidenceConfidence,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegionDetection {
+    pub region: Option<GameRegion>,
+    pub evidence: Vec<RegionEvidence>,
+    pub conflict: bool,
+    pub secondary_pending: bool,
+}
+
+impl RegionDetection {
+    pub fn summary(&self) -> String {
+        if self.evidence.is_empty() {
+            return if self.secondary_pending {
+                "路径和父进程没有确认区服，数字签名与活动连接证据仍在后台检查".to_string()
+            } else {
+                "没有获得路径、父进程、签名或网络连接证据".to_string()
+            };
+        }
+        let evidence = self
+            .evidence
+            .iter()
+            .map(|item| {
+                format!(
+                    "{}={}（{}）：{}",
+                    evidence_source_name(item.source),
+                    item.region.name(),
+                    evidence_confidence_name(item.confidence),
+                    item.detail
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("；");
+        let evidence = if self.conflict {
+            format!("证据冲突：{evidence}")
+        } else {
+            evidence
+        };
+        if self.secondary_pending {
+            format!("{evidence}；签名与活动连接证据仍在后台检查")
+        } else {
+            evidence
+        }
+    }
+}
+
 #[cfg(not(windows))]
 mod imp {
     use super::{DesktopCompositionSync, ProcessWindowState};
@@ -489,6 +1252,170 @@ mod tests {
             .join("Binaries")
             .join("Win64")
             .join(VALORANT_PROCESS)
+    }
+
+    #[test]
+    fn process_name_alone_does_not_determine_region() {
+        let exe = Path::new(r"C:\Games\VALORANT-Win64-Shipping.exe");
+        let evidence = primary_region_evidence(Some(exe), None, None, None);
+        assert_eq!(resolve_region_evidence(evidence).region, None);
+    }
+
+    #[test]
+    fn path_and_parent_evidence_identify_their_publisher() {
+        let cn_path = process_path("Tencent Games");
+        let cn_live = live_root_from_process_path(&cn_path);
+        let cn = resolve_region_evidence(primary_region_evidence(
+            Some(&cn_path),
+            cn_live.as_deref(),
+            None,
+            None,
+        ));
+        assert_eq!(cn.region, Some(GameRegion::Cn));
+
+        let intl_path = process_path("Riot Games");
+        let intl_live = live_root_from_process_path(&intl_path);
+        let intl = resolve_region_evidence(primary_region_evidence(
+            Some(&intl_path),
+            intl_live.as_deref(),
+            None,
+            None,
+        ));
+        assert_eq!(intl.region, Some(GameRegion::Intl));
+
+        let parent = Vec::new();
+        let mut parent_evidence = parent;
+        append_parent_evidence(
+            &mut parent_evidence,
+            Some("WeGame.exe"),
+            Some(Path::new(r"C:\Program Files\Tencent\WeGame.exe")),
+        );
+        assert_eq!(
+            resolve_region_evidence(parent_evidence).region,
+            Some(GameRegion::Cn)
+        );
+    }
+
+    #[test]
+    fn contradictory_evidence_remains_unknown() {
+        let evidence = vec![
+            RegionEvidence {
+                region: GameRegion::Cn,
+                source: RegionEvidenceSource::ProcessPath,
+                confidence: RegionEvidenceConfidence::High,
+                detail: "腾讯路径".to_string(),
+            },
+            RegionEvidence {
+                region: GameRegion::Intl,
+                source: RegionEvidenceSource::Signature,
+                confidence: RegionEvidenceConfidence::Medium,
+                detail: "Riot 签名".to_string(),
+            },
+        ];
+        let detection = resolve_region_evidence(evidence);
+        assert_eq!(detection.region, None);
+        assert!(detection.conflict);
+        assert!(detection.summary().contains("证据冲突"));
+    }
+
+    #[test]
+    fn independent_sources_can_resolve_a_weaker_conflicting_signal() {
+        let evidence = vec![
+            RegionEvidence {
+                region: GameRegion::Cn,
+                source: RegionEvidenceSource::ProcessPath,
+                confidence: RegionEvidenceConfidence::Medium,
+                detail: "Tencent 路径标记".to_string(),
+            },
+            RegionEvidence {
+                region: GameRegion::Cn,
+                source: RegionEvidenceSource::ParentProcess,
+                confidence: RegionEvidenceConfidence::High,
+                detail: "WeGame 父进程".to_string(),
+            },
+            RegionEvidence {
+                region: GameRegion::Intl,
+                source: RegionEvidenceSource::Signature,
+                confidence: RegionEvidenceConfidence::Medium,
+                detail: "Riot 签名".to_string(),
+            },
+        ];
+
+        let detection = resolve_region_evidence(evidence);
+
+        assert_eq!(detection.region, Some(GameRegion::Cn));
+        assert!(!detection.conflict);
+    }
+
+    #[test]
+    fn repeated_path_markers_do_not_outvote_a_different_path_signal() {
+        let mut evidence = Vec::new();
+        append_path_evidence(
+            &mut evidence,
+            Path::new(r"D:\Tencent\WeGameApps\rail_apps\VALORANT.exe"),
+            None,
+        );
+        append_path_evidence(
+            &mut evidence,
+            Path::new(r"D:\Riot Games\VALORANT.exe"),
+            None,
+        );
+        let detection = resolve_region_evidence(evidence);
+        assert_eq!(detection.region, None);
+        assert!(detection.conflict);
+    }
+
+    #[test]
+    fn network_domain_evidence_uses_dns_suffix_boundaries() {
+        assert_eq!(
+            classify_network_hostname("match.tencent.com"),
+            Some(GameRegion::Cn)
+        );
+        assert_eq!(
+            classify_network_hostname("edge.riotgames.com"),
+            Some(GameRegion::Intl)
+        );
+        assert_eq!(classify_network_hostname("tencent.example.org"), None);
+        assert_eq!(classify_network_hostname("riotgames.example.org"), None);
+    }
+
+    #[test]
+    fn background_secondary_evidence_updates_the_pid_region() {
+        let mut watcher = ProcessWatcher::new();
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(vec![RegionEvidence {
+                region: GameRegion::Intl,
+                source: RegionEvidenceSource::Signature,
+                confidence: RegionEvidenceConfidence::Medium,
+                detail: "Riot Games, Inc.".to_string(),
+            }])
+            .unwrap();
+        drop(sender);
+        watcher.secondary_evidence.insert(
+            42,
+            SecondaryEvidenceState {
+                evidence: Vec::new(),
+                checked_at: Instant::now(),
+                pending: Some(receiver),
+            },
+        );
+        let mut process = ValorantProcess {
+            pid: 42,
+            exe: None,
+            live_root: None,
+            region: None,
+            region_detection: RegionDetection {
+                secondary_pending: true,
+                ..RegionDetection::default()
+            },
+        };
+
+        watcher.wait_for_region_evidence(&mut process, Duration::from_millis(20));
+
+        assert_eq!(process.region, Some(GameRegion::Intl));
+        assert_eq!(process.region_detection.evidence.len(), 1);
+        assert!(!process.region_detection.secondary_pending);
     }
 
     #[test]

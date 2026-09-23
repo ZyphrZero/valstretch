@@ -38,7 +38,7 @@ pub struct Settings {
     pub config_region: i32,
     /// 主页手动模式当前操作区服：0=国服 1=国际服。
     pub manual_config_region: i32,
-    /// 禁用 Monitor 自动模式显式绑定的区服：0=国服 1=国际服。
+    /// 严格 schema 的历史兼容字段；禁用 Monitor 自动路线不再读取。
     pub monitor_auto_region: i32,
     /// 禁用 Monitor 自动模式最终目标的稳定驱动模式 ID。
     pub monitor_auto_target_mode_id: String,

@@ -10,6 +10,7 @@ manual = "手动"
 cn = "国服"
 intl = "国际服"
 current = "当前区服"
+unknown = "未知区服"
 detected = "已检测"
 not_detected = "未检测"
 
@@ -82,7 +83,6 @@ confirm_delete = "删除"
 
 [monitor_auto]
 title = "Monitor 自动拉伸"
-region_bound = "自动区服"
 redetect = "重新检测"
 set_target = "设为目标"
 target_selected = "自动目标"
@@ -418,7 +418,7 @@ apply_failed = "本次自动拉伸未能完成。\n{0}\n当前 VALORANT 进程�
 restore_failed = "游戏退出后未能完整恢复。\n{0}\n请完全退出 VALORANT，按对象清单处理后重新启动 ValStretch 重试；请勿删除 .valbak 或恢复记录。其他恢复项和完整技术错误见运行日志。"
 exit_watch_failed = "等待 VALORANT 进程退出失败: {0}"
 cleanup_failed = "关闭自动模式时未能完整恢复。\n{0}\n请完全退出 VALORANT，按对象清单处理后重新启动 ValStretch 重试；请勿删除 .valbak 或恢复记录。其他恢复项和完整技术错误见运行日志。"
-unknown_region = "无法从 VALORANT 进程判断区服"
+unknown_region = "无法从 VALORANT PID 的路径、父进程、有效签名或活动 TCP 反向 DNS 证据确认区服，因此不会修改配置。请确认游戏从受支持的 Tencent/WeGame 或 Riot 安装布局启动；需要自动修改 cfg 时，在高级设置填写对应区服目录后关闭并重新开启自动模式重试。若网吧/云端环境隐藏进程路径和启动器关系，请联系服务商恢复可查询信息。"
 missing_config_root = "{0}路径未配置或未找到 GameUserSettings.ini"
 
 [validation]

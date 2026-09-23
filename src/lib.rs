@@ -1134,36 +1134,24 @@ mod ui_contract_tests {
 
     #[test]
     fn monitor_auto_status_matches_the_cfg_route_install_detection() {
-        let auto_panel = APP_WINDOW
-            .split_once("if root.mode == 0: RegionStatusSwitch {")
-            .unwrap()
-            .1
-            .split_once("FieldLabel {")
-            .unwrap()
-            .0;
-        assert!(auto_panel.contains("current: root.monitor-auto-region;"));
-        assert!(auto_panel.contains("selectable: !root.monitor-auto-locked;"));
-        assert!(auto_panel.contains("detected-label: root.detected-label;"));
-        assert!(auto_panel.contains("not-detected-label: root.not-detected-label;"));
-        assert!(auto_panel.contains("selected-label: root.t(\"monitor_auto.region_bound\");"));
-        assert!(auto_panel.contains("changed(i) => { root.monitor-auto-region = i; }"));
-        assert!(auto_panel.contains("cn-ready: root.config-ready-cn;"));
-        assert!(auto_panel.contains("intl-ready: root.config-ready-intl;"));
+        assert!(!APP_WINDOW.contains("monitor-auto-region"));
+        assert!(!MAIN.contains("set_monitor_auto_region"));
+        assert!(!MAIN.contains("get_monitor_auto_region"));
+        assert!(!APP_WINDOW.contains("monitor_auto.region_bound"));
         assert!(!APP_WINDOW.contains("monitor-auto-config-compliant-cn"));
         assert!(!APP_WINDOW.contains("monitor-auto-config-compliant-intl"));
         assert!(!APP_WINDOW.contains("monitor-auto-config-repairable-cn"));
         assert!(!APP_WINDOW.contains("monitor-auto-config-repairable-intl"));
         assert!(!MAIN.contains("refresh_monitor_auto_config_status"));
-        assert!(APP_WINDOW.contains("monitor-auto-region"));
-        assert!(MAIN.contains("set_monitor_auto_region"));
-        assert!(MAIN.contains("get_monitor_auto_region"));
         assert!(MAIN.contains("monitor_auto_region:"));
         assert!(SETTINGS.contains("pub monitor_auto_region"));
 
         assert!(MAIN.contains("config_root_cn: PathBuf::from(&settings.config_root_cn),"));
         assert!(MAIN.contains("config_root_intl: PathBuf::from(&settings.config_root_intl),"));
-        assert!(MAIN.contains("monitor_auto_region: game_region(settings.monitor_auto_region),"));
-        assert!(MONITOR_AUTO.contains("select_process_config(&cfg)"));
+        assert!(MONITOR_AUTO.contains("select_process_config(&cfg, &process)"));
+        assert!(MONITOR_AUTO.contains("process.region"));
+        assert!(MONITOR_AUTO.contains("optional_config_warning_with_targets"));
+        assert!(MONITOR_AUTO.contains("区服识别结果"));
     }
 
     #[test]
@@ -1237,19 +1225,11 @@ mod ui_contract_tests {
             .split_once("fn prepare_session(")
             .unwrap()
             .1
-            .split_once("fn collect_bound_config_warnings(")
+            .split_once("\n}\n")
             .unwrap()
             .0;
-        assert!(prepare.contains("let config_warnings = collect_bound_config_warnings(cfg);"));
-
-        let ensure_any = MONITOR_AUTO
-            .split_once("fn collect_bound_config_warnings(")
-            .unwrap()
-            .1
-            .split_once("fn recheck_session(")
-            .unwrap()
-            .0;
-        assert!(ensure_any.contains("optional_config_warning("));
+        assert!(!prepare.contains("collect_bound_config_warnings"));
+        assert!(!prepare.contains("ensure_region_config_ready"));
 
         let ensure_region = MONITOR_AUTO
             .split_once("fn ensure_region_config_ready(")
@@ -1270,6 +1250,7 @@ mod ui_contract_tests {
             .0;
         assert!(!recheck.contains("ensure_config_ready(selected)?;"));
         assert!(MONITOR_AUTO.contains("MonitorDisableAutoEvent::ConfigWarning"));
+        assert!(MONITOR_AUTO.contains("optional_config_warning_with_targets(&selected"));
     }
 
     #[test]
@@ -1283,8 +1264,8 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn monitor_auto_region_and_resolution_target_have_distinct_statuses() {
-        assert!(ZH_CN.contains("region_bound = \"自动区服\""));
+    fn monitor_auto_exposes_target_without_region_selection() {
+        assert!(!APP_WINDOW.contains("monitor-auto-region"));
         assert!(
             ZH_CN.contains("target_missing = \"自动目标：未设置，请在下方列表中点击“设为目标”\"")
         );
@@ -1568,10 +1549,7 @@ mod ui_contract_tests {
         let status_card = APP_WINDOW
             .split_once("if root.mode == 0: Rectangle {")
             .unwrap()
-            .1
-            .split_once("if root.mode == 0: RegionStatusSwitch {")
-            .unwrap()
-            .0;
+            .1;
         let switch_wrapper = status_card
             .split_once("auto-toggle-wrap := VerticalLayout {")
             .unwrap()
@@ -1582,11 +1560,13 @@ mod ui_contract_tests {
         assert!(switch_wrapper.contains("alignment: center;"));
 
         assert!(APP_WINDOW.contains(
-            "property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;"
+            "property <length> driver-manager-mode-offset: root.mode == 0 ? 190px : 0px;"
         ));
-        assert!(APP_WINDOW.contains("y: 142px;\n                        width: 100%;\n                        height: 32px;"));
         assert!(APP_WINDOW.contains(
-            "y: 178px + root.monitor-auto-multi-monitor-offset;\n                        width: 100%;\n                        height: 30px;"
+            "y: 96px;\n                        width: 100%;\n                        height: 32px;"
+        ));
+        assert!(APP_WINDOW.contains(
+            "y: 132px + root.monitor-auto-multi-monitor-offset;\n                        width: 100%;\n                        height: 30px;"
         ));
         let delay_row = APP_WINDOW
             .split_once("monitor-auto-guide-delay-row := HorizontalLayout {")
@@ -1616,15 +1596,7 @@ mod ui_contract_tests {
 
     #[test]
     fn refresh_buttons_share_one_busy_spinner_and_auto_refresh_scope() {
-        let region_status = APP_WINDOW
-            .split_once("if root.mode == 0: RegionStatusSwitch {")
-            .unwrap()
-            .1
-            .split_once("if root.mode == 0: VerticalLayout {")
-            .unwrap()
-            .0;
-        assert!(region_status.contains("detecting: root.auto-configuring;"));
-        assert!(region_status.contains("detecting-label: root.t(\"advanced.detecting\");"));
+        assert!(!APP_WINDOW.contains("if root.mode == 0: RegionStatusSwitch {"));
 
         assert_eq!(APP_WINDOW.matches("RefreshIconButton {").count(), 2);
         assert!(APP_WINDOW.contains("busy: root.driver-mode-busy\n                                || (root.mode == 0 && root.auto-configuring);"));
@@ -1731,15 +1703,12 @@ mod ui_contract_tests {
             .split_once("fn prepare_session(")
             .unwrap()
             .1
-            .split_once("fn collect_bound_config_warnings")
+            .split_once("fn recheck_session")
             .unwrap()
             .0;
         let reject = prepare.find("is_monitor_auto_target_eligible").unwrap();
-        let repair = prepare
-            .find("let config_warnings = collect_bound_config_warnings(cfg);")
-            .unwrap();
         let create_guide = prepare.find("ensure_monitor_auto_guide_mode()").unwrap();
-        assert!(reject < repair && repair < create_guide);
+        assert!(reject < create_guide);
         assert!(prepare.contains("1280x882 是引导分辨率，不能设为自动目标"));
     }
 

@@ -322,7 +322,6 @@ export component AppWindow inherits Window {
     in-out property <string> config-root-intl;
     in-out property <int> config-region: 0;
     in-out property <int> manual-config-region: 0;
-    in-out property <int> monitor-auto-region: 0;
     in-out property <bool> syncing-config-root-from-region: false;
     in-out property <bool> auto-configuring: false;
     in-out property <int> target-width: 1440;
@@ -348,9 +347,7 @@ export component AppWindow inherits Window {
     in property <bool> monitor-auto-multi-monitor-detected: false;
     in property <string> monitor-auto-monitor-count-text;
     property <bool> monitor-auto-locked: root.resolution-route == 1 && root.auto-mode;
-    // Legacy layout contract retained in the source for tooling that identifies the base offset:
-    // property <length> driver-manager-mode-offset: root.mode == 0 ? 140px : 0px;
-    property <length> driver-manager-mode-offset: root.mode == 0 ? 236px : 0px;
+    property <length> driver-manager-mode-offset: root.mode == 0 ? 190px : 0px;
     // 多显示器提示行出现时，自动页其下所有绝对定位块整体下移 36px，原有间距保持不变。
     property <length> monitor-auto-multi-monitor-offset:
         root.mode == 0 && root.monitor-auto-multi-monitor-detected ? 36px : 0px;
@@ -726,7 +723,6 @@ export component AppWindow inherits Window {
         root.persist-settings();
     }
     changed manual-config-region => { root.persist-settings(); }
-    changed monitor-auto-region => { root.persist-settings(); }
     changed monitor-auto-target-mode-id => { root.persist-settings(); }
     changed monitor-auto-guide-delay-ms => { root.persist-settings(); }
     changed monitor-auto-modify-cfg => { root.persist-settings(); }
@@ -1444,27 +1440,9 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.mode == 0: RegionStatusSwitch {
-                        x: 0px;
-                        y: 96px;
-                        width: 100%;
-                        height: 40px;
-                        current: root.monitor-auto-region;
-                        selectable: !root.monitor-auto-locked;
-                        options: root.config-region-options;
-                        detected-label: root.detected-label;
-                        not-detected-label: root.not-detected-label;
-                        detecting-label: root.t("advanced.detecting");
-                        selected-label: root.t("monitor_auto.region_bound");
-                        detecting: root.auto-configuring;
-                        cn-ready: root.config-ready-cn;
-                        intl-ready: root.config-ready-intl;
-                        changed(i) => { root.monitor-auto-region = i; }
-                    }
-
                     if root.mode == 0: VerticalLayout {
                         x: 0px;
-                        y: 142px;
+                        y: 96px;
                         width: 100%;
                         height: 32px;
                         spacing: 2px;
@@ -1493,7 +1471,7 @@ export component AppWindow inherits Window {
                     // 多显示器预告知：本路线在游戏期间会停用全部 Monitor 设备。
                     if root.mode == 0 && root.monitor-auto-multi-monitor-detected: VerticalLayout {
                         x: 0px;
-                        y: 178px;
+                        y: 132px;
                         width: 100%;
                         height: 32px;
                         Text {
@@ -1508,7 +1486,7 @@ export component AppWindow inherits Window {
 
                     if root.mode == 0: monitor-auto-guide-delay-row := HorizontalLayout {
                         x: 0px;
-                        y: 178px + root.monitor-auto-multi-monitor-offset;
+                        y: 132px + root.monitor-auto-multi-monitor-offset;
                         width: 100%;
                         height: 30px;
                         spacing: 6px;
@@ -1548,7 +1526,7 @@ export component AppWindow inherits Window {
                     // 禁用 Monitor 自动路线的 cfg 协作设置；手动视图和原有 cfg 路线不显示。
                     if root.resolution-route == 1 && root.mode == 0: Rectangle {
                         x: 0px;
-                        y: 214px + root.monitor-auto-multi-monitor-offset;
+                        y: 168px + root.monitor-auto-multi-monitor-offset;
                         width: 100%;
                         height: 94px;
                         background: transparent;

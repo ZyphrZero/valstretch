@@ -232,7 +232,7 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 
 ### `src/monitor_disable_auto.rs`
 
-职责：路线 1 自动模式的显式区服绑定、可选配置协作、窗口门禁、Monitor/显示事务、journal 和 watchdog。
+职责：路线 1 自动模式的多源进程区服判定、可选配置协作、窗口门禁、Monitor/显示事务、journal 和 watchdog。
 
 主要类型：
 

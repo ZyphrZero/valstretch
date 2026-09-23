@@ -152,10 +152,18 @@ where
             continue;
         }
 
-        let processes = watcher.valorant_processes();
+        let mut processes = watcher.valorant_processes();
         set_game_running(&cb, &mut game_running, !processes.is_empty());
 
-        if let Some(process) = failed_pid.process_to_apply(&processes) {
+        let process_pid = failed_pid
+            .process_to_apply(&processes)
+            .map(|process| process.pid);
+        if let Some(process_pid) = process_pid {
+            let process = processes
+                .iter_mut()
+                .find(|process| process.pid == process_pid)
+                .expect("failed PID guard selected a process from this list");
+            watcher.wait_for_region_evidence(process, Duration::from_millis(300));
             match select_config_root(&cfg, process).and_then(|selected| {
                 let exit_watch = ProcessExitWatch::open(process.pid)?;
                 apply_all(&selected, cfg.width, cfg.height)
@@ -840,6 +848,7 @@ mod tests {
             exe: Some(PathBuf::from(format!("VALORANT-{pid}.exe"))),
             live_root: None,
             region: None,
+            region_detection: process::RegionDetection::default(),
         }
     }
 
@@ -1226,6 +1235,7 @@ mod tests {
             ),
             live_root: Some(live_root.clone()),
             region: Some(GameRegion::Cn),
+            region_detection: process::RegionDetection::default(),
         };
 
         let selected = select_config_root(&cfg, &process).unwrap();
@@ -1255,6 +1265,7 @@ mod tests {
             ),
             live_root: Some(riot_live),
             region: Some(GameRegion::Intl),
+            region_detection: process::RegionDetection::default(),
         };
 
         let selected = select_config_root(&cfg, &process).unwrap();

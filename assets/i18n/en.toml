@@ -10,6 +10,7 @@ manual = "Manual"
 cn = "CN"
 intl = "International"
 current = "Current region"
+unknown = "Unknown region"
 detected = "Detected"
 not_detected = "Not detected"
 
@@ -82,7 +83,6 @@ confirm_delete = "Delete"
 
 [monitor_auto]
 title = "Monitor auto stretch"
-region_bound = "Auto region"
 redetect = "Detect again"
 set_target = "Set target"
 target_selected = "Auto target"

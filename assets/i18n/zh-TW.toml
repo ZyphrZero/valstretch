@@ -10,6 +10,7 @@ manual = "手動"
 cn = "國服"
 intl = "國際服"
 current = "目前區服"
+unknown = "未知區服"
 detected = "已偵測"
 not_detected = "未偵測"
 
@@ -82,7 +83,6 @@ confirm_delete = "刪除"
 
 [monitor_auto]
 title = "Monitor 自動拉伸"
-region_bound = "自動區服"
 redetect = "重新偵測"
 set_target = "設為目標"
 target_selected = "自動目標"
