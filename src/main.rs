@@ -612,7 +612,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut controller = AppController::new(load_settings_with_recovery()?);
-    // 保留稳定的 `saved` 局部名称；状态的所有权仍由 AppController 持有。
     let saved = &mut controller.settings;
 
     // 当前 UI 不依赖 GPU 渲染能力；固定使用软件渲染可显著降低空载内存占用。
@@ -647,7 +646,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let silent_start = std::env::args().skip(1).any(|arg| arg == "/silent");
 
     // 注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）并配置 CJK 回落链。
-    // Slint 1.17.1 使用 Fontique 0.10；旧版 register_font_from_memory 已移除。
+    // Slint 1.17.1 使用 Fontique 0.10。
     // shared_collection() 返回 Slint 进程级共享字体集合，必须在 AppWindow::new() 之前调用。
     let icon_font = {
         use slint::fontique_010::fontique;

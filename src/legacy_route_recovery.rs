@@ -43,10 +43,6 @@ pub fn journal_path() -> Result<PathBuf> {
     crate::app_paths::file(JOURNAL_FILE_NAME)
 }
 
-pub fn has_pending_transaction() -> Result<bool> {
-    Ok(journal_path()?.exists())
-}
-
 pub(crate) fn begin_transaction(files: &[PathBuf], original: Res) -> Result<String> {
     let path = journal_path()?;
     if path.exists() {

@@ -29,7 +29,7 @@ slint = { version = "=1.17.1", optional = true, default-features = false, featur
     "backend-winit",
     "renderer-software",
     # 运行时注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）+ 配置 CJK 回落链。
-    # Slint 1.17.1 使用 Fontique 0.10；旧版 register_font_from_memory 已移除。
+    # Slint 1.17.1 使用 Fontique 0.10。
     "unstable-fontique-010",
     "compat-1-2",
     # 启用 HasWindowHandle 实现，以便直接从 Slint 窗口取原生 HWND 设置主窗口图标。

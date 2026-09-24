@@ -4,9 +4,8 @@
 //! wndproc 处理鼠标回调与弹出菜单，把用户意图（切换显示、显示、自动模式、退出）通过
 //! mpsc channel 投递回主线程消费。
 //!
-//! 关键：`NOTIFYICONDATAW.cbSize` 必须显式设为 `sizeof`——这是上游 tray-icon 至今
-//! 未修复的缺陷（其源码用 `..mem::zeroed()` 导致 cbSize=0，违反 `Shell_NotifyIconW`
-//! 契约，图标加不上）。本实现直接正确设置，把那份本地 vendor 补丁永久内化。
+//! `NOTIFYICONDATAW.cbSize` 必须显式设为 `sizeof`，否则不满足
+//! `Shell_NotifyIconW` 契约，托盘图标无法注册。
 
 #![cfg(windows)]
 
