@@ -275,6 +275,11 @@ const CN_LIVE_SUBPATH: &[&str] = &["VALORANT", "live"];
 const CN_WEGAME_APPS_DIR: &str = "WeGameApps";
 const CN_WEGAME_RAIL_APPS_DIR: &str = "rail_apps";
 const CN_WEGAME_GAME_DIRS: [&str; 3] = ["无畏契约(2001715)", "VALORANT(2001715)", "VALORANT"];
+// 与 process.rs 区服判定的布局对齐：中文目录名和带应用 ID 的 WeGame 目录不依赖
+// 固定父级——网吧管理系统（顺网/网维等）常把游戏目录重排到自有分类目录下。
+// 不带 ID 后缀的 `VALORANT\live` 与国际服官方布局歧义，仍只认
+// Tencent Games 或 WeGameApps\rail_apps 父链之下的。
+const CN_GAME_DIRS_ANY_PARENT: [&str; 3] = ["无畏契约", "无畏契约(2001715)", "VALORANT(2001715)"];
 const CN_SEARCH_MAX_DEPTH: usize = 5;
 
 fn is_traversable_dir(entry: &fs::DirEntry) -> bool {
@@ -334,6 +339,14 @@ fn scan_cn_install_root(root: &Path, stopped: &std::sync::atomic::AtomicBool) ->
                     if live.is_dir() {
                         return Some(live);
                     }
+                }
+            } else if CN_GAME_DIRS_ANY_PARENT
+                .iter()
+                .any(|game_dir| entry_name.eq_ignore_ascii_case(game_dir))
+            {
+                let live = join_path(&path, &["live"]);
+                if live.is_dir() {
+                    return Some(live);
                 }
             }
             let child_depth = depth + 1;
@@ -1420,6 +1433,57 @@ mod tests {
         let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
 
         assert_eq!(found, Some(expected));
+    }
+
+    #[test]
+    fn discovers_cafe_layout_cn_named_live_root_under_any_parent() {
+        // 网吧管理系统把游戏目录重排到自有分类目录下（如 D:\网络游戏\无畏契约\live）。
+        let tree = FakeInstallTree::new("cn_cafe_layout_install");
+        let expected = tree.root.join("网络游戏").join("无畏契约").join("live");
+        fs::create_dir_all(&expected).unwrap();
+
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+
+        assert_eq!(found, Some(expected));
+    }
+
+    #[test]
+    fn discovers_app_id_live_root_without_wegame_parents() {
+        let tree = FakeInstallTree::new("cn_app_id_any_parent_install");
+        let expected = tree
+            .root
+            .join("DownloadCache")
+            .join("无畏契约(2001715)")
+            .join("live");
+        fs::create_dir_all(&expected).unwrap();
+
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+
+        assert_eq!(found, Some(expected));
+    }
+
+    #[test]
+    fn discovers_english_app_id_live_root_without_wegame_parents() {
+        let tree = FakeInstallTree::new("cn_english_app_id_any_parent_install");
+        let expected = tree.root.join("Games").join("VALORANT(2001715)").join("live");
+        fs::create_dir_all(&expected).unwrap();
+
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+
+        assert_eq!(found, Some(expected));
+    }
+
+    #[test]
+    fn ignores_suffixless_valorant_live_root_without_publisher_parent() {
+        // 不带应用 ID 的 `VALORANT\live` 与国际服官方布局歧义，
+        // 没有 Tencent Games / WeGameApps 父链时不得当作国服安装。
+        let tree = FakeInstallTree::new("cn_suffixless_valorant_ambiguous");
+        let live = tree.root.join("Games").join("VALORANT").join("live");
+        fs::create_dir_all(live).unwrap();
+
+        let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));
+
+        assert_eq!(found, None);
     }
 
     #[test]
