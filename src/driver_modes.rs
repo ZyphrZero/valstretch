@@ -146,6 +146,11 @@ pub struct ResolvedDriverMode {
     pub mode_id: String,
     pub vendor: GpuVendor,
     pub gdi_device_name: String,
+    // 物理显示器设备接口路径；跨会话稳定的显示源归属键，随自动事务 journal 持久化，
+    // 恢复时用于把冻结的 GDI 显示编号重新解析到当前拓扑。Windows 在 Monitor devnode
+    // 被禁用期间会清空该值，旧 journal 反序列化时也允许为空。
+    #[serde(default)]
+    pub monitor_device_path: String,
     pub display_mode: AvailableDisplayMode,
     pub refresh_numerator: u32,
     pub refresh_denominator: u32,
@@ -549,6 +554,7 @@ fn resolve_catalog_mode(
             mode_id: mode.id.clone(),
             vendor: mode.vendor,
             gdi_device_name: catalog.target.gdi_device_name.clone(),
+            monitor_device_path: catalog.target.monitor_device_path.clone(),
             display_mode: AvailableDisplayMode {
                 width: mode.width,
                 height: mode.height,

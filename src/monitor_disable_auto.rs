@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::config;
 use crate::display::{self, DisplayModeSnapshot};
+use crate::display_target;
 use crate::driver_modes::{self, DriverModeCatalog, ResolvedDriverMode};
 use crate::manual_display_state;
 use crate::monitor_device::{self, MonitorDeviceState};
@@ -421,10 +422,18 @@ fn ensure_same_display_source(
     guide: &ResolvedDriverMode,
     target: &ResolvedDriverMode,
 ) -> Result<()> {
-    if !guide
-        .gdi_device_name
-        .eq_ignore_ascii_case(&target.gdi_device_name)
-    {
+    let guide_path = guide.monitor_device_path.trim();
+    let target_path = target.monitor_device_path.trim();
+    let same_source = if !guide_path.is_empty() && !target_path.is_empty() {
+        // 物理显示器设备路径是跨会话稳定的归属键；GDI 显示编号会被重新分配，
+        // 只有双方（或旧 journal）都缺少路径时才按编号比较。
+        guide_path.eq_ignore_ascii_case(target_path)
+    } else {
+        guide
+            .gdi_device_name
+            .eq_ignore_ascii_case(&target.gdi_device_name)
+    };
+    if !same_source {
         bail!(
             "引导模式属于 {}，目标模式属于 {}",
             guide.gdi_device_name,
@@ -861,6 +870,12 @@ trait TransactionOps {
         delay: Duration,
         should_abort: &mut dyn FnMut() -> bool,
     ) -> Result<()>;
+    fn resolve_restore_display_source(
+        &mut self,
+        saved_gdi_device_name: &str,
+        saved_monitor_device_path: &str,
+        saved_monitor_instance_ids: &[String],
+    ) -> Result<String>;
     fn restore_display(&mut self, original: &DisplayModeSnapshot) -> Result<()>;
 }
 
@@ -953,6 +968,19 @@ impl TransactionOps for SystemTransactionOps {
 
     fn restore_display(&mut self, original: &DisplayModeSnapshot) -> Result<()> {
         display::restore_display_mode(original)
+    }
+
+    fn resolve_restore_display_source(
+        &mut self,
+        saved_gdi_device_name: &str,
+        saved_monitor_device_path: &str,
+        saved_monitor_instance_ids: &[String],
+    ) -> Result<String> {
+        display_target::resolve_current_display_source(
+            saved_gdi_device_name,
+            saved_monitor_device_path,
+            saved_monitor_instance_ids,
+        )
     }
 }
 
@@ -1071,9 +1099,27 @@ fn restore_external_state<O: TransactionOps>(
         Err(error) => errors.push(format!("读取当前已连接的显示器列表失败: {error:#}")),
     }
 
-    // Monitor 恢复无论成功与否，始终继续尝试完整桌面模式恢复。
-    if let Err(error) = ops.restore_display(&journal.original_display_mode) {
-        errors.push(format!("无法恢复原来的桌面分辨率: {error:#}"));
+    // Monitor 恢复无论成功与否，始终继续尝试完整桌面模式恢复。journal 里冻结的
+    // `\\.\DISPLAYn` 编号在本事务的禁用/启用循环、显卡驱动升级或显示连接变化后可能
+    // 已被 Windows 重新分配，必须先按稳定物理身份解析到当前 GDI 设备名再恢复。
+    let snapshot_monitor_instance_ids: Vec<String> = journal
+        .monitors
+        .iter()
+        .map(|monitor| monitor.instance_id.clone())
+        .collect();
+    match ops.resolve_restore_display_source(
+        &journal.original_display_mode.gdi_device_name,
+        &journal.target_mode.monitor_device_path,
+        &snapshot_monitor_instance_ids,
+    ) {
+        Ok(current_gdi_device_name) => {
+            let mut restore_snapshot = journal.original_display_mode.clone();
+            restore_snapshot.gdi_device_name = current_gdi_device_name;
+            if let Err(error) = ops.restore_display(&restore_snapshot) {
+                errors.push(format!("无法恢复原来的桌面分辨率: {error:#}"));
+            }
+        }
+        Err(error) => errors.push(format!("无法恢复原来的桌面分辨率: {error:#}")),
     }
     errors
 }
@@ -1435,6 +1481,7 @@ FullscreenMode=0\n",
             mode_id: id.to_string(),
             vendor: GpuVendor::Nvidia,
             gdi_device_name: r"\\.\DISPLAY1".to_string(),
+            monitor_device_path: "monitor-path".to_string(),
             display_mode: AvailableDisplayMode {
                 width,
                 height,
@@ -1754,7 +1801,23 @@ FullscreenMode=0\n",
         fail_disable: Option<String>,
         fail_apply_id: Option<String>,
         fail_enable: Option<String>,
+        fail_resolve_source: bool,
         fail_restore: bool,
+        active_display_sources: Vec<display_target::ActiveDisplaySource>,
+        restored_snapshots: Vec<DisplayModeSnapshot>,
+    }
+
+    impl FakeOps {
+        fn with_default_active_display_sources() -> Self {
+            Self {
+                active_display_sources: vec![display_target::ActiveDisplaySource {
+                    gdi_device_name: r"\\.\DISPLAY1".to_string(),
+                    monitor_device_path: "monitor-path".to_string(),
+                    monitor_instance_id: "MONITOR-A".to_string(),
+                }],
+                ..FakeOps::default()
+            }
+        }
     }
 
     impl TransactionOps for FakeOps {
@@ -1852,8 +1915,27 @@ FullscreenMode=0\n",
             Ok(())
         }
 
-        fn restore_display(&mut self, _original: &DisplayModeSnapshot) -> Result<()> {
+        fn resolve_restore_display_source(
+            &mut self,
+            saved_gdi_device_name: &str,
+            saved_monitor_device_path: &str,
+            saved_monitor_instance_ids: &[String],
+        ) -> Result<String> {
+            self.calls.push("resolve-source".to_string());
+            if self.fail_resolve_source {
+                bail!("injected display source resolution failure");
+            }
+            display_target::resolve_saved_display_source(
+                saved_gdi_device_name,
+                saved_monitor_device_path,
+                saved_monitor_instance_ids,
+                &self.active_display_sources,
+            )
+        }
+
+        fn restore_display(&mut self, original: &DisplayModeSnapshot) -> Result<()> {
             self.calls.push("restore-display".to_string());
+            self.restored_snapshots.push(original.clone());
             if self.fail_restore {
                 bail!("injected display restore failure");
             }
@@ -1864,7 +1946,7 @@ FullscreenMode=0\n",
     #[test]
     fn successful_transaction_order_is_snapshot_disable_guide_target_enable_restore() {
         let mut journal = sample_journal();
-        let mut ops = FakeOps::default();
+        let mut ops = FakeOps::with_default_active_display_sources();
         let composition_warning = apply_external_state(
             &mut journal,
             &mut ops,
@@ -1895,9 +1977,99 @@ FullscreenMode=0\n",
                 "enumerate-monitors",
                 "enable:MONITOR-B",
                 "enable:MONITOR-A",
+                "resolve-source",
                 "restore-display"
             ]
         );
+    }
+
+    #[test]
+    fn display_restore_renumbers_gdi_source_by_recorded_monitor_path() {
+        // 驱动升级/禁用再启用循环后，原 DISPLAY2 已被重新编号为 DISPLAY1；
+        // journal 记录的物理显示器设备路径仍可唯一解析到当前显示源。
+        let mut journal = sample_journal();
+        journal.original_display_mode.gdi_device_name = r"\\.\DISPLAY2".to_string();
+        for mode in [&mut journal.guide_mode, &mut journal.target_mode] {
+            mode.gdi_device_name = r"\\.\DISPLAY2".to_string();
+        }
+        let mut ops = FakeOps::with_default_active_display_sources();
+
+        let errors = restore_external_state(&journal, &mut ops);
+
+        assert!(errors.is_empty());
+        assert_eq!(ops.restored_snapshots.len(), 1);
+        assert_eq!(ops.restored_snapshots[0].gdi_device_name, r"\\.\DISPLAY1");
+        assert_eq!(ops.restored_snapshots[0].width, 2560);
+    }
+
+    #[test]
+    fn display_restore_identifies_legacy_single_monitor_journal_by_instance_id() {
+        // 旧版 journal 没有记录设备路径且原编号已消失；快照只有一台显示器时按
+        // Monitor instance ID 识别同一台物理显示器，恢复不必依赖失效的 GDI 编号。
+        let mut journal = sample_journal();
+        journal.monitors.truncate(1);
+        journal.original_display_mode.gdi_device_name = r"\\.\DISPLAY2".to_string();
+        for mode in [&mut journal.guide_mode, &mut journal.target_mode] {
+            mode.gdi_device_name = r"\\.\DISPLAY2".to_string();
+            mode.monitor_device_path.clear();
+        }
+        let mut ops = FakeOps {
+            active_display_sources: vec![display_target::ActiveDisplaySource {
+                gdi_device_name: r"\\.\DISPLAY1".to_string(),
+                monitor_device_path: r"\\?\DISPLAY#REASSIGNED#".to_string(),
+                monitor_instance_id: "MONITOR-A".to_string(),
+            }],
+            ..FakeOps::default()
+        };
+
+        let errors = restore_external_state(&journal, &mut ops);
+
+        assert!(errors.is_empty());
+        assert_eq!(ops.restored_snapshots[0].gdi_device_name, r"\\.\DISPLAY1");
+    }
+
+    #[test]
+    fn unresolvable_display_source_reports_renumbering_guidance() {
+        let mut journal = sample_journal();
+        journal.monitors.truncate(1);
+        journal.original_display_mode.gdi_device_name = r"\\.\DISPLAY2".to_string();
+        for mode in [&mut journal.guide_mode, &mut journal.target_mode] {
+            mode.gdi_device_name = r"\\.\DISPLAY2".to_string();
+        }
+        let mut ops = FakeOps {
+            active_display_sources: vec![display_target::ActiveDisplaySource {
+                gdi_device_name: r"\\.\DISPLAY2".to_string(),
+                monitor_device_path: r"\\?\DISPLAY#ANOTHER#".to_string(),
+                monitor_instance_id: "MONITOR-OTHER".to_string(),
+            }],
+            ..FakeOps::default()
+        };
+
+        let errors = restore_external_state(&journal, &mut ops);
+
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("无法恢复原来的桌面分辨率"));
+        assert!(errors[0].contains(r"\\.\DISPLAY2"));
+        assert!(errors[0].contains("monitor-path"));
+        assert!(errors[0].contains("重新分配"));
+        assert!(errors[0].contains("重启 Windows"));
+        assert!(!ops.calls.contains(&"restore-display".to_string()));
+    }
+
+    #[test]
+    fn display_source_resolution_failure_is_reported_as_desktop_restore_failure() {
+        let journal = sample_journal();
+        let mut ops = FakeOps {
+            fail_resolve_source: true,
+            ..FakeOps::with_default_active_display_sources()
+        };
+
+        let errors = restore_external_state(&journal, &mut ops);
+
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("无法恢复原来的桌面分辨率"));
+        assert!(errors[0].contains("injected display source resolution failure"));
+        assert_eq!(ops.calls.last().unwrap(), "resolve-source");
     }
 
     #[test]
@@ -2036,7 +2208,7 @@ FullscreenMode=0\n",
         let mut journal = sample_journal();
         let mut ops = FakeOps {
             fail_disable: Some("MONITOR-B".to_string()),
-            ..FakeOps::default()
+            ..FakeOps::with_default_active_display_sources()
         };
         assert!(apply_external_state(
             &mut journal,
@@ -2051,6 +2223,7 @@ FullscreenMode=0\n",
         assert!(ops.calls.ends_with(&[
             "enumerate-monitors".to_string(),
             "enable:MONITOR-A".to_string(),
+            "resolve-source".to_string(),
             "restore-display".to_string(),
         ]));
     }
@@ -2064,7 +2237,7 @@ FullscreenMode=0\n",
                 .collect(),
             fail_enable: Some("MONITOR-B".to_string()),
             fail_restore: true,
-            ..FakeOps::default()
+            ..FakeOps::with_default_active_display_sources()
         };
 
         let errors = restore_external_state(&journal, &mut ops);
@@ -2081,7 +2254,7 @@ FullscreenMode=0\n",
             not_present: ["MONITOR-A".to_string(), "MONITOR-B".to_string()]
                 .into_iter()
                 .collect(),
-            ..FakeOps::default()
+            ..FakeOps::with_default_active_display_sources()
         };
 
         let errors = restore_external_state(&journal, &mut ops);
@@ -2096,7 +2269,7 @@ FullscreenMode=0\n",
         let journal = sample_journal();
         let mut ops = FakeOps {
             fail_enumerate_monitors: true,
-            ..FakeOps::default()
+            ..FakeOps::with_default_active_display_sources()
         };
 
         let errors = restore_external_state(&journal, &mut ops);
@@ -2253,7 +2426,27 @@ bLastConfirmedShouldLetterbox=False\n",
         assert!(!text.contains("letterbox"));
         assert!(!text.contains("ini"));
         assert!(text.contains("original_display_mode"));
+        assert!(text.contains("monitor_device_path"));
         assert!(text.contains("MONITOR-A"));
+    }
+
+    #[test]
+    fn legacy_journal_without_monitor_path_still_loads_and_validates() {
+        let mut value = serde_json::to_value(sample_journal()).unwrap();
+        for mode in ["guide_mode", "target_mode"] {
+            value
+                .as_object_mut()
+                .unwrap()
+                .get_mut(mode)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("monitor_device_path");
+        }
+
+        let decoded: MonitorDisableAutoJournal = serde_json::from_value(value).unwrap();
+        validate_journal(&decoded).unwrap();
+        assert!(decoded.target_mode.monitor_device_path.is_empty());
     }
 
     #[cfg(windows)]
@@ -2314,7 +2507,7 @@ bLastConfirmedShouldLetterbox=False\n",
                 stopped: ["MONITOR-A".to_string(), "MONITOR-B".to_string()]
                     .into_iter()
                     .collect(),
-                ..FakeOps::default()
+                ..FakeOps::with_default_active_display_sources()
             };
             assert!(restore_external_state(&decoded, &mut ops).is_empty());
         }

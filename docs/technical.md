@@ -81,7 +81,7 @@ valstretch/
 
 - `src/config.rs`：查找、备份、恢复和改写 `GameUserSettings.ini`。
 - `src/display.rs`：读取和切换桌面分辨率。
-- `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备、主显示 GDI 名称与 NVIDIA display ID。
+- `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备、主显示 GDI 名称与 NVIDIA display ID，并把事务保存的显示身份分层解析回当前 GDI 设备名（`resolve_saved_display_source`）。
 - `src/process.rs`：检测 VALORANT 进程，并综合进程路径、父进程、Authenticode 签名和活动 TCP 连接反向 DNS 证据判定区服；进程名本身不作为区服证据。
 - `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
 - `src/legacy_route_recovery.rs`：旧 cfg/ini 自动路线的持久化 journal、启动恢复与崩溃 watchdog。
@@ -365,6 +365,8 @@ FullscreenMode=1
 
 该路线不备份或恢复任何旧 INI 内容；如果多源证据明确识别区服且对应目录可用，开启自动模式时会尽力修正三个配置字段，处理新 PID 前和确认退出后也会再次尽力检查。目录缺失、文件不可读、字段不合规或修复失败只发出带具体路径和重试步骤的警告，自动模式、Monitor 操作和桌面模式事务继续执行；用户仍可直接在游戏内手动改变这些字段。用户关闭自动模式、退出 ValStretch 或退出状态不确定时不写运行中游戏的 INI。每次显示模式切换仍按设备名、宽、高、色深和刷新率精确验证，不使用同尺寸或刷新率 fallback。恢复时会把完整快照提交给 `ChangeDisplaySettingsExW`；回读验证只豁免 `dmDisplayFixedOutput`，因为 NVIDIA 等驱动会按当前独立持久化的缩放策略把 `DMDFO_DEFAULT` 规范化为 `DMDFO_STRETCH`。设备名、分辨率、色深、刷新率、显示 flags、方向和坐标仍必须与快照一致。应用失败的 PID 进入 `FailedForPid` 并等待该 PID 退出，避免轮询重试导致反复闪屏。
 
+恢复桌面模式前，状态机会把 journal 里冻结的 `\\.\DISPLAYn` 编号重新解析到当前显示拓扑。Monitor 每局游戏的禁用/启用循环、显卡驱动升级（即使未重启 Windows）或显示连接变化都会让 Windows 重新分配 GDI 编号，直接对失效编号调用 `EnumDisplaySettingsW` 会返回 FALSE，恢复会永久失败且错误会被误读为“显示器未连接”。`ResolvedDriverMode.monitor_device_path` 随 journal 持久化物理显示器设备接口路径（`#[serde(default)]`，旧 journal 允许为空），恢复时经 `display_target::resolve_saved_display_source` 分层解析当前 GDI 设备名：优先按设备路径匹配；Monitor 快照只有一台显示器时按 Monitor instance ID 识别同一物理显示器（覆盖 Windows 禁用期间清空路径、以及缺少路径的旧 journal）；只有从未记录路径的旧事务才按原编号匹配，记录过路径的事务不再回退编号匹配，避免旧编号已被其他显示器占用时写错目标。每层只接受唯一命中；全部未命中时按“显示编号已重新分配”给出重连/重启引导，而不是“显示器未连接”。
+
 Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子更新。Windows 安全软件或只读扫描句柄短暂占用目标文件时，仅对 `ACCESS_DENIED`、`SHARING_VIOLATION` 和 `LOCK_VIOLATION` 做最长 2 秒的条件重试；文件可替换后立即继续，其他错误立即进入恢复。
 
 开启前同步预检管理员权限、自动 Monitor journal 与两个手动状态域的冲突、稳定目标模式。遗留的自动 Monitor journal 不再直接阻止开启：开启时先以同一恢复入口就地恢复（成功即删除 journal 并继续），恢复失败才拒绝开启并保留 journal，错误说明失败原因与重试方式；未提权时先弹出 UAC 确认，用户同意后关闭当前实例并用 `runas` 启动管理员实例，旧实例释放单实例锁后管理员实例继续启动。区服配置定位和修正属于可选协作：不可用时保留具体目录、文件与系统错误并显示警告，但不阻止创建或复用 `1280x882` 引导模式。引导模式按当前主显示器刷新率发布到 Windows 模式目录后与目标一起精确验证。预检结束直接把最终模式目录交给 UI，运行期间禁止异步目录刷新。
@@ -390,7 +392,7 @@ Authenticode 签名和活动 TCP 连接反向 DNS 在后台探测；自动路线
 
 `EnumDisplaySettingsW` 返回的 Windows/PC 模式只作为创建时的隐藏查重来源，不会在刷新时全量展示。用户在 ValStretch 中选择预设时，若 Windows 已有相同宽高、色深和刷新率的模式，则验证其精确 `DEVMODEW` 可应用并把这一项登记到驱动模式目录，不再向 NVAPI/ADL 重复提交驱动自定义 timing；未被用户选择的其他 PC 模式不进入目录。复用项应用时直接切换已验证的精确 Windows `DEVMODEW`，不进入只适用于 NVIDIA/AMD 厂商目录的发布流程；从 ValStretch 列表移除时只注销引用，不删除驱动中的实际模式。UI 将这些可操作项统一列在“可应用分辨率”下；默认按创建/登记顺序倒序排列，最新模式在顶部，用户拖拽后的顺序写入独立状态文件并跨刷新、重启保留，之后新增模式仍自动插到顶部。当前主显示器的宽高和刷新率与某项一致时，该项显示“使用中”标识，刷新率匹配允许 `0.05Hz` 的驱动上报误差。标记为“使用中”的项会同时禁用应用和删除按钮，删除 API 也会在刷新主显示器状态后拒绝删除或注销当前模式。
 
-驱动模式 registry 以 GPU vendor 与 GDI 显示源名作为归属范围；`monitorDevicePath` 只保留为诊断元数据，不参与模式归属判断。禁用 Monitor devnode 时 Windows 会把活动 CCD target 的 `monitorDevicePath` 暂时清空，但 adapter LUID、source ID、target ID、GDI 显示源和驱动模式目录保持不变，因此禁用/开启 Monitor 不得让同一显示源下已登记的模式消失、失去所有权或被重复登记。不同 GDI 显示源的登记项仍严格隔离。
+驱动模式 registry 的显示源归属在双方 `monitorDevicePath` 非空时按该物理显示器设备路径匹配，任一侧为空（禁用期间 Windows 会清空）才回退 GDI 显示源名。禁用 Monitor devnode 时 Windows 会把活动 CCD target 的 `monitorDevicePath` 暂时清空，但 adapter LUID、source ID、target ID 和驱动模式目录保持不变，因此禁用/开启 Monitor 不得让同一显示源下已登记的模式消失、失去所有权或被重复登记。不同物理显示源的登记项仍严格隔离。
 
 手动 Monitor 事务在正常退出、`Drop` 和 watchdog 中都会尝试开启本次禁用的 Monitor；其桌面快照仍只由用户显式恢复。自动 Monitor 事务则在游戏退出、停止、退出和 watchdog 恢复中先逆序启用 Monitor，再恢复本周期的完整原始桌面模式。两种路线的驱动自定义模式都长期保留，退出时不删除；删除只能由用户显式触发。删除 ValStretch 未登记所有权的外部模式前，UI 必须再次确认。
 

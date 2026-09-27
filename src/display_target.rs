@@ -181,6 +181,123 @@ pub fn probe_active_display_targets() -> Result<Vec<DisplayTargetProbe>> {
     imp::probe_active_display_targets()
 }
 
+/// 一条活动显示路径的恢复身份。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveDisplaySource {
+    pub gdi_device_name: String,
+    pub monitor_device_path: String,
+    pub monitor_instance_id: String,
+}
+
+/// 把事务保存的桌面显示身份解析为当前 GDI 设备名。
+///
+/// GDI 显示编号（`\\.\DISPLAYn`）在 Monitor 被禁用再启用、显卡驱动升级（未重启）或
+/// 显示连接变化后会被 Windows 重新分配（实测 DISPLAY29 → DISPLAY1），冻结的编号可能
+/// 已不存在或已指向其他显示器，因此恢复前必须重新解析。匹配按身份强度分层，且每层
+/// 只接受唯一命中：
+/// 1. 事务记录了 Monitor 设备接口路径时按它匹配（同一台显示器接同一端口时跨会话稳定，
+///    驱动升级也不会改变）；
+/// 2. 事务的 Monitor 快照只含一台显示器时按 Monitor instance ID 匹配——它与设备路径
+///    指向同一台物理显示器，可在 Windows 禁用期间清空路径、或旧事务缺少路径时识别同一
+///    台显示器；多显示器快照无法判断原桌面模式属于哪一台，跳过该层；
+/// 3. 只有从未记录设备路径的旧事务才按原 GDI 编号匹配；记录过路径的事务不再回退编号
+///    匹配，因为旧编号可能已指向另一台显示器。
+pub fn resolve_saved_display_source(
+    saved_gdi_device_name: &str,
+    saved_monitor_device_path: &str,
+    saved_monitor_instance_ids: &[String],
+    active: &[ActiveDisplaySource],
+) -> Result<String> {
+    let saved_path = saved_monitor_device_path.trim();
+    let path_recorded = !saved_path.is_empty();
+    if path_recorded {
+        if let Some(resolved) = unique_active_source(active, saved_path, |source, key| {
+            source.monitor_device_path.trim().eq_ignore_ascii_case(key)
+        })? {
+            return Ok(resolved);
+        }
+    }
+    if let [only_monitor] = saved_monitor_instance_ids {
+        let only_instance = only_monitor.trim();
+        if !only_instance.is_empty() {
+            if let Some(resolved) = unique_active_source(active, only_instance, |source, key| {
+                source.monitor_instance_id.trim().eq_ignore_ascii_case(key)
+            })? {
+                return Ok(resolved);
+            }
+        }
+    }
+    if !path_recorded {
+        if let Some(resolved) =
+            unique_active_source(active, saved_gdi_device_name, |source, key| {
+                source.gdi_device_name.eq_ignore_ascii_case(key)
+            })?
+        {
+            return Ok(resolved);
+        }
+    }
+    let identity = if path_recorded {
+        format!("原显示编号 {saved_gdi_device_name}，Monitor 设备路径 {saved_path}")
+    } else {
+        format!("原显示编号 {saved_gdi_device_name}")
+    };
+    bail!(
+        "当前显示拓扑中没有找到原桌面分辨率所属的显示器（{identity}）。\
+         显示器被禁用再启用、更新显卡驱动（即使未重启 Windows）或更改显示连接后，Windows 会重新分配 \
+         \\\\.\\DISPLAYn 显示编号，原编号可能已不存在或已指向其他显示器。\
+         请确认原显示器已连接、通电并在 Windows“设置 > 系统 > 显示”中可见；\
+         若刚更新过显卡驱动或更改过显示连接，请重启 Windows 让显示拓扑重建，再以管理员身份重新启动 \
+         ValStretch 自动重试恢复；若已确认不再使用该显示器，请在 Windows 显示设置中手动恢复分辨率与排列，\
+         然后删除恢复记录文件以解除自动模式锁定"
+    )
+}
+
+fn unique_active_source(
+    active: &[ActiveDisplaySource],
+    key: &str,
+    matches: impl Fn(&ActiveDisplaySource, &str) -> bool,
+) -> Result<Option<String>> {
+    let matched: Vec<&ActiveDisplaySource> = active
+        .iter()
+        .filter(|source| matches(source, key))
+        .collect();
+    match matched.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(one.gdi_device_name.clone())),
+        many => bail!(
+            "当前有 {} 条活动显示路径同时匹配 {key}，无法唯一确定原桌面显示器；\
+             请在 Windows“设置 > 系统 > 显示”中整理显示器排列（断开重复连接）后重试恢复",
+            many.len()
+        ),
+    }
+}
+
+/// 按事务保存的显示身份探测当前活动显示路径并解析 GDI 设备名。
+pub fn resolve_current_display_source(
+    saved_gdi_device_name: &str,
+    saved_monitor_device_path: &str,
+    saved_monitor_instance_ids: &[String],
+) -> Result<String> {
+    let active: Vec<ActiveDisplaySource> = probe_active_display_targets()?
+        .into_iter()
+        .map(|probe| ActiveDisplaySource {
+            gdi_device_name: probe.gdi_device_name,
+            monitor_device_path: probe.monitor_device_path,
+            monitor_instance_id: probe
+                .monitor
+                .matched()
+                .map(|monitor| monitor.instance_id.clone())
+                .unwrap_or_default(),
+        })
+        .collect();
+    resolve_saved_display_source(
+        saved_gdi_device_name,
+        saved_monitor_device_path,
+        saved_monitor_instance_ids,
+        &active,
+    )
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{
@@ -728,6 +845,171 @@ mod tests {
     fn failed_mapping_does_not_expose_a_value() {
         let mapping = ProbeMapping::<u32>::Failed("unmapped".to_string());
         assert_eq!(mapping.matched(), None);
+    }
+
+    fn active_source(gdi: &str, path: &str, instance: &str) -> ActiveDisplaySource {
+        ActiveDisplaySource {
+            gdi_device_name: gdi.to_string(),
+            monitor_device_path: path.to_string(),
+            monitor_instance_id: instance.to_string(),
+        }
+    }
+
+    const PHYSICAL_PATH: &str = r"\\?\DISPLAY#VSNP123#5&2b3f&0&UID256#{e6f7...";
+    const PHYSICAL_INSTANCE: &str = r"DISPLAY\VSNP123\5&2b3f&0&UID256";
+
+    #[test]
+    fn recorded_monitor_path_survives_gdi_renumbering() {
+        let active = [
+            active_source(r"\\.\DISPLAY1", PHYSICAL_PATH, PHYSICAL_INSTANCE),
+            active_source(r"\\.\DISPLAY3", r"\\?\DISPLAY#OTHER#", r"DISPLAY\OTHER\1"),
+        ];
+
+        let resolved = resolve_saved_display_source(
+            r"\\.\DISPLAY2",
+            PHYSICAL_PATH,
+            &[PHYSICAL_INSTANCE.to_string()],
+            &active,
+        )
+        .unwrap();
+
+        assert_eq!(resolved, r"\\.\DISPLAY1");
+    }
+
+    #[test]
+    fn instance_id_identifies_the_monitor_when_windows_clears_the_path() {
+        let active = [active_source(r"\\.\DISPLAY1", "", PHYSICAL_INSTANCE)];
+
+        let resolved = resolve_saved_display_source(
+            r"\\.\DISPLAY2",
+            PHYSICAL_PATH,
+            &[PHYSICAL_INSTANCE.to_string()],
+            &active,
+        )
+        .unwrap();
+
+        assert_eq!(resolved, r"\\.\DISPLAY1");
+    }
+
+    #[test]
+    fn legacy_single_monitor_journal_without_path_matches_by_instance_id() {
+        let active = [active_source(
+            r"\\.\DISPLAY1",
+            PHYSICAL_PATH,
+            PHYSICAL_INSTANCE,
+        )];
+
+        let resolved = resolve_saved_display_source(
+            r"\\.\DISPLAY2",
+            "",
+            &[PHYSICAL_INSTANCE.to_string()],
+            &active,
+        )
+        .unwrap();
+
+        assert_eq!(resolved, r"\\.\DISPLAY1");
+    }
+
+    #[test]
+    fn legacy_journal_without_path_still_matches_the_saved_gdi_name() {
+        let active = [active_source(
+            r"\\.\DISPLAY2",
+            PHYSICAL_PATH,
+            PHYSICAL_INSTANCE,
+        )];
+
+        let resolved = resolve_saved_display_source(
+            r"\\.\DISPLAY2",
+            "",
+            &[PHYSICAL_INSTANCE.to_string()],
+            &active,
+        )
+        .unwrap();
+
+        assert_eq!(resolved, r"\\.\DISPLAY2");
+    }
+
+    #[test]
+    fn legacy_multi_monitor_journal_never_guesses_by_instance_id() {
+        let active = [
+            active_source(r"\\.\DISPLAY1", r"\\?\DISPLAY#A#", r"DISPLAY\A\1"),
+            active_source(r"\\.\DISPLAY2", r"\\?\DISPLAY#B#", r"DISPLAY\B\1"),
+        ];
+
+        let error = resolve_saved_display_source(
+            r"\\.\DISPLAY3",
+            "",
+            &[r"DISPLAY\A\1".to_string(), r"DISPLAY\B\1".to_string()],
+            &active,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains(r"\\.\DISPLAY3"));
+        assert!(error.contains("重新分配"));
+        assert!(error.contains("设置 > 系统 > 显示"));
+        assert!(error.contains("以管理员身份重新启动"));
+    }
+
+    #[test]
+    fn recorded_path_does_not_fall_back_to_a_reused_gdi_number() {
+        let active = [
+            // 旧编号 DISPLAY2 已被另一台显示器占用；原显示器（记录的设备路径）不在活动路径中。
+            active_source(r"\\.\DISPLAY2", r"\\?\DISPLAY#OTHER#", r"DISPLAY\OTHER\1"),
+        ];
+
+        let error = resolve_saved_display_source(
+            r"\\.\DISPLAY2",
+            PHYSICAL_PATH,
+            &[PHYSICAL_INSTANCE.to_string()],
+            &active,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains(PHYSICAL_PATH));
+        assert!(error.contains("更新显卡驱动"));
+        assert!(error.contains("重启 Windows"));
+        assert!(error.contains("删除恢复记录文件"));
+    }
+
+    #[test]
+    fn ambiguous_matches_are_rejected_instead_of_guessing() {
+        let active = [
+            active_source(r"\\.\DISPLAY1", PHYSICAL_PATH, PHYSICAL_INSTANCE),
+            active_source(r"\\.\DISPLAY4", PHYSICAL_PATH, PHYSICAL_INSTANCE),
+        ];
+
+        let error = resolve_saved_display_source(
+            r"\\.\DISPLAY2",
+            PHYSICAL_PATH,
+            &[PHYSICAL_INSTANCE.to_string()],
+            &active,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("2 条活动显示路径"));
+        assert!(error.contains("无法唯一确定"));
+    }
+
+    #[test]
+    fn resolution_ignores_case_and_surrounding_whitespace() {
+        let active = [active_source(
+            r"\\.\DISPLAY1",
+            &format!("  {PHYSICAL_PATH}  "),
+            PHYSICAL_INSTANCE,
+        )];
+
+        let resolved = resolve_saved_display_source(
+            r"\\.\DISPLAY2",
+            &PHYSICAL_PATH.to_ascii_uppercase(),
+            &[PHYSICAL_INSTANCE.to_string()],
+            &active,
+        )
+        .unwrap();
+
+        assert_eq!(resolved, r"\\.\DISPLAY1");
     }
 
     fn adapter_identity(
