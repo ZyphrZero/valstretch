@@ -1430,9 +1430,11 @@ mod ui_contract_tests {
         // 同一根因在预检、周期竞态、运行恢复与启动恢复出口保持一致引导。
         assert!(MONITOR_AUTO.contains("请关闭并重新开启自动模式以重试恢复"));
         assert!(
-            ZH_CN.contains("monitor_auto_pending_restore_failed = \"上次自动拉伸未恢复完成：{0}\"")
+            ZH_CN.contains("monitor_auto_pending_restore_failed = \"上次自动拉伸未恢复完成：{0}")
         );
-        assert!(ZH_CN.contains("确认所有显示器在 Windows 显示设置中可见"));
+        assert!(ZH_CN.contains("重启 Windows 完成显示拓扑重建"));
+        assert!(ZH_CN.contains("确认所有显示器在 Windows“设置 > 系统 > 显示”中可见"));
+        assert!(ZH_CN.contains("恢复记录已保留，请勿删除"));
     }
 
     #[test]

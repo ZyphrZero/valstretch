@@ -43,7 +43,7 @@ const WATCHDOG: WatchdogSpec = WatchdogSpec {
 
 fn pending_recovery_failure_message(error: &anyhow::Error) -> String {
     format!(
-        "上次自动拉伸没有完整恢复，因此暂时不能再次开启。\n请完全退出 VALORANT，确认每台显示器已连接并在 Windows“设置 > 系统 > 显示”中可见，然后以管理员身份重启 ValStretch。\n若有显示器缺失，请检查线缆和电源，并在“设备管理器 > 监视器”中启用对应设备；仍无法恢复时请重启 Windows 后再试。\n恢复记录已保留，请勿删除。技术原因：{}",
+        "上次自动拉伸没有完整恢复，因此暂时不能再次开启。\n请完全退出 VALORANT，确认每台显示器已连接并在 Windows“设置 > 系统 > 显示”中可见；若有显示器缺失，请检查线缆和电源，并在“设备管理器 > 监视器”中启用对应设备。\n如果刚升级显卡驱动且尚未重启 Windows，请先重启 Windows 完成显示拓扑重建；否则在 ValStretch 中重新开启自动模式重试恢复。若提示需要管理员权限，请以管理员身份重启 ValStretch 后再试。恢复记录已保留，请勿删除。技术原因：{}",
         error.root_cause()
     )
 }
@@ -160,11 +160,12 @@ impl MonitorDisableAuto {
             let recovered = match restore_pending_transaction() {
                 Ok(recovered) => recovered,
                 Err(error) => {
+                    let guidance = pending_recovery_failure_message(&error);
                     log::error!(
-                        "恢复上次自动拉伸失败，恢复记录已保留在 {}: {error:#}",
-                        journal.display()
+                        "恢复上次自动拉伸失败，恢复记录已保留在 {}: {guidance}\n详细错误链: {error:#}",
+                        journal.display(),
                     );
-                    bail!("{}", pending_recovery_failure_message(&error));
+                    bail!("{guidance}");
                 }
             };
             if recovered {
@@ -553,10 +554,9 @@ fn run_loop<F>(
                     }
                 }
                 Err(error) => {
-                    log::error!("自动拉伸退出时恢复失败: {error:#}");
-                    callback(MonitorDisableAutoEvent::Fatal(
-                        pending_recovery_failure_message(&error),
-                    ));
+                    let guidance = pending_recovery_failure_message(&error);
+                    log::error!("自动拉伸退出时恢复失败: {guidance}\n详细错误链: {error:#}");
+                    callback(MonitorDisableAutoEvent::Fatal(guidance));
                     return;
                 }
             }
@@ -660,10 +660,9 @@ fn run_loop<F>(
             Some(cycle.pid),
         );
         if let Err(error) = restore_transaction_if(&cycle.transaction_id) {
-            log::error!("停止自动拉伸时恢复失败: {error:#}");
-            callback(MonitorDisableAutoEvent::Fatal(
-                pending_recovery_failure_message(&error),
-            ));
+            let guidance = pending_recovery_failure_message(&error);
+            log::error!("停止自动拉伸时恢复失败: {guidance}\n详细错误链: {error:#}");
+            callback(MonitorDisableAutoEvent::Fatal(guidance));
             return;
         }
         callback(MonitorDisableAutoEvent::Restored {
@@ -861,7 +860,12 @@ trait TransactionOps {
         delay: Duration,
         should_abort: &mut dyn FnMut() -> bool,
     ) -> Result<()>;
-    fn restore_display(&mut self, original: &DisplayModeSnapshot) -> Result<()>;
+    fn restore_display(
+        &mut self,
+        original: &DisplayModeSnapshot,
+        guide_mode: &ResolvedDriverMode,
+        target_mode: &ResolvedDriverMode,
+    ) -> Result<()>;
 }
 
 struct SystemTransactionOps;
@@ -951,8 +955,24 @@ impl TransactionOps for SystemTransactionOps {
         }
     }
 
-    fn restore_display(&mut self, original: &DisplayModeSnapshot) -> Result<()> {
-        display::restore_display_mode(original)
+    fn restore_display(
+        &mut self,
+        original: &DisplayModeSnapshot,
+        guide_mode: &ResolvedDriverMode,
+        target_mode: &ResolvedDriverMode,
+    ) -> Result<()> {
+        let current_gdi_name =
+            driver_modes::resolve_monitor_auto_recovery_gdi_device_name(guide_mode, target_mode)?;
+        if !current_gdi_name.eq_ignore_ascii_case(&original.gdi_device_name) {
+            log::info!(
+                "恢复自动事务时按物理显示器路径重新映射 GDI 编号: {} -> {}",
+                original.gdi_device_name,
+                current_gdi_name
+            );
+        }
+        let mut current_snapshot = original.clone();
+        current_snapshot.gdi_device_name = current_gdi_name;
+        display::restore_display_mode(&current_snapshot)
     }
 }
 
@@ -1072,7 +1092,11 @@ fn restore_external_state<O: TransactionOps>(
     }
 
     // Monitor 恢复无论成功与否，始终继续尝试完整桌面模式恢复。
-    if let Err(error) = ops.restore_display(&journal.original_display_mode) {
+    if let Err(error) = ops.restore_display(
+        &journal.original_display_mode,
+        &journal.guide_mode,
+        &journal.target_mode,
+    ) {
         errors.push(format!("无法恢复原来的桌面分辨率: {error:#}"));
     }
     errors
@@ -1426,6 +1450,8 @@ FullscreenMode=0\n",
         assert!(message.contains("完全退出 VALORANT"));
         assert!(message.contains("设置 > 系统 > 显示"));
         assert!(message.contains("设备管理器 > 监视器"));
+        assert!(message.contains("重启 Windows 完成显示拓扑重建"));
+        assert!(message.contains("重新开启自动模式重试恢复"));
         assert!(message.contains("恢复记录已保留，请勿删除"));
         assert!(message.contains("Windows 未返回显示模式"));
     }
@@ -1755,6 +1781,7 @@ FullscreenMode=0\n",
         fail_apply_id: Option<String>,
         fail_enable: Option<String>,
         fail_restore: bool,
+        restored_mode_ids: Option<(String, String)>,
     }
 
     impl TransactionOps for FakeOps {
@@ -1852,8 +1879,15 @@ FullscreenMode=0\n",
             Ok(())
         }
 
-        fn restore_display(&mut self, _original: &DisplayModeSnapshot) -> Result<()> {
+        fn restore_display(
+            &mut self,
+            _original: &DisplayModeSnapshot,
+            guide_mode: &ResolvedDriverMode,
+            target_mode: &ResolvedDriverMode,
+        ) -> Result<()> {
             self.calls.push("restore-display".to_string());
+            self.restored_mode_ids =
+                Some((guide_mode.mode_id.clone(), target_mode.mode_id.clone()));
             if self.fail_restore {
                 bail!("injected display restore failure");
             }
@@ -1897,6 +1931,12 @@ FullscreenMode=0\n",
                 "enable:MONITOR-A",
                 "restore-display"
             ]
+        );
+        assert_eq!(
+            ops.restored_mode_ids
+                .as_ref()
+                .map(|(guide, target)| (guide.as_str(), target.as_str())),
+            Some(("guide", "target"))
         );
     }
 

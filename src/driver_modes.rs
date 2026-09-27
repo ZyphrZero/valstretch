@@ -505,6 +505,146 @@ pub fn resolve_primary_mode_for_auto(mode_id: &str) -> Result<ResolvedDriverMode
     Ok(verified)
 }
 
+/// Resolve the current GDI name for a pending Monitor transaction by its registered physical
+/// monitor path. The GDI name in a journal is only a topology-local index and may be reassigned
+/// after a display driver update.
+pub fn resolve_monitor_auto_recovery_gdi_device_name(
+    guide_mode: &ResolvedDriverMode,
+    target_mode: &ResolvedDriverMode,
+) -> Result<String> {
+    if guide_mode.vendor != target_mode.vendor
+        || !guide_mode
+            .gdi_device_name
+            .eq_ignore_ascii_case(&target_mode.gdi_device_name)
+    {
+        bail!("待恢复的引导模式与目标模式不属于同一显示源");
+    }
+
+    let path = registry_path()?;
+    let registry = load_registry_from_path(&path)
+        .with_context(|| format!("读取显示模式物理归属记录失败: {}", path.display()))?;
+    validate_registry(&registry)
+        .with_context(|| format!("验证显示模式物理归属记录失败: {}", path.display()))?;
+    let active_targets = display_target::probe_active_display_targets().context(
+        "读取 Windows 当前活动显示路径失败；请确认显示器已连接并在 Windows 显示设置中可见",
+    )?;
+
+    resolve_monitor_auto_recovery_gdi_device_from(
+        &registry,
+        guide_mode,
+        target_mode,
+        &active_targets,
+    )
+}
+
+fn resolve_monitor_auto_recovery_gdi_device_from(
+    registry: &CustomModeRegistry,
+    guide_mode: &ResolvedDriverMode,
+    target_mode: &ResolvedDriverMode,
+    active_targets: &[DisplayTargetProbe],
+) -> Result<String> {
+    if guide_mode.vendor != target_mode.vendor
+        || !guide_mode
+            .gdi_device_name
+            .eq_ignore_ascii_case(&target_mode.gdi_device_name)
+    {
+        bail!("待恢复的引导模式与目标模式不属于同一显示源");
+    }
+
+    let guide_paths = registered_monitor_paths(registry, guide_mode)?;
+    if guide_paths.is_empty() {
+        bail!(
+            "自动事务引导模式 {} 没有已登记的 Monitor 设备接口路径，无法确认原显示器。请保留恢复记录，重启 Windows 让显卡驱动重新枚举显示器后再启动 ValStretch 重试",
+            guide_mode.mode_id
+        );
+    }
+
+    let target_paths = registered_monitor_paths(registry, target_mode)?;
+    let candidate_paths = if target_paths.is_empty() {
+        guide_paths
+    } else {
+        guide_paths
+            .intersection(&target_paths)
+            .cloned()
+            .collect::<HashSet<_>>()
+    };
+    if candidate_paths.is_empty() {
+        bail!(
+            "自动事务的引导模式 {} 与目标模式 {} 没有共同的物理显示器登记，无法确定恢复目标。请保留恢复记录，检查驱动和目标显示器后重启 Windows 再重试",
+            guide_mode.mode_id,
+            target_mode.mode_id
+        );
+    }
+
+    let mut current = active_targets
+        .iter()
+        .filter(|target| {
+            target.target_available
+                && !target.monitor_device_path.trim().is_empty()
+                && candidate_paths.contains(&target.monitor_device_path.to_ascii_uppercase())
+                && !target.gdi_device_name.is_empty()
+        })
+        .map(|target| {
+            (
+                target.monitor_device_path.to_ascii_uppercase(),
+                target.gdi_device_name.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    current.sort_by(|left, right| {
+        left.0.cmp(&right.0).then_with(|| {
+            left.1
+                .to_ascii_uppercase()
+                .cmp(&right.1.to_ascii_uppercase())
+        })
+    });
+    current.dedup_by(|left, right| {
+        left.0.eq_ignore_ascii_case(&right.0) && left.1.eq_ignore_ascii_case(&right.1)
+    });
+
+    match current.as_slice() {
+        [(_, gdi_device_name)] => Ok(gdi_device_name.clone()),
+        [] => bail!(
+            "Windows 当前活动显示路径中找不到自动事务登记的物理显示器（Monitor 路径：{}）。请确认该显示器已连接并在 Windows“设置 > 系统 > 显示”中可见；安装显卡驱动后若拓扑尚未就绪，请重启 Windows，再保留恢复记录并启动 ValStretch 重试",
+            candidate_paths.into_iter().collect::<Vec<_>>().join("、")
+        ),
+        _ => {
+            let matches = current
+                .iter()
+                .map(|(path, gdi)| format!("{gdi} ({path})"))
+                .collect::<Vec<_>>()
+                .join("、");
+            bail!(
+                "自动事务的物理显示器身份匹配到多个活动显示路径: {matches}。为避免恢复到错误显示器，ValStretch 未更改桌面模式；请在 Windows“设置 > 系统 > 显示”确认并整理显示器连接后重启 Windows，再启动 ValStretch 重试"
+            );
+        }
+    }
+}
+
+fn registered_monitor_paths(
+    registry: &CustomModeRegistry,
+    mode: &ResolvedDriverMode,
+) -> Result<HashSet<String>> {
+    let entries = registry
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.target.vendor == mode.vendor && stable_mode_id(&entry.identity) == mode.mode_id
+        })
+        .collect::<Vec<_>>();
+    let mut paths = HashSet::with_capacity(entries.len());
+    for entry in entries {
+        let path = entry.target.physical_monitor_key().with_context(|| {
+            format!(
+                "自动事务模式 {} 的物理显示器登记缺少 Monitor 设备接口路径，不能安全重映射 GDI 编号",
+                mode.mode_id
+            )
+        })?;
+        paths.insert(path.to_ascii_uppercase());
+    }
+    Ok(paths)
+}
+
 /// 按当前主显示器刷新率创建或复用 `1280x882` 引导模式，并返回稳定 ID。
 pub fn ensure_monitor_auto_guide_mode() -> Result<ResolvedDriverMode> {
     let result = create_primary_modes(&[CustomModeRequest::new(
@@ -2136,6 +2276,168 @@ mod tests {
             gdi_device_name: gdi_device_name.to_string(),
             monitor_device_path: PHYSICAL_MONITOR_PATH.to_string(),
         }
+    }
+
+    fn recovery_mode(width: u32, height: u32, gdi_device_name: &str) -> ResolvedDriverMode {
+        let display_mode = AvailableDisplayMode {
+            width,
+            height,
+            bits_per_pixel: 32,
+            display_frequency: 240,
+        };
+        let identity = ModeIdentity::Existing(display_mode.into());
+        ResolvedDriverMode {
+            mode_id: stable_mode_id(&identity),
+            vendor: GpuVendor::Nvidia,
+            gdi_device_name: gdi_device_name.to_string(),
+            display_mode,
+            refresh_numerator: 240,
+            refresh_denominator: 1,
+        }
+    }
+
+    fn register_recovery_mode(
+        registry: &mut CustomModeRegistry,
+        mode: &ResolvedDriverMode,
+        monitor_device_path: &str,
+    ) {
+        let identity = ModeIdentity::Existing(mode.display_mode.into());
+        registry.entries.push(RegistryEntry {
+            target: RegistryTarget {
+                vendor: mode.vendor,
+                gdi_device_name: mode.gdi_device_name.clone(),
+                monitor_device_path: monitor_device_path.to_string(),
+            },
+            identity,
+            nvidia_backend: None,
+        });
+    }
+
+    fn recovery_probe(gdi_device_name: &str, monitor_device_path: &str) -> DisplayTargetProbe {
+        DisplayTargetProbe {
+            gdi_device_name: gdi_device_name.to_string(),
+            adapter_device_path: "adapter-path".to_string(),
+            monitor_friendly_name: "Recovery monitor".to_string(),
+            monitor_device_path: monitor_device_path.to_string(),
+            adapter_luid_high: 1,
+            adapter_luid_low: 2,
+            source_id: 3,
+            target_id: 4,
+            is_primary: false,
+            target_available: true,
+            path_flags: 0,
+            width: 1920,
+            height: 1080,
+            bits_per_pixel: 32,
+            refresh_rate: RationalRefreshRate {
+                numerator: 240,
+                denominator: 1,
+            },
+            output_technology: 0,
+            rotation: 0,
+            scaling: 0,
+            adapter: ProbeMapping::Failed("unused in recovery identity test".to_string()),
+            monitor: ProbeMapping::Failed("unused in recovery identity test".to_string()),
+            nvidia_display_id: ProbeMapping::Failed("unused in recovery identity test".to_string()),
+        }
+    }
+
+    #[test]
+    fn pending_monitor_recovery_resolves_renumbered_gdi_name_by_physical_monitor() {
+        let old_gdi = r"\\.\DISPLAY2";
+        let new_gdi = r"\\.\DISPLAY1";
+        let guide = recovery_mode(MONITOR_AUTO_GUIDE_WIDTH, MONITOR_AUTO_GUIDE_HEIGHT, old_gdi);
+        let target = recovery_mode(1440, 1080, old_gdi);
+        let mut registry = CustomModeRegistry::default();
+        register_recovery_mode(&mut registry, &guide, PHYSICAL_MONITOR_PATH);
+        register_recovery_mode(&mut registry, &target, PHYSICAL_MONITOR_PATH);
+        let active_targets = [
+            recovery_probe(new_gdi, PHYSICAL_MONITOR_PATH),
+            recovery_probe(
+                old_gdi,
+                r"\\?\DISPLAY#ACR4CD8#5&3829aa44&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+            ),
+        ];
+
+        let resolved = resolve_monitor_auto_recovery_gdi_device_from(
+            &registry,
+            &guide,
+            &target,
+            &active_targets,
+        )
+        .unwrap();
+
+        assert_eq!(resolved, new_gdi);
+    }
+
+    #[test]
+    fn pending_monitor_recovery_uses_unique_guide_mode_identity_when_target_is_unregistered() {
+        let old_gdi = r"\\.\DISPLAY2";
+        let new_gdi = r"\\.\DISPLAY1";
+        let guide = recovery_mode(MONITOR_AUTO_GUIDE_WIDTH, MONITOR_AUTO_GUIDE_HEIGHT, old_gdi);
+        let target = recovery_mode(1440, 1080, old_gdi);
+        let mut registry = CustomModeRegistry::default();
+        register_recovery_mode(&mut registry, &guide, PHYSICAL_MONITOR_PATH);
+
+        let resolved = resolve_monitor_auto_recovery_gdi_device_from(
+            &registry,
+            &guide,
+            &target,
+            &[recovery_probe(new_gdi, PHYSICAL_MONITOR_PATH)],
+        )
+        .unwrap();
+
+        assert_eq!(resolved, new_gdi);
+    }
+
+    #[test]
+    fn pending_monitor_recovery_rejects_ambiguous_physical_monitor_mapping() {
+        let old_gdi = r"\\.\DISPLAY2";
+        let guide = recovery_mode(MONITOR_AUTO_GUIDE_WIDTH, MONITOR_AUTO_GUIDE_HEIGHT, old_gdi);
+        let target = recovery_mode(1440, 1080, old_gdi);
+        let mut registry = CustomModeRegistry::default();
+        let other_path =
+            r"\\?\DISPLAY#ACR4CD8#5&3829aa44&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+        register_recovery_mode(&mut registry, &guide, PHYSICAL_MONITOR_PATH);
+        register_recovery_mode(&mut registry, &guide, other_path);
+        register_recovery_mode(&mut registry, &target, PHYSICAL_MONITOR_PATH);
+        register_recovery_mode(&mut registry, &target, other_path);
+
+        let error = resolve_monitor_auto_recovery_gdi_device_from(
+            &registry,
+            &guide,
+            &target,
+            &[
+                recovery_probe(r"\\.\DISPLAY1", PHYSICAL_MONITOR_PATH),
+                recovery_probe(r"\\.\DISPLAY2", other_path),
+            ],
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("多个活动显示路径"));
+    }
+
+    #[test]
+    fn pending_monitor_recovery_does_not_use_reused_gdi_name_for_another_monitor() {
+        let old_gdi = r"\\.\DISPLAY2";
+        let guide = recovery_mode(MONITOR_AUTO_GUIDE_WIDTH, MONITOR_AUTO_GUIDE_HEIGHT, old_gdi);
+        let target = recovery_mode(1440, 1080, old_gdi);
+        let mut registry = CustomModeRegistry::default();
+        register_recovery_mode(&mut registry, &guide, PHYSICAL_MONITOR_PATH);
+        register_recovery_mode(&mut registry, &target, PHYSICAL_MONITOR_PATH);
+
+        let error = resolve_monitor_auto_recovery_gdi_device_from(
+            &registry,
+            &guide,
+            &target,
+            &[recovery_probe(
+                old_gdi,
+                r"\\?\DISPLAY#ACR4CD8#5&3829aa44&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+            )],
+        )
+        .unwrap_err();
+
+        assert!(format!("{error:#}").contains("找不到自动事务登记的物理显示器"));
     }
 
     #[test]
