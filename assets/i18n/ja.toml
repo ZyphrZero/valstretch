@@ -383,6 +383,7 @@ driver_modes_created_windows_unpublished = "解像度を保存しましたが、
 driver_modes_reused = "既存のドライバー解像度を追加しました: {0}。"
 driver_modes_already_added = "次の解像度は既に追加されています: {0}。"
 driver_modes_create_failed = "カスタムモードの作成に失敗しました: {0}"
+driver_modes_create_failed_ctcalc = "カスタムモードの作成に失敗しました: NVIDIA ドライバーが {0}x{1}@{2}Hz のモードを拒否しました（NvCplApiCTCalc がエラーコード {3} を返しました）。解像度がモニターの EDID 対応範囲外（多くは高さがネイティブ解像度を超過）か、このリフレッシュレートが利用できないためです。custom mode は書き込まれていません。モニターのネイティブ解像度の高さを超えない引き伸ばし解像度（例: 1440x1080）か、より低いリフレッシュレートで再試行してください。"
 driver_mode_switched = "デスクトップ解像度を {0}x{1} に切り替えました。"
 driver_mode_switch_failed = "カスタムモードの切り替えに失敗しました: {0}"
 driver_mode_deleted = "ドライバーから解像度を削除しました: {0}。"

@@ -382,6 +382,7 @@ driver_modes_created_windows_unpublished = "已保存分辨率但 Windows 尚未
 driver_modes_reused = "已添加驱动已有分辨率：{0}。"
 driver_modes_already_added = "以下分辨率已经添加过了：{0}。"
 driver_modes_create_failed = "创建驱动分辨率失败: {0}"
+driver_modes_create_failed_ctcalc = "创建驱动分辨率失败: NVIDIA 驱动拒绝了 {0}x{1}@{2}Hz 的模式（NvCplApiCTCalc 返回错误码 {3}）：分辨率超出显示器 EDID 支持范围（通常是高度超过原生分辨率），或该刷新率不可用；未写入或修改 custom mode。请改用高度不超过显示器原生分辨率的拉伸分辨率（如 1440x1080），或降低刷新率后重试。"
 driver_mode_switched = "已切换桌面分辨率为 {0}x{1}。"
 driver_mode_switch_failed = "切换驱动分辨率失败: {0}"
 driver_mode_deleted = "已从驱动删除分辨率：{0}。"

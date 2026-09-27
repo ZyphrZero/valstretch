@@ -383,6 +383,7 @@ driver_modes_created_windows_unpublished = "已儲存解析度，但 Windows 尚
 driver_modes_reused = "已加入驅動程式既有解析度：{0}。"
 driver_modes_already_added = "以下解析度已經加入過了：{0}。"
 driver_modes_create_failed = "建立自訂模式失敗：{0}"
+driver_modes_create_failed_ctcalc = "建立自訂模式失敗：NVIDIA 驅動程式拒絕了 {0}x{1}@{2}Hz 的模式（NvCplApiCTCalc 回傳錯誤碼 {3}）：解析度超出顯示器 EDID 支援範圍（通常是高度超過原生解析度），或該重新整理率不可用；未寫入或修改 custom mode。請改用高度不超過顯示器原生解析度的拉伸解析度（如 1440x1080），或降低重新整理率後重試。"
 driver_mode_switched = "已切換桌面解析度為 {0}x{1}。"
 driver_mode_switch_failed = "切換自訂模式失敗：{0}"
 driver_mode_deleted = "已從驅動程式刪除解析度：{0}。"

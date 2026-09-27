@@ -1913,11 +1913,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 push_log(&ui, &message);
                                 set_status(&ui, &message, toast_kind);
                             }
-                            Err(error) => report_driver_mode_error(
-                                &ui,
-                                "runtime.driver_modes_create_failed",
-                                &error,
-                            ),
+                            Err(error) => {
+                                report_driver_mode_create_error(&ui, &error);
+                            }
                         }
                     });
                 });
@@ -3686,6 +3684,21 @@ fn apply_saved_original(
 
 fn report_driver_mode_error(ui: &AppWindow, key: &str, error: &anyhow::Error) {
     let message = tr(ui, key, [format!("{error:#}")]);
+    push_log(ui, &format_error_line(ui, &message));
+    set_status(ui, &message, ToastKind::Error);
+}
+
+/// 创建驱动分辨率失败的上报：CTCalc 拒绝走类型化错误的本地化引导，
+/// 其余失败保持原始错误链。
+fn report_driver_mode_create_error(ui: &AppWindow, error: &anyhow::Error) {
+    let message = if let Some(rejected) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<vs::custom_resolution::CtCalcRejected>())
+    {
+        tr(ui, rejected.i18n_key(), rejected.i18n_args())
+    } else {
+        tr(ui, "runtime.driver_modes_create_failed", [format!("{error:#}")])
+    };
     push_log(ui, &format_error_line(ui, &message));
     set_status(ui, &message, ToastKind::Error);
 }

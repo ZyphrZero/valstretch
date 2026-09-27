@@ -383,6 +383,7 @@ driver_modes_created_windows_unpublished = "Saved resolution(s), but Windows has
 driver_modes_reused = "Added existing driver resolution(s): {0}."
 driver_modes_already_added = "Already added: {0}."
 driver_modes_create_failed = "Failed to create custom modes: {0}"
+driver_modes_create_failed_ctcalc = "Failed to create the custom resolution: the NVIDIA driver rejected {0}x{1}@{2}Hz (NvCplApiCTCalc returned error code {3}): the resolution is outside the monitor's EDID limits (usually the height exceeds the native resolution) or the refresh rate is unavailable; no custom mode was written or modified. Retry with a stretched resolution whose height does not exceed the monitor's native resolution (for example 1440x1080), or with a lower refresh rate."
 driver_mode_switched = "Desktop resolution switched to {0}x{1}."
 driver_mode_switch_failed = "Failed to switch custom mode: {0}"
 driver_mode_deleted = "Deleted resolution from the driver: {0}."

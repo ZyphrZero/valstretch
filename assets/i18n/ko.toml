@@ -383,6 +383,7 @@ driver_modes_created_windows_unpublished = "해상도를 저장했지만 Windows
 driver_modes_reused = "기존 드라이버 해상도를 추가했습니다: {0}."
 driver_modes_already_added = "이미 추가된 해상도: {0}."
 driver_modes_create_failed = "사용자 정의 모드 생성 실패: {0}"
+driver_modes_create_failed_ctcalc = "사용자 정의 모드 생성 실패: NVIDIA 드라이버가 {0}x{1}@{2}Hz 모드를 거부했습니다(NvCplApiCTCalc 오류 코드 {3}). 해상도가 모니터 EDID 지원 범위를 벗어났거나(대개 높이가 네이티브 해상도를 초과) 이 주사율을 사용할 수 없어서입니다. custom mode는 기록되지 않았습니다. 모니터 네이티브 해상도의 높이를 넘지 않는 늘린 해상도(예: 1440x1080) 또는 더 낮은 주사율로 다시 시도하세요."
 driver_mode_switched = "데스크톱 해상도가 {0}x{1}(으)로 전환되었습니다."
 driver_mode_switch_failed = "사용자 정의 모드 전환 실패: {0}"
 driver_mode_deleted = "드라이버에서 해상도를 삭제했습니다: {0}."

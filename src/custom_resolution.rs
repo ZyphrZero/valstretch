@@ -12,6 +12,7 @@
 use crate::display_target::RationalRefreshRate;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// 新路线要创建的 custom display 源模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,48 @@ impl CustomResolutionSpec {
         validate_spec(self)
     }
 }
+
+/// NvCplApiCTCalc 拒绝了目标模式。
+///
+/// 拒绝条件由驱动按显示器 EDID 能力判定：分辨率超出上限或刷新率不可用。实测原生
+/// 1080p 屏对高度超过 1080 的自定义模式连 60Hz 也拒绝，因此不得把失败单一归因于
+/// 刷新率。UI 层通过 [`Self::i18n_key`] / [`Self::i18n_args`] 提供本地化引导。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CtCalcRejected {
+    pub status: i32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: f64,
+}
+
+impl CtCalcRejected {
+    pub fn i18n_key(&self) -> &'static str {
+        "runtime.driver_modes_create_failed_ctcalc"
+    }
+
+    pub fn i18n_args(&self) -> Vec<String> {
+        vec![
+            self.width.to_string(),
+            self.height.to_string(),
+            format!("{:.6}", self.refresh_hz),
+            self.status.to_string(),
+        ]
+    }
+}
+
+impl fmt::Display for CtCalcRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "NvCplApiCTCalc(AUTO, {}x{}@{:.6}Hz) 返回错误码 {}；\
+             NVIDIA 驱动/显示器未接受该模式（分辨率超出 EDID 支持范围或刷新率不可用），\
+             未写入或修改 custom mode",
+            self.width, self.height, self.refresh_hz, self.status
+        )
+    }
+}
+
+impl std::error::Error for CtCalcRejected {}
 
 /// 创建该模式所使用的驱动后端。
 ///
@@ -216,7 +259,7 @@ fn validate_spec(spec: CustomResolutionSpec) -> Result<()> {
 mod imp {
     use super::{
         same_catalog_mode, same_requested_mode, CreatedCustomMode, CustomModeBackend,
-        CustomModeFingerprint, CustomResolutionSpec, PreparedCustomMode,
+        CustomModeFingerprint, CustomResolutionSpec, CtCalcRejected, PreparedCustomMode,
     };
     use crate::nvapi::{NvApi, OK as NVAPI_OK};
     use crate::nvcpl::NvCplLibrary;
@@ -538,12 +581,12 @@ mod imp {
             if status != NVCPL_OK {
                 let refresh_hz =
                     spec.refresh_rate.numerator as f64 / spec.refresh_rate.denominator as f64;
-                bail!(
-                    "NvCplApiCTCalc(AUTO, {}x{}@{refresh_hz:.6}Hz) 返回错误码 {status}；\
-                     NVIDIA 驱动/显示器未接受该刷新率，未写入或修改 custom mode",
-                    spec.width,
-                    spec.height
-                );
+                return Err(anyhow::Error::new(CtCalcRejected {
+                    status,
+                    width: spec.width,
+                    height: spec.height,
+                    refresh_hz,
+                }));
             }
             validate_nvcpl_timing(spec, &timing)?;
             Ok(timing)
