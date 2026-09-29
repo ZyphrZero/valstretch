@@ -3697,7 +3697,11 @@ fn report_driver_mode_create_error(ui: &AppWindow, error: &anyhow::Error) {
     {
         tr(ui, rejected.i18n_key(), rejected.i18n_args())
     } else {
-        tr(ui, "runtime.driver_modes_create_failed", [format!("{error:#}")])
+        tr(
+            ui,
+            "runtime.driver_modes_create_failed",
+            [format!("{error:#}")],
+        )
     };
     push_log(ui, &format_error_line(ui, &message));
     set_status(ui, &message, ToastKind::Error);

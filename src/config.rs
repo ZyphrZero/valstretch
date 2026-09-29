@@ -1465,7 +1465,11 @@ mod tests {
     #[test]
     fn discovers_english_app_id_live_root_without_wegame_parents() {
         let tree = FakeInstallTree::new("cn_english_app_id_any_parent_install");
-        let expected = tree.root.join("Games").join("VALORANT(2001715)").join("live");
+        let expected = tree
+            .root
+            .join("Games")
+            .join("VALORANT(2001715)")
+            .join("live");
         fs::create_dir_all(&expected).unwrap();
 
         let found = find_cn_install_root_in(std::slice::from_ref(&tree.root));

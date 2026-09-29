@@ -258,8 +258,8 @@ fn validate_spec(spec: CustomResolutionSpec) -> Result<()> {
 #[cfg(windows)]
 mod imp {
     use super::{
-        same_catalog_mode, same_requested_mode, CreatedCustomMode, CustomModeBackend,
-        CustomModeFingerprint, CustomResolutionSpec, CtCalcRejected, PreparedCustomMode,
+        same_catalog_mode, same_requested_mode, CreatedCustomMode, CtCalcRejected,
+        CustomModeBackend, CustomModeFingerprint, CustomResolutionSpec, PreparedCustomMode,
     };
     use crate::nvapi::{NvApi, OK as NVAPI_OK};
     use crate::nvcpl::NvCplLibrary;
