@@ -120,15 +120,16 @@ scripts\release.cmd -Pack -Jobs 2
 脚本流程：
 
 1. 读取 `Cargo.toml` 版本。
-2. 可选运行完整 `cargo test`。
-3. `cargo build --profile dist`。
-4. 检查源 exe 存在；不存在立即失败，不使用旧 exe。
-5. 复制到随机 staging 目录。
-6. 创建 `dist\valstretch-<version>-windows-x64.zip`。
-7. zip 只包含 `<package>\valstretch.exe`。
-8. 用 `certutil` 生成 exe 和 zip SHA-256。
-9. 写入 `dist\SHA256SUMS.txt`。
-10. 清理 staging，任何清理失败也会使脚本返回失败。
+2. `cargo fmt --all -- --check`，格式检查失败时在测试和构建前停止，并提示运行 `cargo fmt --all`。
+3. 可选运行完整 `cargo test`。
+4. `cargo build --profile dist`。
+5. 检查源 exe 存在；不存在立即失败，不使用旧 exe。
+6. 复制到随机 staging 目录。
+7. 创建 `dist\valstretch-<version>-windows-x64.zip`。
+8. zip 只包含 `<package>\valstretch.exe`。
+9. 用 `certutil` 生成 exe 和 zip SHA-256。
+10. 写入 `dist\SHA256SUMS.txt`。
+11. 清理 staging，任何清理失败也会使脚本返回失败。
 
 脚本会检查 Cargo、tar 和 certutil 的存在及退出码。打包失败不能继续输出旧 ZIP 或旧 checksum。
 
@@ -143,12 +144,12 @@ scripts\release.cmd -Pack -Jobs 2
 
 1. checkout 全历史。
 2. 安装 stable Rust。
-3. 校验 tag 格式并与 Cargo 版本一致。
-4. `cargo fmt --check`。
+3. `cargo fmt --check`。
+4. 校验 tag 格式并与 Cargo 版本一致。
 5. `cargo test --locked --no-default-features --lib`。
 6. Windows GUI bridge 测试。
 7. `cargo clippy --locked --all-targets -- -D warnings`。
-8. `scripts\release.cmd -SkipTests -Jobs 2`。
+8. `scripts\release.cmd -SkipTests -Jobs 2`（脚本会再次在构建前检查格式，避免绕过工作流直接调用时延迟暴露）。
 9. 验证 zip 只有一个 exe、checksum 与 zip 匹配。
 10. 上传 artifact 并创建/更新 GitHub Release。
 

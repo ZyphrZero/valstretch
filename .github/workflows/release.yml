@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag, for example v0.5.4"
+        description: "Release tag, for example v0.5.5"
         required: true
         type: string
       draft:
@@ -45,6 +45,9 @@ jobs:
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
       - name: Resolve and validate release identity
         id: release
@@ -99,9 +102,6 @@ jobs:
           "prerelease=$($isPrerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           $isDraft = $env:INPUT_DRAFT -eq 'true'
           "draft=$($isDraft.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
 
       - name: Run core tests
         run: cargo test --locked --no-default-features --lib

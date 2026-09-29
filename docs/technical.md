@@ -478,6 +478,8 @@ scripts\release.cmd
 scripts\release.cmd -Jobs 1
 ```
 
+脚本进入仓库后会先运行 `cargo fmt --all -- --check`，格式不符合时在测试和 `dist` 构建前停止，并提示执行 `cargo fmt --all` 修复。
+
 普通发布使用：
 
 ```text
@@ -521,7 +523,7 @@ dist\SHA256SUMS.txt
 .github/workflows/release.yml
 ```
 
-推送匹配 `v*` 的 Tag 会触发 Windows `windows-latest` 构建。工作流会先校验 Tag 必须与 `Cargo.toml` 的 package version 完全一致，然后运行格式检查、核心测试、Windows GUI bridge 测试和 Clippy，最后调用 `scripts\release.cmd -SkipTests -Jobs 2` 构建 `dist` profile 并生成：
+推送匹配 `v*` 的 Tag 会触发 Windows `windows-latest` 构建。工作流会先运行格式检查，再校验 Tag 必须与 `Cargo.toml` 的 package version 完全一致，然后运行核心测试、Windows GUI bridge 测试和 Clippy，最后调用 `scripts\release.cmd -SkipTests -Jobs 2` 构建 `dist` profile 并生成：
 
 ```text
 dist\valstretch-<version>-windows-x64.zip

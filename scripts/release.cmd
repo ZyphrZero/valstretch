@@ -88,6 +88,15 @@ if errorlevel 1 (
 )
 set "PUSHED=1"
 
+echo Checking Rust formatting...
+cargo fmt --all -- --check
+if errorlevel 1 (
+    set "EXIT_CODE=!ERRORLEVEL!"
+    echo Rust formatting check failed with exit code !EXIT_CODE!.
+    echo Run "cargo fmt --all", review the changes, and rerun release.cmd.
+    goto cleanup
+)
+
 if "%SKIP_TESTS%"=="0" (
     echo Running tests...
     if "%JOBS%"=="0" (cargo test) else (cargo test --jobs %JOBS%)
