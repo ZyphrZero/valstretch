@@ -446,7 +446,7 @@ cargo test --no-default-features --lib
 当前脚本会在每个工具、测试、构建和目标 exe 检查失败时停止。若观察到旧 ZIP：
 
 1. 查看脚本退出码。
-2. 确认 `target\dist\valstretch.exe` 或 `.vmp.exe` 的时间和版本。
+2. 确认 `target\dist\valstretch.exe` 的时间和版本。
 3. 确认 `dist` 旧 ZIP 是否因删除失败被明确报告。
 4. 检查 `SHA256SUMS.txt` 是否与当前 ZIP 匹配。
 

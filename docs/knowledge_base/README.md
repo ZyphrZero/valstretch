@@ -19,7 +19,7 @@
 | [05. 数据与配置](05-data-and-configuration.md) | `settings.json`、INI、registry、journal、严格 schema | 改设置、重置数据、恢复现场 |
 | [06. UI 与 i18n](06-ui-and-i18n.md) | Slint 真相来源、Rust 桥接、软件渲染、Tips、Toast、多语言 | 改界面或文案 |
 | [07. Windows 与驱动](07-windows-and-drivers.md) | 显示身份、GDI/CCD/Monitor、NVIDIA/AMD、精确模式语义 | 改系统或显卡集成 |
-| [08. 构建、测试与发布](08-build-test-release.md) | 开发命令、profile、CI、打包、VMProtect | 验证或发布版本 |
+| [08. 构建、测试与发布](08-build-test-release.md) | 开发命令、profile、CI、打包与校验 | 验证或发布版本 |
 | [09. 排障手册](09-troubleshooting.md) | 按症状定位根因、检查文件、恢复步骤 | 处理用户或实机问题 |
 | [10. 开发与变更指南](10-development-guide.md) | 常见改动清单、测试策略、提交要求 | 开始编码和交付前 |
 | [11. Monitor 自动模式合同](11-monitor-auto-contract.md) | 固定流程、区服绑定、配置协作、事务阶段、恢复顺序与实机验收 | 修改自动状态机或验收硬件流程 |

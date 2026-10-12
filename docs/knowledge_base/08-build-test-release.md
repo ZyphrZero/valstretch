@@ -105,7 +105,6 @@ GNU 交叉 check 不执行 `.rc` 资源嵌入，以免找不到 `rc.exe` 破坏�
 scripts\release.cmd
 scripts\release.cmd -SkipTests
 scripts\release.cmd -Jobs 2
-scripts\release.cmd -Pack -Jobs 2
 ```
 
 参数：
@@ -114,7 +113,6 @@ scripts\release.cmd -Pack -Jobs 2
 |---|---|
 | `-SkipTests` | 跳过脚本内 `cargo test`；CI 只在已单独验证后使用 |
 | `-Jobs N` | 同时传给测试和 dist 构建，`0`/省略使用 Cargo 默认并行度 |
-| `-Pack` | 从 `target\dist\valstretch.vmp.exe` 打包 VMProtect 保护后的 exe |
 | `-h`/`--help`/`/?` | 显示帮助 |
 
 脚本流程：
@@ -155,23 +153,7 @@ scripts\release.cmd -Pack -Jobs 2
 
 tag 版本不匹配时 workflow 应失败，不应在发布阶段修改 Cargo 版本或自动创建新 tag。
 
-## 7. VMProtect 发布
-
-`-Pack` 只在保护流程已将文件写入：
-
-```text
-target\dist\valstretch.vmp.exe
-```
-
-之后执行：
-
-```cmd
-scripts\release.cmd -Pack
-```
-
-保护 exe 不由 Cargo 生成，也不是普通调试流程的产物。发布记录应同时保留未保护 dist 构建和受保护包的 hash 证据。VMProtect 处理失败或文件缺失时，脚本应停止而不是打包上一次留下的 exe。
-
-## 8. 交叉检查限制
+## 7. 交叉检查限制
 
 非 Windows 核心检查能验证：
 
@@ -190,7 +172,7 @@ scripts\release.cmd -Pack
 - Windows 性能优化的真实注册表、电源计划和失败后刷新重试。
 - 管理员权限和崩溃 watchdog。
 
-## 9. 发布前检查表
+## 8. 发布前检查表
 
 - [ ] Cargo 版本与 release tag 一致。
 - [ ] `cargo fmt --all -- --check` 通过。
@@ -201,6 +183,5 @@ scripts\release.cmd -Pack
 - [ ] `display-probe` 输出的主显示映射符合预期。
 - [ ] zip 只有 `valstretch.exe`。
 - [ ] exe 和 zip checksum 已生成并复核。
-- [ ] 如使用 VMProtect，确认 `target\dist\valstretch.vmp.exe` 是本次构建版本。
 - [ ] dist 目录没有误带旧 staging、测试文件或源码。
 - [ ] 发布说明注明 NVIDIA/AMD、虚拟显示器和权限限制。
