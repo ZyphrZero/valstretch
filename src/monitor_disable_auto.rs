@@ -298,6 +298,14 @@ fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
         bail!("创建引导模式后自动目标身份发生变化，请重新选择目标模式");
     }
     ensure_same_display_source(&guide_mode, &verified_target)?;
+    let recovery_gdi =
+        driver_modes::resolve_monitor_auto_recovery_gdi_device_name(&guide_mode, &verified_target)?;
+    if !recovery_gdi.eq_ignore_ascii_case(&verified_target.gdi_device_name) {
+        bail!(
+            "自动模式登记的物理显示器对应 {recovery_gdi}，但所选模式属于 {}。请确认显示器连接，刷新模式列表并重新选择目标后再开启自动模式；尚未禁用 Monitor",
+            verified_target.gdi_device_name
+        );
+    }
     Ok(PreparedSession {
         guide_mode,
         target_mode: verified_target,
@@ -406,16 +414,41 @@ fn ensure_region_config_ready_with_targets(
     }
 }
 
-fn recheck_session(cfg: &MonitorDisableAutoConfig, prepared: &PreparedSession) -> Result<()> {
+fn recheck_session(
+    cfg: &MonitorDisableAutoConfig,
+    prepared: &PreparedSession,
+) -> Result<PreparedSession> {
+    let current_gdi_name = driver_modes::resolve_monitor_auto_recovery_gdi_device_name(
+        &prepared.guide_mode,
+        &prepared.target_mode,
+    )?;
     let guide = driver_modes::resolve_primary_mode_for_auto(&prepared.guide_mode.mode_id)?;
     let target = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)?;
-    if guide != prepared.guide_mode {
-        bail!("1280x882 引导模式身份已变化，自动模式已关闭");
+    validate_rechecked_session(prepared, &current_gdi_name, guide, target)
+}
+
+fn validate_rechecked_session(
+    prepared: &PreparedSession,
+    current_gdi_name: &str,
+    guide: ResolvedDriverMode,
+    target: ResolvedDriverMode,
+) -> Result<PreparedSession> {
+    // Only rebind the topology-local name after matching the registered physical display.
+    // Stable IDs, vendor, dimensions, depth and exact refresh must remain unchanged.
+    let mut expected = prepared.clone();
+    expected.guide_mode.gdi_device_name = current_gdi_name.to_string();
+    expected.target_mode.gdi_device_name = current_gdi_name.to_string();
+    if guide != expected.guide_mode {
+        bail!("1280x882 引导模式身份或所属显示器已变化，自动模式已关闭。请确认原显示器连接，刷新模式列表并重新开启自动模式重试；尚未禁用 Monitor");
     }
-    if target != prepared.target_mode {
-        bail!("所选自动目标模式身份已变化，自动模式已关闭");
+    if target != expected.target_mode {
+        bail!("所选自动目标模式身份或所属显示器已变化，自动模式已关闭。请确认原显示器连接，刷新模式列表并重新选择目标后再开启自动模式重试；尚未禁用 Monitor");
     }
-    ensure_same_display_source(&guide, &target)
+    ensure_same_display_source(&guide, &target)?;
+    Ok(PreparedSession {
+        guide_mode: guide,
+        target_mode: target,
+    })
 }
 
 fn ensure_same_display_source(
@@ -458,7 +491,7 @@ fn select_process_config(
 
 fn run_loop<F>(
     cfg: MonitorDisableAutoConfig,
-    prepared: PreparedSession,
+    mut prepared: PreparedSession,
     callback: F,
     stop: Arc<AtomicBool>,
 ) where
@@ -613,10 +646,13 @@ fn run_loop<F>(
                 });
             }
         }
-        if let Err(error) = recheck_session(&cfg, &prepared) {
-            callback(MonitorDisableAutoEvent::Fatal(format!("{error:#}")));
-            return;
-        }
+        prepared = match recheck_session(&cfg, &prepared) {
+            Ok(rechecked) => rechecked,
+            Err(error) => {
+                callback(MonitorDisableAutoEvent::Fatal(format!("{error:#}")));
+                return;
+            }
+        };
         let exit_watch = match ProcessExitWatch::open(process.pid) {
             Ok(watch) => watch,
             Err(error) => {
@@ -1509,6 +1545,68 @@ FullscreenMode=0\n",
             guide_mode: resolved("guide", 1280, 882),
             target_mode: resolved("target", 1440, 1080),
         }
+    }
+
+    #[test]
+    fn rechecked_session_follows_verified_physical_display_across_repeated_cycles() {
+        let mut prepared = PreparedSession {
+            guide_mode: resolved("guide", 1280, 882),
+            target_mode: resolved("target", 1440, 1080),
+        };
+        for current_gdi in [r"\\.\DISPLAY29", r"\\.\DISPLAY1", r"\\.\DISPLAY3"] {
+            let mut guide = prepared.guide_mode.clone();
+            let mut target = prepared.target_mode.clone();
+            guide.gdi_device_name = current_gdi.to_string();
+            target.gdi_device_name = current_gdi.to_string();
+            prepared = validate_rechecked_session(&prepared, current_gdi, guide, target).unwrap();
+            assert_eq!(prepared.guide_mode.gdi_device_name, current_gdi);
+            assert_eq!(prepared.target_mode.gdi_device_name, current_gdi);
+        }
+    }
+
+    #[test]
+    fn rechecked_session_rejects_changed_mode_or_a_different_primary_display() {
+        let prepared = PreparedSession {
+            guide_mode: resolved("guide", 1280, 882),
+            target_mode: resolved("target", 1440, 1080),
+        };
+        let current_gdi = r"\\.\DISPLAY2";
+        let mut guide = prepared.guide_mode.clone();
+        let mut target = prepared.target_mode.clone();
+        guide.gdi_device_name = current_gdi.to_string();
+        target.gdi_device_name = current_gdi.to_string();
+        for field in [
+            "mode_id",
+            "width",
+            "depth",
+            "frequency",
+            "refresh",
+            "vendor",
+            "display",
+        ] {
+            let mut changed = target.clone();
+            match field {
+                "mode_id" => changed.mode_id = "different-target".to_string(),
+                "width" => changed.display_mode.width = 1280,
+                "depth" => changed.display_mode.bits_per_pixel = 16,
+                "frequency" => changed.display_mode.display_frequency = 144,
+                "refresh" => changed.refresh_numerator = 239,
+                "vendor" => changed.vendor = GpuVendor::Amd,
+                "display" => changed.gdi_device_name = prepared.target_mode.gdi_device_name.clone(),
+                _ => unreachable!(),
+            }
+            assert!(
+                validate_rechecked_session(&prepared, current_gdi, guide.clone(), changed).is_err(),
+                "{field}"
+            );
+        }
+        assert!(validate_rechecked_session(
+            &prepared,
+            current_gdi,
+            prepared.guide_mode.clone(),
+            prepared.target_mode.clone(),
+        )
+        .is_err());
     }
 
     #[test]
