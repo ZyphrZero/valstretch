@@ -488,6 +488,18 @@ scripts\release.cmd -Jobs 1
 target\dist\valstretch.exe
 ```
 
+加壳发布包：
+
+```cmd
+scripts\release.cmd -Pack
+```
+
+加壳发布使用：
+
+```text
+target\dist\valstretch.vmp.exe
+```
+
 包内文件名始终为：
 
 ```text
@@ -520,9 +532,27 @@ dist\valstretch-<version>-windows-x64.zip
 dist\SHA256SUMS.txt
 ```
 
-发布工作流调用 `release.cmd` 构建 `target\dist\valstretch.exe`。发布包校验只允许主程序 `valstretch.exe`，不会把 `display-probe.exe` 放入 ZIP。构建产物同时上传为 Actions artifact；工作流使用内置 `GITHUB_TOKEN` 创建或更新 GitHub Release，并上传 ZIP 与校验文件，不需要额外保存长期访问令牌。
+发布工作流调用 `release.cmd` 时不会传入 `-Pack`，因此 ZIP 中发布的是 `target\dist\valstretch.exe`，即未经过 VMProtect 的普通构建。发布包校验只允许主程序 `valstretch.exe`，不会把 `display-probe.exe` 放入 ZIP。构建产物同时上传为 Actions artifact；工作流使用内置 `GITHUB_TOKEN` 创建或更新 GitHub Release，并上传 ZIP 与校验文件，不需要额外保存长期访问令牌。
 
 也可以在 Actions 页面手动运行 `Windows Release`，填写与 `Cargo.toml` 完全一致的 Tag，例如当前版本使用 `v0.5.5`，并选择 Draft / Prerelease。若该 Tag 尚不存在，Release 步骤会把它创建在本次手动运行所选提交上；若 Tag 已存在，工作流会切换到该 Tag 的提交重新构建，并创建 Release 或覆盖已有 Release 的资产，避免发布内容与 Tag 指向的源码不一致。预发布版本使用与 package version 一致的 Tag（例如 package version 为 `0.5.5-rc.1` 时使用 `v0.5.5-rc.1`），并会自动标记为 prerelease。
+
+## VMProtect 发布注意事项
+
+`-Pack` 不会调用 VMProtect，也不会调用 UPX。它只负责把已经生成好的 `target\dist\valstretch.vmp.exe` 复制进发布包，并在包内命名为 `valstretch.exe`。
+
+建议流程：
+
+```text
+cargo build --profile dist
+  -> VMProtect 生成 target\dist\valstretch.vmp.exe
+  -> 测试 target\dist\valstretch.vmp.exe
+  -> release.cmd -Pack
+  -> 解压 dist zip 并测试包内 valstretch.exe
+```
+
+如果 VMProtect 已启用“压缩输出的文件”，不要再使用 UPX 二次压缩。
+
+不建议保护 GUI 入口、Slint runtime、窗口回调、托盘回调、Win32 消息过程等框架和系统回调路径。优先保护小而稳定的核心判断或关键逻辑函数。
 
 ## 拉伸实现说明
 
@@ -587,4 +617,5 @@ monitor_auto_region          # 历史兼容字段；自动路线不再读取
 
 - 本工具针对 Windows。
 - 发布包不要附带开发文档或内部说明。
-- 源码、技术文档和发布流程同步维护；README 面向普通用户，技术细节统一放在 `docs/`。
+- 默认不公开源码，不在 README 中暴露内部结构和实现细节。
+- README 面向普通用户，技术细节统一放在 `docs/`。

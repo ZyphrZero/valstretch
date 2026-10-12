@@ -3,7 +3,7 @@
 
 详细的开发、构建、发布与实现细节放在 `docs/`（本文件只收录开发约束与关键坑，展开内容查那里）：
 
-- [`docs/technical.md`](docs/technical.md) — 完整技术文档，涵盖：项目定位 / 目录结构 / 核心模块职责（`config`·`display`·`process`·`monitor`·`scaling`·`performance`·`settings`·`i18n`·`main`·`tray_win`）/ 配置处理（`.valbak` 备份与幂等改写）/ 自动模式监控流程 / NVIDIA 缩放模式覆盖 / Windows 性能优化即时写入 / 日常 `release` 与最终 `dist` 构建 / 跨平台 `cargo check` / 发布脚本 `scripts\release.cmd`（含 `-Jobs`）/ `%APPDATA%\valstretch\settings.json` 设置文件。
+- [`docs/technical.md`](docs/technical.md) — 完整技术文档，涵盖：项目定位 / 目录结构 / 核心模块职责（`config`·`display`·`process`·`monitor`·`scaling`·`performance`·`settings`·`i18n`·`main`·`tray_win`）/ 配置处理（`.valbak` 备份与幂等改写）/ 自动模式监控流程 / NVIDIA 缩放模式覆盖 / Windows 性能优化即时写入 / 日常 `release` 与最终 `dist` 构建 / 跨平台 `cargo check` / 发布脚本 `scripts\release.cmd`（含 `-Pack` / `-Jobs`）/ VMProtect 发布注意事项 / `%APPDATA%\valstretch\settings.json` 设置文件。
 - 根目录 `README.md` 面向普通用户，与上述文档分工不同：改用户向文案看 README，改实现细节看 `docs/`。
 
 ## 项目规则（最高优先级）
@@ -35,7 +35,7 @@ cargo check --target x86_64-pc-windows-gnu # Linux/WSL 类型检查（需先 rus
 
 - 本 package 除 `valstretch` 外还有 Cargo 自动从 `src/bin/*.rs` 发现的 `display-probe` 二进制 target。未指定 `--bin` 的 `cargo build` 会构建所有适用的二进制，因此会在对应的 `target/<profile>/` 下同时生成 `display-probe.exe`；`default-run = "valstretch"` 只决定裸 `cargo run` 启动哪个程序，不限制 `cargo build`。`display-probe.exe` 是只读的显示身份诊断工具，以 JSON 输出活动显示路径、Monitor PnP 与 NVIDIA 映射，不会修改系统，也不是主程序的运行时依赖。只需正式主程序时必须显式使用 `--bin valstretch`。
 - `[profile.release]` 为日常验证优化：关闭 LTO、8 个 codegen unit、开启增量编译；`[profile.dist]` 才是发布配置：fat LTO、单 codegen unit、关闭增量编译。需降低编译并行压力时给 Cargo 加 `--jobs 1`。
-- `scripts\release.cmd` 始终构建 `dist` profile，并从 `target\dist` 打包；构建阶段未指定 `--bin`，所以会顺带构建上述辅助工具，但发布包只收录 `valstretch.exe`。`-Jobs N` 同时传给测试和构建，`0` / 省略表示 Cargo 默认并行度。CMD 入口检查 Cargo、ZIP 和 SHA-256 工具的退出码，不得失败后继续打包旧 exe。
+- `scripts\release.cmd` 始终构建 `dist` profile，并从 `target\dist` 打包；构建阶段未指定 `--bin`，所以会顺带构建上述辅助工具，但发布包只收录 `valstretch.exe`。`-Jobs N` 同时传给测试和构建，`0` / 省略表示 Cargo 默认并行度。`-Pack` 期待 `target\dist\valstretch.vmp.exe`。CMD 入口检查 Cargo、ZIP 和 SHA-256 工具的退出码，不得失败后继续打包旧 exe。
 - 在 Linux/WSL 上直接 `cargo build`（带 GUI）会因 `fontconfig`（slint 依赖）失败。用 `--no-default-features --lib` 或交叉 `check` 绕过；`RUST_FONTCONFIG_DLOPEN=1` 对当前 slint 版本无效，不要用它。
 - `cargo test --no-default-features --lib` 覆盖 `config.rs` 的 ini/区服定位/国服目录搜索、`process.rs` 的区服判定、`monitor.rs` 的选路与恢复、`settings.rs` 的严格 schema/校验/原子保存、`i18n.rs` 的 key 对齐/插值。
 

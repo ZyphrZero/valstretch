@@ -3595,6 +3595,15 @@ export component AppWindow inherits Window {
                     Text { text: root.t("disclaimer.promise_title"); color: Theme.accent; font-size: Theme.fs-body; font-weight: 700; font-family: Theme.font-family; }
                     DisclaimerBodyText { body-text: root.t("disclaimer.promise_body"); }
 
+                    disclaimer-ace := Rectangle {
+                        width: 100%;
+                        height: 28px;
+                        DisclaimerLinkRow { label: root.t("disclaimer.ace_killer_label"); hovered: disclaimer-ace-touch.has-hover; }
+                        disclaimer-ace-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-url("https://github.com/ZyphrZero/ACE-KILLER"); }
+                        }
+                    }
                 }
             }
 

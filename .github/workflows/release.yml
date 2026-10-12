@@ -112,7 +112,7 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Build and package dist profile
+      - name: Build and package unprotected dist profile
         run: cmd /c scripts\release.cmd -SkipTests -Jobs 2
 
       - name: Verify release package

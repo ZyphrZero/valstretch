@@ -89,6 +89,8 @@ This project exists purely for personal need. I like the 4:3 ratio, so I built t
 
 The tool is free, cloud-free, account-free, and telemetry-free — fully local.
 
+The project is closed-source for now; whether it goes open-source later is to be determined.
+
 ## FAQ
 
 ### Still seeing black bars?

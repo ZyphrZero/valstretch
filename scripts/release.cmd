@@ -2,6 +2,7 @@
 setlocal EnableExtensions EnableDelayedExpansion
 
 set "SKIP_TESTS=0"
+set "PACK=0"
 set "JOBS=0"
 set "EXIT_CODE=0"
 set "PUSHED=0"
@@ -14,6 +15,11 @@ for %%I in ("%~dp0..") do set "REPO_ROOT=%%~fI"
 if "%~1"=="" goto args_done
 if /I "%~1"=="-SkipTests" (
     set "SKIP_TESTS=1"
+    shift
+    goto parse_args
+)
+if /I "%~1"=="-Pack" (
+    set "PACK=1"
     shift
     goto parse_args
 )
@@ -51,7 +57,8 @@ for %%I in ("%WORK_DIR%\..") do set "STAGING_DIR=%%~fI"
 set "ZIP_PATH=%DIST_DIR%\%PACKAGE_NAME%.zip"
 set "CHECKSUMS_PATH=%DIST_DIR%\SHA256SUMS.txt"
 set "PLAIN_EXE=%REPO_ROOT%\target\dist\valstretch.exe"
-set "EXE_SOURCE=%PLAIN_EXE%"
+set "PACKED_EXE=%REPO_ROOT%\target\dist\valstretch.vmp.exe"
+if "%PACK%"=="1" (set "EXE_SOURCE=%PACKED_EXE%") else (set "EXE_SOURCE=%PLAIN_EXE%")
 set "EXE_DEST=%WORK_DIR%\valstretch.exe"
 
 where.exe cargo.exe >nul 2>&1
@@ -109,7 +116,12 @@ if errorlevel 1 (
 )
 
 if not exist "%EXE_SOURCE%" (
-    echo Release executable not found: %EXE_SOURCE%
+    if "%PACK%"=="1" (
+        echo Packed release expects: %PACKED_EXE%
+        echo Build and protect the executable first, then run release.cmd -Pack.
+    ) else (
+        echo Release executable not found: %EXE_SOURCE%
+    )
     set "EXIT_CODE=1"
     goto cleanup
 )
@@ -194,11 +206,11 @@ echo -Jobs requires an integer in the range 0..256.
 goto usage_error
 
 :usage
-echo Usage: scripts\release.cmd [-SkipTests] [-Jobs N]
+echo Usage: scripts\release.cmd [-SkipTests] [-Pack] [-Jobs N]
 exit /B 0
 
 :usage_error
-echo Usage: scripts\release.cmd [-SkipTests] [-Jobs N]
+echo Usage: scripts\release.cmd [-SkipTests] [-Pack] [-Jobs N]
 exit /B 2
 
 :cleanup
