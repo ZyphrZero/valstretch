@@ -125,8 +125,13 @@ pub fn run_recovery_watchdog(parent_pid: u32, transaction_id: &str) -> Result<()
 }
 
 fn restore_journal_at_path(path: &Path, journal: &mut LegacyRouteJournal) -> Result<Res> {
+    let _diagnostic_scope = crate::diagnostics::transaction(&journal.transaction_id);
     let mut ops = SystemLegacyRecoveryOps;
-    restore_journal_with_ops(path, journal, &mut ops)
+    crate::diagnostics::observe(
+        "legacy_pending_restore",
+        serde_json::json!({"journal":journal}),
+        || restore_journal_with_ops(path, journal, &mut ops),
+    )
 }
 
 trait LegacyRecoveryOps {

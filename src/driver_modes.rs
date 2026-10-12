@@ -752,6 +752,10 @@ fn create_primary_modes_impl(requests: &[CustomModeRequest]) -> Result<CreateMod
     let mut registry = load_registry_from_path(&registry_path)?;
     validate_registry(&registry)?;
     let registry_target = session.registry_target();
+    crate::diagnostics::record(
+        "mode_registry_before_enumeration",
+        serde_json::json!({"target":registry_target,"registry":registry}),
+    );
     let existing = session.enumerate_modes()?;
     reconcile_registry(&mut registry, &registry_target, &existing, &available);
 
@@ -1193,10 +1197,27 @@ fn catalog_for_session(session: &mut PrimarySession) -> Result<DriverModeCatalog
     let mut registry = load_registry_from_path(&registry_path)?;
     validate_registry(&registry)?;
     let registry_target = session.registry_target();
+    crate::diagnostics::record(
+        "mode_registry_before_enumeration",
+        serde_json::json!({"target":registry_target,"registry":registry}),
+    );
     let mut modes = session.enumerate_modes()?;
     restore_nvidia_backends(&registry, &registry_target, &mut modes);
     let available = display::enumerate_display_modes(&session.target.gdi_device_name)?;
+    // Capture exact timings and ownership before reconciliation can discard stale entries.
+    let before = registry.clone();
     let changed = reconcile_registry(&mut registry, &registry_target, &modes, &available);
+    crate::diagnostics::record(
+        "mode_catalog_observed",
+        serde_json::json!({
+            "target": registry_target,
+            "registry_before": before,
+            "driver_modes": modes.iter().map(BackendMode::identity).collect::<Vec<_>>(),
+            "windows_modes": available,
+            "registry_after": registry,
+            "reconciled": changed,
+        }),
+    );
     if changed {
         save_registry_to_path(&registry_path, &registry)?;
     }

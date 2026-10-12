@@ -362,6 +362,7 @@ mod win {
             match selection {
                 Ok((index, value)) => {
                     let candidate = &candidates[index];
+                    crate::diagnostics::driver_component_loaded(capability, &candidate.path);
                     log::debug!(
                         "已从{}加载满足{}能力的 nvcpl.dll: {}",
                         candidate.origin,

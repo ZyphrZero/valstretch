@@ -433,6 +433,8 @@ export component AppWindow inherits Window {
     in property <string> current-res: root.t("status.unknown");
     in property <string> original-res: root.t("status.unknown");
     in-out property <string> log-text;
+    in-out property <bool> diagnostics-exporting: false;
+    callback export-diagnostics();
     in property <[string]> ini-files;
     in property <bool> config-ready-cn: false;
     in property <bool> config-ready-intl: false;
@@ -3050,6 +3052,19 @@ export component AppWindow inherits Window {
                                 if root.show-log: SelectableLogView {
                                     height: 130px;
                                     text: root.log-text;
+                                }
+                                Text {
+                                    text: root.t("diagnostics.description");
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-small;
+                                    font-family: Theme.font-family;
+                                    wrap: word-wrap;
+                                }
+                                ActionButton {
+                                    text: root.diagnostics-exporting ? root.t("diagnostics.exporting") : root.t("diagnostics.export");
+                                    enabled: !root.diagnostics-exporting;
+                                    btn-height: 30px;
+                                    clicked => { root.export-diagnostics(); }
                                 }
                             }
                         }

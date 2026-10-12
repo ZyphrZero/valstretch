@@ -128,12 +128,20 @@ pub fn process_is_elevated() -> Result<bool> {
 ///
 /// 不使用 `CM_DISABLE_PERSIST`；重启系统不会主动保持本次禁用状态。
 pub fn disable_monitor(instance_id: &str, timeout: Duration) -> Result<MonitorDeviceState> {
-    imp::disable_monitor(instance_id, timeout)
+    crate::diagnostics::observe(
+        "disable_monitor_verified",
+        serde_json::json!({"instance_id": instance_id, "timeout_ms":timeout.as_millis()}),
+        || imp::disable_monitor(instance_id, timeout),
+    )
 }
 
 /// 启用同一 Monitor devnode，并等待它重新进入 started 状态。
 pub fn enable_monitor(instance_id: &str, timeout: Duration) -> Result<MonitorDeviceState> {
-    imp::enable_monitor(instance_id, timeout)
+    crate::diagnostics::observe(
+        "enable_monitor_verified",
+        serde_json::json!({"instance_id": instance_id, "timeout_ms":timeout.as_millis()}),
+        || imp::enable_monitor(instance_id, timeout),
+    )
 }
 
 /// 将事务前的 Monitor 状态与当前 present devnode 快照对齐。
@@ -319,6 +327,10 @@ mod imp {
         unsafe {
             let located = locate_monitor(instance_id)?;
             let result = CM_Disable_DevNode(located.device_info.DevInst, CM_DISABLE_UI_NOT_OK);
+            crate::diagnostics::record(
+                "monitor_api_return",
+                serde_json::json!({"api":"CM_Disable_DevNode","instance_id":instance_id,"code":result.0}),
+            );
             if result == CR_NEED_RESTART {
                 bail!("禁用 Monitor {instance_id} 需要重启，已拒绝进入新路线");
             }
@@ -342,6 +354,10 @@ mod imp {
         unsafe {
             let located = locate_monitor(instance_id)?;
             let result = CM_Enable_DevNode(located.device_info.DevInst, 0);
+            crate::diagnostics::record(
+                "monitor_api_return",
+                serde_json::json!({"api":"CM_Enable_DevNode","instance_id":instance_id,"code":result.0}),
+            );
             if result == CR_NEED_RESTART {
                 bail!("启用 Monitor {instance_id} 需要重启，自动恢复未完成");
             }

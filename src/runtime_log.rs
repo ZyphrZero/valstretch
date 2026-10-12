@@ -64,6 +64,7 @@ impl Log for RuntimeLogger {
         }
 
         self.terminal.log(record);
+        crate::diagnostics::runtime_log(record.level(), record.target(), record.args().to_string());
         if let Err(error) = self
             .file
             .lock()

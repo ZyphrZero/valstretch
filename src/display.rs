@@ -385,6 +385,10 @@ mod imp {
                 snapshot.gdi_device_name
             )
         })?;
+        crate::diagnostics::record(
+            "display_restore_initial_readback",
+            serde_json::json!({"expected":snapshot,"actual":current}),
+        );
         if snapshot.matches_restore_target(&current) {
             log::info!(
                 "{} 当前显示模式已经与事务前状态一致，无需重复提交恢复",
@@ -456,6 +460,10 @@ mod imp {
         }
 
         let actual = get_display_mode(&snapshot.gdi_device_name)?;
+        crate::diagnostics::record(
+            "display_restore_readback",
+            serde_json::json!({"expected":snapshot,"actual":actual}),
+        );
         if !snapshot.matches_restore_target(&actual) {
             bail!(
                 "显示模式恢复后验证不一致: expected={snapshot:?}, actual={actual:?}。请在 Windows“设置 > 系统 > 显示”中为 {} 手动恢复到 {}x{} {}bpp @{}Hz，并检查显示器排列和方向；确认目标模式可用后，重新启动 ValStretch 以重试事务恢复",
@@ -488,6 +496,10 @@ mod imp {
             None,
             CDS_TYPE(0),
             None,
+        );
+        crate::diagnostics::record(
+            "display_api_return",
+            serde_json::json!({"api":"ChangeDisplaySettingsExW","code":result.0,"width":width,"height":height}),
         );
         if result == DISP_CHANGE_SUCCESSFUL {
             Ok(())
@@ -597,10 +609,48 @@ mod imp {
 }
 
 pub use imp::{
-    enumerate_display_modes, get_current_resolution, get_display_mode, restore_display_mode,
-    set_display_mode_for_device, set_resolution, set_resolution_for_device,
+    enumerate_display_modes, get_current_resolution, get_display_mode,
     validate_display_mode_for_device,
 };
+
+pub fn set_display_mode_for_device(
+    gdi_device_name: &str,
+    mode: AvailableDisplayMode,
+) -> Result<DisplayModeSnapshot> {
+    crate::diagnostics::observe(
+        "set_display_mode_verified",
+        serde_json::json!({"gdi_device_name":gdi_device_name,"requested":mode}),
+        || imp::set_display_mode_for_device(gdi_device_name, mode),
+    )
+}
+
+pub fn restore_display_mode(snapshot: &DisplayModeSnapshot) -> Result<()> {
+    crate::diagnostics::observe(
+        "restore_display_mode_verified",
+        serde_json::json!({"requested":snapshot}),
+        || imp::restore_display_mode(snapshot),
+    )
+}
+
+pub fn set_resolution(width: u32, height: u32) -> Result<()> {
+    crate::diagnostics::observe(
+        "set_resolution_api_result",
+        serde_json::json!({"width":width,"height":height}),
+        || imp::set_resolution(width, height),
+    )
+}
+
+pub fn set_resolution_for_device(
+    gdi_device_name: &str,
+    width: u32,
+    height: u32,
+) -> Result<DisplayModeSnapshot> {
+    crate::diagnostics::observe(
+        "set_resolution_for_device_verified",
+        serde_json::json!({"gdi_device_name":gdi_device_name,"width":width,"height":height}),
+        || imp::set_resolution_for_device(gdi_device_name, width, height),
+    )
+}
 
 #[cfg(test)]
 mod tests {

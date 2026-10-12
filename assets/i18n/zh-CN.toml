@@ -455,3 +455,8 @@ absolute_path = "{0} 必须为空或绝对路径，当前值: {1}"
 auto_mode_requires_region_path = "auto_mode 为 true 时至少需要一个区服路径不为空"
 monitor_auto_mode_requires_target = "尚未设置自动目标。请先创建需要的拉伸分辨率，再在“可应用分辨率”列表中点击“设为目标”；1280×882 是引导分辨率。"
 startup_minimized_requires_startup = "startup_minimized_to_tray 为 true 时 launch_at_startup 必须为 true"
+[diagnostics]
+export = "导出诊断报告"
+exporting = "正在生成报告…"
+description = "自动保留操作过程、显示器状态及驱动变化。遇到问题后导出报告交给开发者；报告仅保存在本机。"
+exported = "诊断报告已保存：{0}。采集提示 {1} 项，详情见压缩包内说明；请将报告与问题发生时间、操作步骤一起交给开发者。"

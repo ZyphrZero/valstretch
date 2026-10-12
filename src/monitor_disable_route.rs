@@ -168,6 +168,7 @@ pub fn disable_all_monitors() -> Result<ActiveMonitorDisableRoute> {
         phase: MonitorDisablePhase::Prepared,
         monitors,
     };
+    let _diagnostic_scope = crate::diagnostics::transaction(&journal.transaction_id);
     save_journal_to_path(&path, &journal)?;
 
     let apply_result =
@@ -236,6 +237,15 @@ fn restore_journal(journal: &mut MonitorDisableJournal) -> Result<()> {
 }
 
 fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableJournal) -> Result<()> {
+    let _diagnostic_scope = crate::diagnostics::transaction(&journal.transaction_id);
+    crate::diagnostics::observe(
+        "manual_monitor_restore",
+        serde_json::json!({"journal":journal}),
+        || restore_journal_inner(path, journal),
+    )
+}
+
+fn restore_journal_inner(path: &Path, journal: &mut MonitorDisableJournal) -> Result<()> {
     let mut errors = Vec::new();
     journal.phase = MonitorDisablePhase::Restoring;
     if let Err(error) = save_journal_to_path(path, journal) {

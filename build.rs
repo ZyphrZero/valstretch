@@ -15,6 +15,7 @@ const TRANSLATION_RESOURCES: &[(&str, &str)] = &[
 ];
 
 fn main() {
+    build_identity();
     let translations = verify_translations();
     generate_translation_tables(&translations);
     slint_build::compile("ui/app-window.slint").expect("Slint 界面编译失败");
@@ -29,6 +30,52 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/logo/valorant.ico");
     for (_, path) in TRANSLATION_RESOURCES {
         println!("cargo:rerun-if-changed={path}");
+    }
+}
+
+fn build_identity() {
+    fn git(args: &[&str]) -> Option<String> {
+        let output = std::process::Command::new("git").args(args).output().ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+    // Source archives may have no Git metadata; report that explicitly in diagnostics.
+    let commit = git(&["rev-parse", "HEAD"]);
+    let dirty = git(&["status", "--porcelain", "--untracked-files=normal"])
+        .map(|status| (!status.is_empty()).to_string());
+    println!(
+        "cargo:rustc-env=VALSTRETCH_GIT_COMMIT={}",
+        commit.as_deref().unwrap_or("unavailable")
+    );
+    println!(
+        "cargo:rustc-env=VALSTRETCH_BUILD_DIRTY={}",
+        dirty.as_deref().unwrap_or("unavailable")
+    );
+    println!(
+        "cargo:rustc-env=VALSTRETCH_BUILD_TARGET={}",
+        std::env::var("TARGET").expect("Cargo TARGET")
+    );
+    for path in [
+        "src",
+        "ui",
+        "assets",
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    for name in ["HEAD", "index", "packed-refs"] {
+        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        if let Some(path) = git(&["rev-parse", "--git-path", &reference]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
     }
 }
 

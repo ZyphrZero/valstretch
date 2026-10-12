@@ -457,3 +457,8 @@ absolute_path = "{0} は空または絶対パスである必要があります�
 auto_mode_requires_region_path = "auto_mode を有効にするには、少なくとも1つのリージョンパスが必要です。"
 monitor_auto_mode_requires_target = "モニター無効化自動モードには、明示的に選択された安定モード ID が必要です。"
 startup_minimized_requires_startup = "startup_minimized_to_tray を有効にするには、launch_at_startup が true である必要があります。"
+[diagnostics]
+export = "診断レポートを出力"
+exporting = "レポートを作成中…"
+description = "操作、モニター状態、ドライバーの変更をローカルに記録します。問題発生後にレポートを開発者へ共有できます。"
+exported = "保存先：{0}。収集に関する注意：{1} 件。詳細はレポート内の説明を確認し、発生時刻と操作手順とともに開発者へ共有してください。"

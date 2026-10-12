@@ -205,7 +205,7 @@ impl Drop for MonitorDisableAuto {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 struct PreparedSession {
     guide_mode: ResolvedDriverMode,
     target_mode: ResolvedDriverMode,
@@ -267,6 +267,15 @@ fn validate_runtime_config(cfg: &MonitorDisableAutoConfig) -> Result<()> {
 }
 
 fn prepare_session(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
+    crate::diagnostics::checkpoint("auto_preflight", false);
+    crate::diagnostics::observe(
+        "auto_preflight",
+        serde_json::json!({"target_mode_id":cfg.target_mode_id,"guide_delay_ms":cfg.guide_delay.as_millis(),"modify_cfg":cfg.modify_cfg}),
+        || prepare_session_inner(cfg),
+    )
+}
+
+fn prepare_session_inner(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSession> {
     if !monitor_device::process_is_elevated()? {
         bail!("禁用 Monitor 自动路线需要管理员权限；请以管理员身份重新启动 ValStretch 后再开启自动模式");
     }
@@ -523,6 +532,15 @@ fn run_loop<F>(
             }
 
             let cycle = active.take().expect("active cycle was just checked");
+            {
+                let _scope = crate::diagnostics::transaction(&cycle.transaction_id);
+                crate::diagnostics::record(
+                    "auto_restore_trigger",
+                    serde_json::json!({
+                        "game_pid":cycle.pid,"confirmed_game_exit":confirmed_game_exit,"stop_requested":stop.load(Ordering::SeqCst),
+                    }),
+                );
+            }
             emit_phase(
                 &callback,
                 MonitorDisableAutoPhase::Restoring,
@@ -690,6 +708,13 @@ fn run_loop<F>(
     }
 
     if let Some(cycle) = active {
+        {
+            let _scope = crate::diagnostics::transaction(&cycle.transaction_id);
+            crate::diagnostics::record(
+                "auto_restore_trigger",
+                serde_json::json!({"reason":"auto_stopped","game_pid":cycle.pid}),
+            );
+        }
         emit_phase(
             &callback,
             MonitorDisableAutoPhase::Restoring,
@@ -761,6 +786,9 @@ fn begin_cycle<F>(
 where
     F: Fn(MonitorDisableAutoEvent),
 {
+    let diagnostic_transaction_id = transaction_id();
+    let _diagnostic_scope = crate::diagnostics::transaction(&diagnostic_transaction_id);
+    crate::diagnostics::checkpoint("before_auto_apply", false);
     let original = display::get_display_mode(&prepared.target_mode.gdi_device_name)
         .map_err(BeginCycleError::Recovered)?;
     let monitors = monitor_device::enumerate_present_monitors()
@@ -779,7 +807,7 @@ where
     }
     let mut journal = MonitorDisableAutoJournal {
         schema_version: JOURNAL_SCHEMA_VERSION,
-        transaction_id: transaction_id(),
+        transaction_id: diagnostic_transaction_id,
         phase: MonitorAutoTransactionPhase::Prepared,
         game_pid: process.pid,
         monitors,
@@ -796,7 +824,11 @@ where
     let mut ops = SystemTransactionOps;
     let apply_result = {
         let _guard = auto_transaction_guard().map_err(BeginCycleError::Recovered)?;
-        apply_external_state(
+        let operation = crate::diagnostics::Operation::begin(
+            "auto_apply",
+            serde_json::json!({"journal":journal}),
+        );
+        let result = apply_external_state(
             &mut journal,
             &mut ops,
             guide_delay,
@@ -827,9 +859,22 @@ where
                 if let Some(phase) = ui_phase {
                     emit_phase(callback, phase, Some(process.pid));
                 }
-                save_journal_to_path(&path, journal)
+                save_journal_to_path(&path, journal)?;
+                if matches!(
+                    phase,
+                    MonitorAutoTransactionPhase::MonitorsDisabled
+                        | MonitorAutoTransactionPhase::Active
+                ) {
+                    crate::diagnostics::display_checkpoint(
+                        &format!("{phase:?}"),
+                        &journal.target_mode.gdi_device_name,
+                    );
+                }
+                Ok(())
             },
-        )
+        );
+        operation.finish(&result);
+        result
     };
 
     let composition_warning = match apply_result {
@@ -872,6 +917,10 @@ fn emit_phase<F>(callback: &F, phase: MonitorDisableAutoPhase, pid: Option<u32>)
 where
     F: Fn(MonitorDisableAutoEvent),
 {
+    crate::diagnostics::record(
+        "auto_phase",
+        serde_json::json!({"phase":format!("{phase:?}"),"game_pid":pid}),
+    );
     callback(MonitorDisableAutoEvent::Phase { phase, pid });
 }
 
@@ -912,13 +961,24 @@ impl TransactionOps for SystemTransactionOps {
         pid: u32,
         should_abort: &mut dyn FnMut() -> bool,
     ) -> Result<()> {
-        process::wait_for_process_window_ready(
+        let operation = crate::diagnostics::Operation::begin(
+            "wait_game_window",
+            serde_json::json!({"game_pid":pid}),
+        );
+        let result = process::wait_for_process_window_ready(
             pid,
             GAME_WINDOW_READY_TIMEOUT,
             GAME_WINDOW_POLL_INTERVAL,
             GAME_WINDOW_STABLE_SAMPLES,
             should_abort,
-        )?;
+        );
+        operation.finish(
+            &result
+                .as_ref()
+                .map(|value| format!("{value:?}"))
+                .map_err(|error| anyhow!("{error:#}")),
+        );
+        result?;
         Ok(())
     }
 
@@ -960,6 +1020,10 @@ impl TransactionOps for SystemTransactionOps {
             )),
         };
         let actual = display::get_display_mode(&mode.gdi_device_name)?;
+        crate::diagnostics::record(
+            "guide_window_readback",
+            serde_json::json!({"game_pid":pid,"requested":mode,"actual":actual,"composition_warning":composition_warning}),
+        );
         if actual.width != mode.display_mode.width
             || actual.height != mode.display_mode.height
             || actual.bits_per_pixel != mode.display_mode.bits_per_pixel
@@ -1110,6 +1174,10 @@ where
     P: FnMut(MonitorAutoTransactionPhase, &MonitorDisableAutoJournal) -> Result<()>,
 {
     journal.phase = phase;
+    crate::diagnostics::record(
+        "auto_transaction_phase",
+        serde_json::json!({"phase":phase,"game_pid":journal.game_pid}),
+    );
     persist(phase, journal)
 }
 
@@ -1284,6 +1352,18 @@ fn restore_transaction_if(transaction_id: &str) -> Result<()> {
 }
 
 fn restore_journal_at_path(path: &Path, journal: &mut MonitorDisableAutoJournal) -> Result<()> {
+    let _diagnostic_scope = crate::diagnostics::transaction(&journal.transaction_id);
+    let operation = crate::diagnostics::Operation::begin(
+        "auto_restore_verified",
+        serde_json::json!({"journal":journal}),
+    );
+    let result = restore_journal_inner(path, journal);
+    operation.finish(&result);
+    crate::diagnostics::checkpoint("after_auto_restore", result.is_ok());
+    result
+}
+
+fn restore_journal_inner(path: &Path, journal: &mut MonitorDisableAutoJournal) -> Result<()> {
     let _guard = auto_transaction_guard()?;
     if let Some(current) = load_journal_from_path(path)? {
         if current.transaction_id != journal.transaction_id {

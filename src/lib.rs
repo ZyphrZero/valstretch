@@ -15,6 +15,7 @@ pub mod atomic_file;
 pub mod autostart;
 pub mod config;
 pub mod custom_resolution;
+pub mod diagnostics;
 pub mod display;
 pub mod display_target;
 pub mod driver_mode_hotkeys;

@@ -457,3 +457,8 @@ absolute_path = "{0} must be empty or an absolute path. Current value: {1}"
 auto_mode_requires_region_path = "auto_mode requires at least one region path."
 monitor_auto_mode_requires_target = "Disable-monitor auto mode requires an explicitly selected stable mode ID."
 startup_minimized_requires_startup = "startup_minimized_to_tray requires launch_at_startup to be true."
+[diagnostics]
+export = "Export diagnostics"
+exporting = "Creating report…"
+description = "Records operations, displays and driver changes locally. Export a report for the developer after an issue."
+exported = "Report saved: {0}. Collection notices: {1}; see the report for details. Share it with the developer along with the issue time and steps."

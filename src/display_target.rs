@@ -181,6 +181,25 @@ pub fn probe_active_display_targets() -> Result<Vec<DisplayTargetProbe>> {
     imp::probe_active_display_targets()
 }
 
+/// Diagnostic consumers retain other displays when one path cannot be resolved.
+/// This report is never used to select a target for a display write.
+#[derive(Debug, Serialize)]
+pub struct DiagnosticDisplayProbe {
+    pub targets: Vec<DisplayTargetProbe>,
+    pub errors: Vec<String>,
+}
+
+pub fn probe_diagnostic_display_targets() -> Result<DiagnosticDisplayProbe> {
+    #[cfg(windows)]
+    {
+        imp::probe_diagnostic_display_targets()
+    }
+    #[cfg(not(windows))]
+    {
+        bail!("显示拓扑诊断仅支持 Windows")
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{
@@ -229,6 +248,14 @@ mod imp {
     }
 
     pub(super) fn probe_active_display_targets() -> Result<Vec<DisplayTargetProbe>> {
+        let report = probe_diagnostic_display_targets()?;
+        if !report.errors.is_empty() {
+            bail!(report.errors.join("\n"));
+        }
+        Ok(report.targets)
+    }
+
+    pub(super) fn probe_diagnostic_display_targets() -> Result<super::DiagnosticDisplayProbe> {
         unsafe {
             let monitor_devices = enumerate_monitor_devices()?;
             let (paths, _modes) = query_active_display_paths()?;
@@ -236,69 +263,85 @@ mod imp {
             let nvapi = NvApi::load().map_err(|error| format!("{error:#}"));
 
             let mut probes = Vec::with_capacity(paths.len());
+            let mut errors = Vec::new();
             for path in paths {
-                let source = source_device_name(&path)?;
-                let target = target_device_name(&path)?;
-                let ccd_adapter = adapter_device_name(path.sourceInfo.adapterId)?;
-                let gdi_device_name = wide_to_string(&source.viewGdiDeviceName);
-                if gdi_device_name.is_empty() {
-                    bail!(
-                        "CCD source adapter={:#010x}:{:#010x} source_id={} 没有 GDI 设备名",
+                let probe = (|| -> Result<DisplayTargetProbe> {
+                    let source = source_device_name(&path)?;
+                    let target = target_device_name(&path)?;
+                    let ccd_adapter = adapter_device_name(path.sourceInfo.adapterId)?;
+                    let gdi_device_name = wide_to_string(&source.viewGdiDeviceName);
+                    if gdi_device_name.is_empty() {
+                        bail!(
+                            "CCD source adapter={:#010x}:{:#010x} source_id={} 没有 GDI 设备名",
+                            path.sourceInfo.adapterId.HighPart,
+                            path.sourceInfo.adapterId.LowPart,
+                            path.sourceInfo.id
+                        );
+                    }
+
+                    let (width, height, bits_per_pixel) = current_gdi_mode(&gdi_device_name)?;
+                    let monitor_device_path = wide_to_string(&target.monitorDevicePath);
+                    let adapter = match_exact_gdi_adapter(&gdi_device_name);
+                    let monitor = match_exact_monitor(&monitor_device_path, &monitor_devices);
+                    let nvidia_display_id = match &nvapi {
+                        Ok(api) => match CString::new(gdi_device_name.as_bytes()) {
+                            Ok(name) => api
+                                .display_id_by_name(&name)
+                                .map(ProbeMapping::Matched)
+                                .unwrap_or_else(|error| ProbeMapping::Failed(format!("{error:#}"))),
+                            Err(_) => ProbeMapping::Failed(format!(
+                                "GDI 设备名包含 NUL，无法传给 NVAPI: {gdi_device_name:?}"
+                            )),
+                        },
+                        Err(error) => ProbeMapping::Failed(error.clone()),
+                    };
+
+                    Ok(DisplayTargetProbe {
+                        gdi_device_name: gdi_device_name.clone(),
+                        adapter_device_path: wide_to_string(&ccd_adapter.adapterDevicePath),
+                        monitor_friendly_name: wide_to_string(&target.monitorFriendlyDeviceName),
+                        monitor_device_path,
+                        adapter_luid_high: path.sourceInfo.adapterId.HighPart,
+                        adapter_luid_low: path.sourceInfo.adapterId.LowPart,
+                        source_id: path.sourceInfo.id,
+                        target_id: path.targetInfo.id,
+                        is_primary: gdi_device_name.eq_ignore_ascii_case(&primary_gdi_name),
+                        target_available: path.targetInfo.targetAvailable.as_bool(),
+                        path_flags: path.flags,
+                        width,
+                        height,
+                        bits_per_pixel,
+                        refresh_rate: RationalRefreshRate {
+                            numerator: path.targetInfo.refreshRate.Numerator,
+                            denominator: path.targetInfo.refreshRate.Denominator,
+                        },
+                        output_technology: path.targetInfo.outputTechnology.0,
+                        rotation: path.targetInfo.rotation.0,
+                        scaling: path.targetInfo.scaling.0,
+                        adapter,
+                        monitor,
+                        nvidia_display_id,
+                    })
+                })();
+                match probe {
+                    Ok(probe) => probes.push(probe),
+                    Err(error) => errors.push(format!(
+                        "CCD adapter={}:{} source={} target={}: {error:#}",
                         path.sourceInfo.adapterId.HighPart,
                         path.sourceInfo.adapterId.LowPart,
-                        path.sourceInfo.id
-                    );
+                        path.sourceInfo.id,
+                        path.targetInfo.id
+                    )),
                 }
-
-                let (width, height, bits_per_pixel) = current_gdi_mode(&gdi_device_name)?;
-                let monitor_device_path = wide_to_string(&target.monitorDevicePath);
-                let adapter = match_exact_gdi_adapter(&gdi_device_name);
-                let monitor = match_exact_monitor(&monitor_device_path, &monitor_devices);
-                let nvidia_display_id = match &nvapi {
-                    Ok(api) => match CString::new(gdi_device_name.as_bytes()) {
-                        Ok(name) => api
-                            .display_id_by_name(&name)
-                            .map(ProbeMapping::Matched)
-                            .unwrap_or_else(|error| ProbeMapping::Failed(format!("{error:#}"))),
-                        Err(_) => ProbeMapping::Failed(format!(
-                            "GDI 设备名包含 NUL，无法传给 NVAPI: {gdi_device_name:?}"
-                        )),
-                    },
-                    Err(error) => ProbeMapping::Failed(error.clone()),
-                };
-
-                probes.push(DisplayTargetProbe {
-                    gdi_device_name: gdi_device_name.clone(),
-                    adapter_device_path: wide_to_string(&ccd_adapter.adapterDevicePath),
-                    monitor_friendly_name: wide_to_string(&target.monitorFriendlyDeviceName),
-                    monitor_device_path,
-                    adapter_luid_high: path.sourceInfo.adapterId.HighPart,
-                    adapter_luid_low: path.sourceInfo.adapterId.LowPart,
-                    source_id: path.sourceInfo.id,
-                    target_id: path.targetInfo.id,
-                    is_primary: gdi_device_name.eq_ignore_ascii_case(&primary_gdi_name),
-                    target_available: path.targetInfo.targetAvailable.as_bool(),
-                    path_flags: path.flags,
-                    width,
-                    height,
-                    bits_per_pixel,
-                    refresh_rate: RationalRefreshRate {
-                        numerator: path.targetInfo.refreshRate.Numerator,
-                        denominator: path.targetInfo.refreshRate.Denominator,
-                    },
-                    output_technology: path.targetInfo.outputTechnology.0,
-                    rotation: path.targetInfo.rotation.0,
-                    scaling: path.targetInfo.scaling.0,
-                    adapter,
-                    monitor,
-                    nvidia_display_id,
-                });
             }
 
-            if probes.is_empty() {
+            if probes.is_empty() && errors.is_empty() {
                 bail!("QueryDisplayConfig 没有返回活动显示路径");
             }
-            Ok(probes)
+            Ok(super::DiagnosticDisplayProbe {
+                targets: probes,
+                errors,
+            })
         }
     }
 

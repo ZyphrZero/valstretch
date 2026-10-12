@@ -457,3 +457,8 @@ absolute_path = "{0}은(는) 비어 있거나 절대 경로여야 합니다. 현
 auto_mode_requires_region_path = "auto_mode에는 하나 이상의 지역 경로가 필요합니다."
 monitor_auto_mode_requires_target = "Monitor 비활성화 자동 모드에는 명시적으로 선택된 안정적인 모드 ID가 필요합니다."
 startup_minimized_requires_startup = "startup_minimized_to_tray는 launch_at_startup이 true여야 합니다."
+[diagnostics]
+export = "진단 보고서 내보내기"
+exporting = "보고서 생성 중…"
+description = "작업, 모니터 상태 및 드라이버 변경을 로컬에 기록합니다. 문제가 발생하면 보고서를 개발자에게 전달하세요."
+exported = "보고서 저장됨: {0}. 수집 안내 {1}개: 자세한 내용은 보고서를 확인하세요. 발생 시간과 작업 순서를 함께 개발자에게 전달하세요."

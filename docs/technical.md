@@ -4,6 +4,8 @@
 
 ## 项目定位
 
+自动诊断与报告导出的事件格式、采集范围和排障步骤见 [`knowledge_base/13-diagnostics.md`](knowledge_base/13-diagnostics.md)。
+
 ValStretch 是一个 Windows 小工具，用于把 VALORANT 设置为真实拉伸分辨率。原有路线可在游戏启动 / 退出时自动切换桌面分辨率与游戏配置；禁用 Monitor 路线同时提供手动设备/驱动模式管理，以及由进程证据自动识别区服、配置协作为可选提示的独立自动 Monitor/显示事务。
 
 当前实现使用 Rust + Slint。核心逻辑和界面解耦，便于单独测试配置处理、进程检测、分辨率切换和设置持久化。

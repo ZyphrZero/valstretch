@@ -28,6 +28,8 @@ pub fn switch_primary_mode(
     mode_id: &str,
     active_manual_monitor_transaction_id: Option<&str>,
 ) -> Result<DisplayModeSnapshot> {
+    let _diagnostic_scope =
+        active_manual_monitor_transaction_id.map(crate::diagnostics::transaction);
     if mode_id.is_empty() {
         bail!("custom mode ID 不能为空");
     }

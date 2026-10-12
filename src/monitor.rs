@@ -516,6 +516,7 @@ fn apply_legacy_components<Ops: LegacyRouteOps>(
     let resolution_config = ResolutionConfig::new(to_res.0, to_res.1);
     let mut attempted_files = Vec::with_capacity(files.len());
     let transaction_id = ops.begin_recovery(&files, from_res)?;
+    let _diagnostic_scope = crate::diagnostics::transaction(&transaction_id);
     for file in &files {
         if let Err(error) = ops.mark_ini_attempted(&transaction_id, file) {
             let apply_error = anyhow::anyhow!(
@@ -608,9 +609,16 @@ fn restore_legacy_transaction<Ops: LegacyRouteOps>(
     saved_res: Res,
     transaction_id: &str,
 ) -> anyhow::Result<Res> {
-    let restored = restore_legacy_components(ops, files, saved_res)?;
-    ops.finish_recovery(transaction_id)?;
-    Ok(restored)
+    let _diagnostic_scope = crate::diagnostics::transaction(transaction_id);
+    crate::diagnostics::observe(
+        "legacy_restore",
+        serde_json::json!({"files":files,"saved_res":saved_res}),
+        || {
+            let restored = restore_legacy_components(ops, files, saved_res)?;
+            ops.finish_recovery(transaction_id)?;
+            Ok(restored)
+        },
+    )
 }
 
 fn restore_legacy_components<Ops: LegacyRouteOps>(

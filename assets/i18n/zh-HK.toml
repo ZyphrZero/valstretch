@@ -457,3 +457,8 @@ absolute_path = "{0} 必須為空或絕對路徑，目前值：{1}"
 auto_mode_requires_region_path = "auto_mode 為 true 時至少需要一個區服路徑不為空。"
 monitor_auto_mode_requires_target = "停用 Monitor 自動模式需要明確選取的穩定模式 ID。"
 startup_minimized_requires_startup = "startup_minimized_to_tray 為 true 時 launch_at_startup 必須為 true。"
+[diagnostics]
+export = "匯出診斷報告"
+exporting = "正在產生報告…"
+description = "自動保留操作過程、顯示器狀態及驅動變化。遇到問題後匯出報告交給開發者；報告僅儲存於本機。"
+exported = "診斷報告已儲存：{0}。收集提示 {1} 項，詳見壓縮檔內說明；請將報告與問題發生時間、操作步驟一起交給開發者。"

@@ -54,7 +54,30 @@ impl<'a> JournalStore<'a> {
         let mut content = serde_json::to_vec_pretty(value)
             .with_context(|| format!("序列化{}失败", self.label))?;
         content.push(b'\n');
-        write_atomic(self.path, &content, self.label)
+        // Preserve each phase even after the recovery journal is removed on success.
+        let diagnostic = match serde_json::to_value(value) {
+            Ok(value) => value,
+            Err(error) => {
+                crate::diagnostics::record(
+                    "journal_diagnostic_error",
+                    serde_json::json!({"error":error.to_string()}),
+                );
+                return write_atomic(self.path, &content, self.label);
+            }
+        };
+        let transaction_id = diagnostic
+            .get("transaction_id")
+            .and_then(|value| value.as_str());
+        let _scope = transaction_id.map(crate::diagnostics::transaction);
+        crate::diagnostics::record(
+            "journal_save_begin",
+            serde_json::json!({"file": self.path.file_name(), "journal": diagnostic}),
+        );
+        crate::diagnostics::observe(
+            "journal_save",
+            serde_json::json!({"file": self.path.file_name()}),
+            || write_atomic(self.path, &content, self.label),
+        )
     }
 
     pub(crate) fn remove(&self) -> Result<()> {
@@ -95,7 +118,16 @@ pub(crate) fn run_watchdog<F>(
 where
     F: FnOnce() -> Result<()>,
 {
-    run_watchdog_impl(parent_pid, journal_path, transaction_id, spec, restore)
+    // Helpers enter before GUI/log initialization, so establish their own session.
+    if let Err(error) = crate::diagnostics::init("recovery_watchdog") {
+        eprintln!("无法初始化看门狗诊断: {error:#}；请检查应用数据目录权限和空间后重启应用。恢复仍继续执行");
+    }
+    let _scope = crate::diagnostics::transaction(transaction_id);
+    crate::diagnostics::observe(
+        "recovery_watchdog",
+        serde_json::json!({"parent_pid":parent_pid,"journal":journal_path}),
+        || run_watchdog_impl(parent_pid, journal_path, transaction_id, spec, restore),
+    )
 }
 
 fn ready_path(journal_path: &Path, transaction_id: &str, spec: WatchdogSpec) -> Result<PathBuf> {

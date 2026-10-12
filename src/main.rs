@@ -358,6 +358,10 @@ impl Drop for SingleInstance {
 
 fn main() {
     if let Err(error) = run() {
+        vs::diagnostics::record(
+            "startup_failed",
+            serde_json::json!({"error_chain":format!("{error:#}")}),
+        );
         report_startup_error(&format!("{error:#}"));
     }
 }
@@ -537,6 +541,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut args = std::env::args_os();
         let _exe = args.next();
         match args.next() {
+            Some(arg) if arg == OsStr::new("--export-diagnostics") => {
+                let path = args.next().map(PathBuf::from)
+                    .ok_or("缺少诊断报告目标路径；请使用 valstretch.exe --export-diagnostics C:\\可写目录\\report.zip 重试")?;
+                if args.next().is_some() {
+                    return Err("诊断导出只接受一个目标路径；路径含空格时请加双引号后重试".into());
+                }
+                let report = vs::diagnostics::export_report(&path)?;
+                println!(
+                    "{} ({} collection notices)",
+                    report.path.display(),
+                    report.warnings
+                );
+                return Ok(());
+            }
             Some(arg) if arg == OsStr::new(PICK_FOLDER_HELPER_ARG) => {
                 run_folder_picker_helper(args.next())?;
                 return Ok(());
@@ -593,6 +611,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // 默认日志级别 info；同时屏蔽 icu_provider 的换行分词警告。
     // 严格设置加载放在日志初始化后；拒绝旧 schema，不补字段或改写原文件。
     let runtime_logs = runtime_log::init("info,icu_provider=off")?;
+    if let Err(error) = vs::diagnostics::init("application") {
+        log::error!("自动诊断初始化失败: {error:#}。请检查应用数据目录的权限和磁盘空间，处理后重启 ValStretch 重试");
+    }
+    // Capture the unmodified environment before startup recovery or catalog cleanup.
+    vs::diagnostics::checkpoint("startup", false);
 
     if let Some(resolution) = legacy_route_recovery::restore_pending_transaction().with_context(
         || {
@@ -1172,6 +1195,68 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             open_config_directory(&ui);
+        });
+    }
+
+    // ---- 导出本地诊断报告（文件对话框和打包均在后台） ----
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_export_diagnostics(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            if ui.get_diagnostics_exporting() {
+                return;
+            }
+            ui.set_diagnostics_exporting(true);
+            let title = t(&ui, "diagnostics.export");
+            let language = Language::from_index(ui.get_language());
+            let ui_weak = ui.as_weak();
+            std::thread::spawn(move || {
+                #[cfg(windows)]
+                let result = rfd::FileDialog::new()
+                    .set_title(&title)
+                    .add_filter("ZIP", &["zip"])
+                    .set_file_name(format!(
+                        "ValStretch-diagnostics-{}.zip",
+                        chrono::Local::now().format("%Y%m%d-%H%M%S")
+                    ))
+                    .save_file()
+                    .map(|path| vs::diagnostics::export_report(&path));
+                #[cfg(not(windows))]
+                let result: Option<
+                    anyhow::Result<vs::diagnostics::ExportedReport>,
+                > = {
+                    let _ = title;
+                    Some(Err(anyhow::anyhow!(
+                        "诊断报告导出仅支持 Windows；请在 Windows 版本中重试"
+                    )))
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = ui_weak.upgrade() else {
+                        return;
+                    };
+                    ui.set_diagnostics_exporting(false);
+                    if let Some(result) = result {
+                        let (message, kind) = match result {
+                            Ok(report) => (
+                                i18n::tr(
+                                    language,
+                                    "diagnostics.exported",
+                                    &[
+                                        &report.path.display().to_string(),
+                                        &report.warnings.to_string(),
+                                    ],
+                                ),
+                                ToastKind::Success,
+                            ),
+                            Err(error) => (format!("{error:#}"), ToastKind::Error),
+                        };
+                        push_log(&ui, &message);
+                        set_status(&ui, &message, kind);
+                    }
+                });
+            });
         });
     }
 

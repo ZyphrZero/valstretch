@@ -1062,6 +1062,14 @@ pub fn create_backup(ini: &Path) -> io::Result<bool> {
 
 /// 从备份还原原始配置。备份不存在时返回 `Ok(false)`。
 pub fn restore_backup(ini: &Path) -> Result<bool> {
+    crate::diagnostics::observe(
+        "restore_config_backup",
+        serde_json::json!({"path":ini}),
+        || restore_backup_inner(ini),
+    )
+}
+
+fn restore_backup_inner(ini: &Path) -> Result<bool> {
     let bak = backup_path(ini);
     if !bak.is_file() {
         return Ok(false);
@@ -1080,6 +1088,14 @@ pub fn apply_to_file(ini: &Path, cfg: &ResolutionConfig) -> io::Result<()> {
 
 /// 对单个 ini 先备份（保留最早的原始配置）再改写为拉伸配置。
 pub fn apply_with_backup(ini: &Path, cfg: &ResolutionConfig) -> Result<()> {
+    crate::diagnostics::observe(
+        "apply_config_with_backup",
+        serde_json::json!({"path":ini,"width":cfg.width,"height":cfg.height}),
+        || apply_with_backup_inner(ini, cfg),
+    )
+}
+
+fn apply_with_backup_inner(ini: &Path, cfg: &ResolutionConfig) -> Result<()> {
     // 直接改写现有 ini 只需要文件可写；若备份创建受目录 ACL、安全软件或磁盘状态阻止，
     // 让真实 I/O 错误进入统一的 PermissionDenied/OtherFailure 分类，避免仅凭目录属性误判。
     ensure_config_path_writable(ini, false)?;
