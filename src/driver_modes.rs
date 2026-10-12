@@ -642,14 +642,22 @@ fn registered_monitor_paths(
         })
         .collect::<Vec<_>>();
     let mut paths = HashSet::with_capacity(entries.len());
+    let mut missing_path = false;
     for entry in entries {
-        let path = entry.target.physical_monitor_key().with_context(|| {
-            format!(
-                "自动事务模式 {} 的物理显示器登记缺少 Monitor 设备接口路径，不能安全重映射 GDI 编号。重启 Windows 无法补齐这份登记；请保留 monitor-disable-auto-transaction.json、custom-mode-registry.json 和运行日志，联系开发者核对原显示器身份并修复登记后，再启动 ValStretch 重试恢复，请勿删除恢复记录",
-                mode.mode_id
-            )
-        })?;
-        paths.insert(path.to_ascii_uppercase());
+        if let Some(path) = entry.target.physical_monitor_key() {
+            paths.insert(path.to_ascii_uppercase());
+        } else {
+            // 旧版本或驱动重装期间可能留下没有物理路径的历史登记。
+            // 只要同一模式仍有完整路径，就用完整路径确认显示器身份；
+            // 只有所有登记都缺路径时才拒绝恢复。
+            missing_path = true;
+        }
+    }
+    if paths.is_empty() && missing_path {
+        bail!(
+            "自动事务模式 {} 的物理显示器登记缺少 Monitor 设备接口路径，不能安全重映射 GDI 编号。重启 Windows 无法补齐这份登记；请保留 monitor-disable-auto-transaction.json、custom-mode-registry.json 和运行日志，联系开发者核对原显示器身份并修复登记后，再启动 ValStretch 重试恢复，请勿删除恢复记录",
+            mode.mode_id
+        );
     }
     Ok(paths)
 }
@@ -2552,6 +2560,59 @@ mod tests {
         .unwrap();
 
         assert_eq!(resolved, new_gdi);
+    }
+
+    #[test]
+    fn pending_monitor_recovery_ignores_pathless_old_registration_after_driver_reinstall() {
+        let old_gdi = r"\\.\DISPLAY1";
+        let current_gdi = r"\\.\DISPLAY18";
+        let current_path =
+            r"\\?\DISPLAY#SKG2402#5&18560b1f&5&UID4356#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+        let guide = recovery_mode(
+            MONITOR_AUTO_GUIDE_WIDTH,
+            MONITOR_AUTO_GUIDE_HEIGHT,
+            current_gdi,
+        );
+        let target = recovery_mode(1440, 1080, current_gdi);
+        let mut registry = CustomModeRegistry::default();
+        register_recovery_mode(&mut registry, &guide, current_path);
+        register_recovery_mode(&mut registry, &target, "");
+        registry.entries[1].target.gdi_device_name = old_gdi.to_string();
+        register_recovery_mode(&mut registry, &target, current_path);
+
+        let resolved = resolve_monitor_auto_recovery_gdi_device_from(
+            &registry,
+            &guide,
+            &target,
+            &[recovery_probe(current_gdi, current_path)],
+        )
+        .unwrap();
+
+        assert_eq!(resolved, current_gdi);
+    }
+
+    #[test]
+    fn pending_monitor_recovery_rejects_target_with_only_pathless_registration() {
+        let current_gdi = r"\\.\DISPLAY18";
+        let guide = recovery_mode(
+            MONITOR_AUTO_GUIDE_WIDTH,
+            MONITOR_AUTO_GUIDE_HEIGHT,
+            current_gdi,
+        );
+        let target = recovery_mode(1440, 1080, current_gdi);
+        let mut registry = CustomModeRegistry::default();
+        register_recovery_mode(&mut registry, &guide, PHYSICAL_MONITOR_PATH);
+        register_recovery_mode(&mut registry, &target, "");
+
+        let error = resolve_monitor_auto_recovery_gdi_device_from(
+            &registry,
+            &guide,
+            &target,
+            &[recovery_probe(current_gdi, PHYSICAL_MONITOR_PATH)],
+        )
+        .unwrap_err();
+
+        assert!(format!("{error:#}").contains("缺少 Monitor 设备接口路径"));
     }
 
     #[test]
