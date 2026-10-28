@@ -13,8 +13,7 @@ pub struct AvailableDisplayMode {
 }
 
 impl AvailableDisplayMode {
-    #[cfg(any(windows, test))]
-    fn matches_applied_target(&self, actual: &DisplayModeSnapshot) -> bool {
+    pub(crate) fn matches_applied_target(&self, actual: &DisplayModeSnapshot) -> bool {
         self.width == actual.width
             && self.height == actual.height
             && self.bits_per_pixel == actual.bits_per_pixel

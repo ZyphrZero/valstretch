@@ -368,6 +368,7 @@ struct Analysis {
     failures: Vec<Value>,
     environment_changes: Vec<Value>,
     incomplete_snapshots: Vec<Value>,
+    active_display_changes: Vec<Value>,
     begins: std::collections::BTreeMap<(String, String), Value>,
     results: std::collections::BTreeSet<(String, String)>,
 }
@@ -390,6 +391,7 @@ impl Analysis {
             }
             Some("environment_changed") => self.environment_changes.push(json!({"location":location,"baseline":data["baseline"],"baseline_captured_at":data["baseline_captured_at"],"changed_fields":data["changes"].as_array().map(|changes|changes.iter().map(|change|change["path"].clone()).collect::<Vec<_>>())})),
             Some("environment_snapshot") if data["complete"] != true => self.incomplete_snapshots.push(json!({"location":location,"stage":data["stage"]})),
+            Some("auto_active_observation") if data["changed"] == true => self.active_display_changes.push(json!({"location":location,"matches_target":data["matches_target"],"target":data["target"],"sample":data["sample"]})),
             _ => {}
         }
     }
@@ -401,7 +403,7 @@ impl Analysis {
             .filter(|(key, _)| !self.results.contains(key))
             .map(|(_, value)| value)
             .collect::<Vec<_>>();
-        json!({"schema_version":1,"operation_failures":self.failures,"environment_changes":self.environment_changes,"incomplete_snapshots":self.incomplete_snapshots,"operations_without_result":unresolved,"interpretation":"Observed evidence only. Missing results can mean work in progress, interruption or expired history; environment changes are not proven causes."})
+        json!({"schema_version":1,"operation_failures":self.failures,"environment_changes":self.environment_changes,"active_display_changes":self.active_display_changes,"incomplete_snapshots":self.incomplete_snapshots,"operations_without_result":unresolved,"interpretation":"Observed evidence only. Missing results can mean work in progress, interruption or expired history; environment and active display changes are not proven causes."})
     }
 }
 
@@ -499,5 +501,24 @@ mod tests {
         assert!(!redacted.contains("Alice"));
         assert!(!redacted.contains("01234567-89ab-cdef"));
         assert_eq!(redact_text(&redacted), redacted);
+    }
+
+    #[test]
+    fn active_display_changes_include_focus_and_recovery_without_claiming_cause() {
+        let mut analysis = Analysis::default();
+        for (changed, matches_target) in [(true, false), (false, false), (true, true)] {
+            analysis.observe(&json!({"event":"auto_active_observation","transaction_id":"tx-1",
+                "data":{"changed":changed,"matches_target":matches_target,"sample":{"foreground_pid":42},"target":{"mode_id":"target"}}}));
+        }
+        let findings = analysis.finish();
+        let changes = findings["active_display_changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0]["matches_target"], false);
+        assert_eq!(changes[1]["matches_target"], true);
+        assert_eq!(changes[0]["sample"]["foreground_pid"], 42);
+        assert!(findings["operation_failures"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 }

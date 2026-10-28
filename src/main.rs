@@ -1724,7 +1724,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             let automatic_active = ui.get_auto_mode();
             if automatic_active
-                && ui.get_monitor_auto_phase_key().as_str() != "monitor_auto.phase_active"
+                && !matches!(ui.get_monitor_auto_phase_key().as_str(),
+                    "monitor_auto.phase_active" | "monitor_auto.phase_changed")
             {
                 return;
             }
@@ -3929,7 +3930,9 @@ fn refresh_monitor_panel_async(ui: &AppWindow) {
         || (ui.get_auto_mode()
             && !matches!(
                 ui.get_monitor_auto_phase_key().as_str(),
-                "monitor_auto.phase_waiting" | "monitor_auto.phase_active"
+                "monitor_auto.phase_waiting"
+                    | "monitor_auto.phase_active"
+                    | "monitor_auto.phase_changed"
             ))
         || MONITOR_STATUS_REFRESHING
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -5769,6 +5772,22 @@ fn handle_monitor_auto_event(ui: &AppWindow, event: MonitorDisableAutoEvent) {
             );
             push_log(ui, &message);
             set_status(ui, &message, ToastKind::Success);
+        }
+        MonitorDisableAutoEvent::DisplayObserved {
+            matches_target,
+            desktop,
+            detail,
+        } => {
+            let key = if matches_target {
+                "monitor_auto.phase_active"
+            } else {
+                "monitor_auto.phase_changed"
+            };
+            ui.set_monitor_auto_phase_key(key.into());
+            ui.set_current_res(
+                desktop.map_or_else(|| "—".into(), |mode| spaced_res(mode.width, mode.height)),
+            );
+            push_log(ui, &detail);
         }
         MonitorDisableAutoEvent::Restored { original } => {
             ui.set_monitor_panel_busy(false);

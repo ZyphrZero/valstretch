@@ -123,6 +123,7 @@ phase_waiting_guide_window = "正在等待游戏窗口采用 1280×882"
 phase_waiting_guide_delay = "引导分辨率已稳定，正在等待设定延迟"
 phase_switching_target = "正在应用拉伸分辨率"
 phase_active = "拉伸中"
+phase_changed = "显示状态已变化，请查看日志并切回游戏确认"
 phase_restoring = "正在恢复 Monitor 与原始桌面模式"
 phase_failed_pid = "本次游戏自动拉伸失败；请按错误提示处理后重启游戏"
 

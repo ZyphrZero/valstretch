@@ -82,6 +82,7 @@ cancel_delete = "취소"
 confirm_delete = "삭제"
 
 [monitor_auto]
+phase_changed = "디스플레이 상태가 변경되었습니다. 로그를 확인하고 게임으로 돌아가 확인하세요."
 title = "Monitor 자동 스트레치"
 redetect = "재감지"
 set_target = "대상 설정"

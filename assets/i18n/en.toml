@@ -82,6 +82,7 @@ cancel_delete = "Cancel"
 confirm_delete = "Delete"
 
 [monitor_auto]
+phase_changed = "Display state changed; check the log and return to the game."
 title = "Monitor auto stretch"
 redetect = "Detect again"
 set_target = "Set target"

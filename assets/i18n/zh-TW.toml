@@ -82,6 +82,7 @@ cancel_delete = "取消"
 confirm_delete = "刪除"
 
 [monitor_auto]
+phase_changed = "顯示狀態已變更，請查看記錄並切回遊戲確認"
 title = "Monitor 自動拉伸"
 redetect = "重新偵測"
 set_target = "設為目標"

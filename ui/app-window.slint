@@ -1815,7 +1815,8 @@ export component AppWindow inherits Window {
                                 label: root.t("monitor_auto.refresh_devices");
                                 can-refresh: !root.monitor-panel-busy
                                     && (!root.monitor-auto-locked
-                                        || root.monitor-auto-phase-key == "monitor_auto.phase_active");
+                                        || root.monitor-auto-phase-key == "monitor_auto.phase_active"
+                                        || root.monitor-auto-phase-key == "monitor_auto.phase_changed");
                                 busy: root.monitor-panel-busy;
                                 clicked => { root.refresh-monitor-panel(); }
                             }
@@ -1899,7 +1900,8 @@ export component AppWindow inherits Window {
                                         checked: row.started;
                                         enabled: !root.monitor-panel-busy
                                             && (!root.monitor-auto-locked
-                                                || root.monitor-auto-phase-key == "monitor_auto.phase_active")
+                                                || root.monitor-auto-phase-key == "monitor_auto.phase_active"
+                                                || root.monitor-auto-phase-key == "monitor_auto.phase_changed")
                                             && (!row.started || row.disableable);
                                         toggled => {
                                             root.set-monitor-enabled(row.instance-id, self.checked);

@@ -368,7 +368,7 @@ mod imp {
     }
 
     #[repr(C)]
-    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
     struct NvCplCustomTiming {
         size: u32,
         logical_x: u32,
@@ -398,7 +398,7 @@ mod imp {
     }
 
     #[repr(C)]
-    #[derive(Debug, Clone, Copy, Default)]
+    #[derive(Debug, Clone, Copy, Default, serde::Serialize)]
     struct NvCplDisplayAddress {
         gpu_index: u32,
         display_index: u32,
@@ -577,7 +577,12 @@ mod imp {
         fn calculate(&self, spec: CustomResolutionSpec) -> Result<NvCplCustomTiming> {
             let mut address = primary_nvcpl_address();
             let mut timing = nvcpl_timing_request(spec)?;
-            let status = unsafe { (self.calc)(&mut address, &mut timing) };
+            let status = trace_ct_call(
+                "NvCplApiCTCalc",
+                &mut address,
+                &mut timing,
+                |address, timing| unsafe { (self.calc)(address, timing) },
+            );
             if status != NVCPL_OK {
                 let refresh_hz =
                     spec.refresh_rate.numerator as f64 / spec.refresh_rate.denominator as f64;
@@ -594,27 +599,11 @@ mod imp {
 
         fn save(&self, timing: &mut NvCplCustomTiming) -> Result<()> {
             let mut address = primary_nvcpl_address();
-            unsafe {
-                check_nvcpl(
-                    (self.test)(&mut address, NVCPL_CT_SET, timing),
-                    "NvCplApiCTTest(Set)",
-                )?;
-                let save_status = (self.test)(&mut address, NVCPL_CT_SAVE, timing);
-                if save_status != NVCPL_OK {
-                    let revert_status = (self.test)(&mut address, NVCPL_CT_REVERT, timing);
-                    return if revert_status == NVCPL_OK {
-                        Err(anyhow::anyhow!(
-                            "NvCplApiCTTest(Save) 返回错误码 {save_status}；Set 已撤销"
-                        ))
-                    } else {
-                        bail!(
-                            "NvCplApiCTTest(Save) 返回错误码 {save_status}；\
-                             NvCplApiCTTest(Revert) 也返回错误码 {revert_status}"
-                        )
-                    };
-                }
-                Ok(())
-            }
+            save_ct_with(timing, |action, operation, timing| {
+                trace_ct_call(operation, &mut address, timing, |address, timing| unsafe {
+                    (self.test)(address, action, timing)
+                })
+            })
         }
 
         fn publish(&self, resolution: &mut NvCplUnsupportedResolution) -> Result<()> {
@@ -993,8 +982,18 @@ mod imp {
         }
 
         let mut timing_for_save = timing;
+        crate::diagnostics::record(
+            "nvidia_ct_create_request",
+            serde_json::json!({
+                "display_id":display_id, "expected":expected, "timing":timing,
+                "address":primary_nvcpl_address(),
+            }),
+        );
         if let Err(error) = nvcpl.save(&mut timing_for_save) {
-            return Err(error).context("CT Set/Save 未完成；trial 已由保存失败路径撤销");
+            crate::diagnostics::checkpoint("nvidia_ct_save_failed", false);
+            return Err(error).with_context(|| {
+                format!("NVIDIA display {display_id:#010x} 的 CT Set/Save 未完成")
+            });
         }
         let mut resolution = unsupported_resolution_from_timing(&timing_for_save);
         if let Err(error) = nvcpl.publish(&mut resolution) {
@@ -1148,6 +1147,68 @@ mod imp {
         } else {
             bail!("{operation} 返回错误码 {status}")
         }
+    }
+
+    fn trace_ct_call(
+        operation: &str,
+        address: &mut NvCplDisplayAddress,
+        timing: &mut NvCplCustomTiming,
+        call: impl FnOnce(&mut NvCplDisplayAddress, &mut NvCplCustomTiming) -> i32,
+    ) -> i32 {
+        let trace = crate::diagnostics::Operation::begin(
+            operation,
+            serde_json::json!({
+                "address":address, "timing":timing,
+            }),
+        );
+        let status = call(address, timing);
+        crate::diagnostics::record(
+            "nvidia_ct_return",
+            serde_json::json!({
+                "operation":operation, "status":status, "address":address, "timing":timing,
+            }),
+        );
+        trace.finish(&check_nvcpl(status, operation));
+        status
+    }
+
+    fn save_ct_with(
+        timing: &mut NvCplCustomTiming,
+        mut test: impl FnMut(u32, &str, &mut NvCplCustomTiming) -> i32,
+    ) -> Result<()> {
+        let requested = *timing;
+        let set_status = test(NVCPL_CT_SET, "NvCplApiCTTest(Set)", timing);
+        if set_status != NVCPL_OK {
+            return Err(ct_save_error("Set", set_status, &requested, None));
+        }
+        let save_status = test(NVCPL_CT_SAVE, "NvCplApiCTTest(Save)", timing);
+        if save_status == NVCPL_OK {
+            return Ok(());
+        }
+        let revert_status = test(NVCPL_CT_REVERT, "NvCplApiCTTest(Revert)", timing);
+        Err(ct_save_error(
+            "Save",
+            save_status,
+            &requested,
+            Some(revert_status),
+        ))
+    }
+
+    fn ct_save_error(
+        stage: &str,
+        status: i32,
+        timing: &NvCplCustomTiming,
+        revert: Option<i32>,
+    ) -> anyhow::Error {
+        let rollback = match revert {
+            Some(NVCPL_OK) => "Set 已撤销（Revert 返回 0）".to_string(),
+            Some(code) => format!("Revert 也返回错误码 {code}，未确认撤销；请先在 Windows 显示设置中确认并恢复原桌面模式"),
+            None => "Set 未确认成功，当前显示状态需检查".to_string(),
+        };
+        anyhow::anyhow!(
+            "NvCplApiCTTest({stage}) 返回错误码 {status}，请求 {}x{}@{}Hz / {}bpp（GPU 0 / display 0）；{rollback}。驱动未提供具体拒绝原因，请在 NVIDIA 控制面板中核验同一显示器的该模式能否测试并保存；确认保存成功后刷新 ValStretch 并重试。若控制面板也拒绝或问题持续，请导出诊断报告以核对 timing、设备映射和驱动组件，不会自动降低刷新率或切换创建方式",
+            timing.logical_x, timing.logical_y, timing.refresh_hz, timing.depth,
+        )
     }
 
     unsafe fn build_custom_display(
@@ -1562,6 +1623,52 @@ mod imp {
     #[cfg(test)]
     mod abi_tests {
         use super::*;
+
+        #[test]
+        fn ct_save_failure_reports_request_and_actual_revert_outcome() {
+            for revert_status in [0, 7] {
+                let mut timing = NvCplCustomTiming {
+                    logical_x: 1280,
+                    logical_y: 882,
+                    depth: 32,
+                    refresh_hz: 300,
+                    ..Default::default()
+                };
+                let mut calls = Vec::new();
+                let error = save_ct_with(&mut timing, |action, _, _| {
+                    calls.push(action);
+                    match action {
+                        NVCPL_CT_SET => 0,
+                        NVCPL_CT_SAVE => 1,
+                        NVCPL_CT_REVERT => revert_status,
+                        _ => unreachable!(),
+                    }
+                })
+                .unwrap_err()
+                .to_string();
+                assert_eq!(calls, [NVCPL_CT_SET, NVCPL_CT_SAVE, NVCPL_CT_REVERT]);
+                assert!(error.contains("Save) 返回错误码 1"));
+                assert!(error.contains("1280x882@300Hz"));
+                assert!(error.contains("刷新 ValStretch 并重试"));
+                assert_eq!(error.contains("Set 已撤销"), revert_status == 0);
+                assert_eq!(error.contains("未确认撤销"), revert_status != 0);
+            }
+        }
+
+        #[test]
+        fn ct_set_failure_does_not_save_or_claim_reversion() {
+            let mut timing = NvCplCustomTiming::default();
+            let mut calls = Vec::new();
+            let error = save_ct_with(&mut timing, |action, _, _| {
+                calls.push(action);
+                1
+            })
+            .unwrap_err()
+            .to_string();
+            assert_eq!(calls, [NVCPL_CT_SET]);
+            assert!(error.contains("Set 未确认成功"));
+            assert!(!error.contains("Set 已撤销"));
+        }
 
         #[test]
         fn official_nvapi_custom_display_layout_sizes_match() {

@@ -105,7 +105,12 @@ pub(crate) fn start_watchdog(
     transaction_id: &str,
     spec: WatchdogSpec,
 ) -> Result<()> {
-    start_watchdog_impl(journal_path, transaction_id, spec)
+    let _scope = crate::diagnostics::transaction(transaction_id);
+    crate::diagnostics::observe(
+        "watchdog_start",
+        serde_json::json!({"parent_pid":std::process::id(),"journal":journal_path,"helper":spec.helper_arg}),
+        || start_watchdog_impl(journal_path, transaction_id, spec),
+    ).with_context(|| format!("{}未确认就绪，尚未开始本次设备切换。请检查 ValStretch 启动是否被安全软件拦截及数据目录是否可写，处理后完全退出游戏并重启 ValStretch 再试；持续失败请导出诊断报告核对子进程与握手记录", spec.label))
 }
 
 pub(crate) fn run_watchdog<F>(
@@ -265,19 +270,37 @@ fn start_watchdog_impl(
         bail!("{}就绪文件已存在: {}", spec.label, ready_path.display());
     }
     let executable = std::env::current_exe().context("无法获取当前 ValStretch 路径")?;
-    let mut child = Command::new(executable)
+    crate::diagnostics::record(
+        "watchdog_spawn_request",
+        serde_json::json!({
+            "executable":executable,"ready_path":ready_path,"timeout_ms":WATCHDOG_READY_TIMEOUT.as_millis(),
+        }),
+    );
+    let mut child = Command::new(&executable)
         .arg(spec.helper_arg)
         .arg(std::process::id().to_string())
         .arg(transaction_id)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .with_context(|| format!("启动{}失败", spec.label))?;
-    let deadline = Instant::now() + WATCHDOG_READY_TIMEOUT;
+    let started = Instant::now();
+    let deadline = started + WATCHDOG_READY_TIMEOUT;
+    crate::diagnostics::record(
+        "watchdog_spawned",
+        serde_json::json!({"child_pid":child.id()}),
+    );
     loop {
         if ready_path.exists() {
             let ready_id = fs::read_to_string(&ready_path).with_context(|| {
                 format!("读取{}就绪文件失败: {}", spec.label, ready_path.display())
             })?;
+            crate::diagnostics::record(
+                "watchdog_ready_observed",
+                serde_json::json!({
+                    "child_pid":child.id(),"elapsed_ms":started.elapsed().as_millis(),
+                    "ready_bytes":ready_id.len(),"transaction_matches":ready_id.trim()==transaction_id,
+                }),
+            );
             if ready_id.trim() != transaction_id {
                 let _ = child.kill();
                 bail!("{}就绪文件事务 ID 不匹配", spec.label);
@@ -291,11 +314,29 @@ fn start_watchdog_impl(
             .try_wait()
             .with_context(|| format!("读取{}进程状态失败", spec.label))?
         {
+            crate::diagnostics::record(
+                "watchdog_early_exit",
+                serde_json::json!({
+                    "child_pid":child.id(),"exit_code":status.code(),"elapsed_ms":started.elapsed().as_millis(),
+                }),
+            );
             bail!("{}在就绪前退出: {status}", spec.label);
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            bail!("等待{}就绪超时", spec.label);
+            let killed = child.kill().map_err(|error| error.to_string());
+            crate::diagnostics::record(
+                "watchdog_ready_timeout",
+                serde_json::json!({
+                    "child_pid":child.id(),"ready_path":ready_path,"elapsed_ms":started.elapsed().as_millis(),"terminate_result":killed,
+                }),
+            );
+            bail!(
+                "等待{}就绪超时（{}ms，子进程 PID {}，握手文件 {}，终止结果 {killed:?}）",
+                spec.label,
+                started.elapsed().as_millis(),
+                child.id(),
+                ready_path.display()
+            );
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -362,14 +403,28 @@ where
         .sync_all()
         .with_context(|| format!("刷新{}就绪文件失败", spec.label))?;
     drop(ready);
+    crate::diagnostics::record(
+        "watchdog_waiting_for_parent",
+        serde_json::json!({
+            "parent_pid":parent_pid,"ready_path":ready_path,"journal":journal_path,
+        }),
+    );
 
     let mut restore = Some(restore);
     loop {
         if !journal_path.exists() {
+            crate::diagnostics::record(
+                "watchdog_journal_removed",
+                serde_json::json!({"journal":journal_path}),
+            );
             return Ok(());
         }
         let wait = unsafe { WaitForSingleObject(parent.0, 100) };
         if wait == WAIT_OBJECT_0 {
+            crate::diagnostics::record(
+                "watchdog_parent_exited",
+                serde_json::json!({"parent_pid":parent_pid}),
+            );
             return restore.take().expect("恢复闭包只能调用一次")();
         }
         if wait == WAIT_TIMEOUT {

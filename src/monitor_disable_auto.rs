@@ -23,7 +23,11 @@ use crate::process::{self, GameRegion, ProcessWatcher, ValorantProcess};
 use crate::recovery::{self, JournalStore, WatchdogSpec};
 use crate::settings::{MAX_MONITOR_AUTO_GUIDE_DELAY_MS, MIN_MONITOR_AUTO_GUIDE_DELAY_MS};
 
-const JOURNAL_SCHEMA_VERSION: u32 = 1;
+mod observation;
+mod source;
+pub use source::DisplaySource;
+
+const JOURNAL_SCHEMA_VERSION: u32 = 2;
 const JOURNAL_FILE_NAME: &str = "monitor-disable-auto-transaction.json";
 const DEVICE_STATE_TIMEOUT: Duration = Duration::from_secs(3);
 const PROCESS_EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(100);
@@ -44,7 +48,7 @@ const WATCHDOG: WatchdogSpec = WatchdogSpec {
 fn pending_recovery_failure_message(error: &anyhow::Error) -> String {
     format!(
         "上次自动拉伸没有完整恢复，因此暂时不能再次开启。\n请完全退出 VALORANT，确认每台显示器已连接并在 Windows“设置 > 系统 > 显示”中可见；若有显示器缺失，请检查线缆和电源，并在“设备管理器 > 监视器”中启用对应设备。\n如果刚升级显卡驱动且尚未重启 Windows，请先重启 Windows 完成显示拓扑重建；否则在 ValStretch 中重新开启自动模式重试恢复。若提示需要管理员权限，请以管理员身份重启 ValStretch 后再试。恢复记录已保留，请勿删除。技术原因：{}",
-        error.root_cause()
+        format_args!("{error:#}")
     )
 }
 
@@ -73,6 +77,7 @@ pub struct MonitorDisableAutoJournal {
     pub game_pid: u32,
     pub monitors: Vec<MonitorDeviceState>,
     pub original_display_mode: DisplayModeSnapshot,
+    pub display_source: DisplaySource,
     pub guide_mode: ResolvedDriverMode,
     pub target_mode: ResolvedDriverMode,
 }
@@ -116,6 +121,11 @@ pub enum MonitorDisableAutoEvent {
         pid: u32,
         original: DisplayModeSnapshot,
         target: ResolvedDriverMode,
+    },
+    DisplayObserved {
+        matches_target: bool,
+        desktop: Option<DisplayModeSnapshot>,
+        detail: String,
     },
     Restored {
         original: DisplayModeSnapshot,
@@ -209,6 +219,7 @@ impl Drop for MonitorDisableAuto {
 struct PreparedSession {
     guide_mode: ResolvedDriverMode,
     target_mode: ResolvedDriverMode,
+    display_source: DisplaySource,
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +236,7 @@ struct ActiveCycle {
     config_root: Option<PathBuf>,
     region: Option<GameRegion>,
     exit_watch: ProcessExitWatch,
+    observation: observation::ActiveObservation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,17 +319,11 @@ fn prepare_session_inner(cfg: &MonitorDisableAutoConfig) -> Result<PreparedSessi
         bail!("创建引导模式后自动目标身份发生变化，请重新选择目标模式");
     }
     ensure_same_display_source(&guide_mode, &verified_target)?;
-    let recovery_gdi =
-        driver_modes::resolve_monitor_auto_recovery_gdi_device_name(&guide_mode, &verified_target)?;
-    if !recovery_gdi.eq_ignore_ascii_case(&verified_target.gdi_device_name) {
-        bail!(
-            "自动模式登记的物理显示器对应 {recovery_gdi}，但所选模式属于 {}。请确认显示器连接，刷新模式列表并重新选择目标后再开启自动模式；尚未禁用 Monitor",
-            verified_target.gdi_device_name
-        );
-    }
+    let display_source = DisplaySource::capture(&verified_target.gdi_device_name)?;
     Ok(PreparedSession {
         guide_mode,
         target_mode: verified_target,
+        display_source,
     })
 }
 
@@ -427,10 +433,7 @@ fn recheck_session(
     cfg: &MonitorDisableAutoConfig,
     prepared: &PreparedSession,
 ) -> Result<PreparedSession> {
-    let current_gdi_name = driver_modes::resolve_monitor_auto_recovery_gdi_device_name(
-        &prepared.guide_mode,
-        &prepared.target_mode,
-    )?;
+    let current_gdi_name = prepared.display_source.resolve()?;
     let guide = driver_modes::resolve_primary_mode_for_auto(&prepared.guide_mode.mode_id)?;
     let target = driver_modes::resolve_primary_mode_for_auto(&cfg.target_mode_id)?;
     validate_rechecked_session(prepared, &current_gdi_name, guide, target)
@@ -442,7 +445,7 @@ fn validate_rechecked_session(
     guide: ResolvedDriverMode,
     target: ResolvedDriverMode,
 ) -> Result<PreparedSession> {
-    // Only rebind the topology-local name after matching the registered physical display.
+    // Only rebind the topology-local name after matching the captured physical display.
     // Stable IDs, vendor, dimensions, depth and exact refresh must remain unchanged.
     let mut expected = prepared.clone();
     expected.guide_mode.gdi_device_name = current_gdi_name.to_string();
@@ -457,6 +460,7 @@ fn validate_rechecked_session(
     Ok(PreparedSession {
         guide_mode: guide,
         target_mode: target,
+        display_source: prepared.display_source.clone(),
     })
 }
 
@@ -512,7 +516,7 @@ fn run_loop<F>(
     emit_phase(&callback, MonitorDisableAutoPhase::WaitingForGame, None);
 
     while !stop.load(Ordering::SeqCst) {
-        if let Some(cycle) = active.as_ref() {
+        if let Some(cycle) = active.as_mut() {
             let mut confirmed_game_exit = false;
             let should_restore = match cycle.exit_watch.has_exited(PROCESS_EXIT_CHECK_INTERVAL) {
                 Ok(exited) => {
@@ -528,6 +532,9 @@ fn run_loop<F>(
                 }
             };
             if !should_restore && !stop.load(Ordering::SeqCst) {
+                if let Some(event) = cycle.observation.poll(cycle.pid, &cycle.transaction_id) {
+                    callback(event);
+                }
                 continue;
             }
 
@@ -789,6 +796,11 @@ where
     let diagnostic_transaction_id = transaction_id();
     let _diagnostic_scope = crate::diagnostics::transaction(&diagnostic_transaction_id);
     crate::diagnostics::checkpoint("before_auto_apply", false);
+    let source = DisplaySource::capture(&prepared.target_mode.gdi_device_name)
+        .map_err(BeginCycleError::Recovered)?;
+    if source != prepared.display_source {
+        return Err(BeginCycleError::Recovered(anyhow!("创建自动事务前物理显示器身份已改变，尚未禁用 Monitor；请确认原显示器连接，刷新模式列表并重新开启自动模式重试")));
+    }
     let original = display::get_display_mode(&prepared.target_mode.gdi_device_name)
         .map_err(BeginCycleError::Recovered)?;
     let monitors = monitor_device::enumerate_present_monitors()
@@ -812,6 +824,7 @@ where
         game_pid: process.pid,
         monitors,
         original_display_mode: original.clone(),
+        display_source: prepared.display_source.clone(),
         guide_mode: prepared.guide_mode.clone(),
         target_mode: prepared.target_mode.clone(),
     };
@@ -910,6 +923,7 @@ where
         config_root: selected.config_root.clone(),
         region: selected.region,
         exit_watch,
+        observation: observation::ActiveObservation::new(prepared.target_mode.clone()),
     })
 }
 
@@ -948,8 +962,7 @@ trait TransactionOps {
     fn restore_display(
         &mut self,
         original: &DisplayModeSnapshot,
-        guide_mode: &ResolvedDriverMode,
-        target_mode: &ResolvedDriverMode,
+        source: &DisplaySource,
     ) -> Result<()>;
 }
 
@@ -1058,11 +1071,9 @@ impl TransactionOps for SystemTransactionOps {
     fn restore_display(
         &mut self,
         original: &DisplayModeSnapshot,
-        guide_mode: &ResolvedDriverMode,
-        target_mode: &ResolvedDriverMode,
+        source: &DisplaySource,
     ) -> Result<()> {
-        let current_gdi_name =
-            driver_modes::resolve_monitor_auto_recovery_gdi_device_name(guide_mode, target_mode)?;
+        let current_gdi_name = source.resolve()?;
         if !current_gdi_name.eq_ignore_ascii_case(&original.gdi_device_name) {
             log::info!(
                 "恢复自动事务时按物理显示器路径重新映射 GDI 编号: {} -> {}",
@@ -1196,11 +1207,8 @@ fn restore_external_state<O: TransactionOps>(
     }
 
     // Monitor 恢复无论成功与否，始终继续尝试完整桌面模式恢复。
-    if let Err(error) = ops.restore_display(
-        &journal.original_display_mode,
-        &journal.guide_mode,
-        &journal.target_mode,
-    ) {
+    if let Err(error) = ops.restore_display(&journal.original_display_mode, &journal.display_source)
+    {
         errors.push(format!("无法恢复原来的桌面分辨率: {error:#}"));
     }
     errors
@@ -1265,7 +1273,7 @@ pub fn restore_pending_transaction() -> Result<bool> {
     Ok(true)
 }
 
-/// 自动事务运行期间应用面板选择，并将其作为该事务的恢复目标。
+/// 面板操作只改变当前状态；自动事务结束时始终恢复不可变的原始快照。
 pub fn set_monitor_enabled_during_auto(
     instance_id: &str,
     enabled: bool,
@@ -1275,7 +1283,7 @@ pub fn set_monitor_enabled_during_auto(
     }
     let _guard = auto_transaction_guard()?;
     let path = journal_path()?;
-    let mut journal =
+    let journal =
         load_journal_from_path(&path)?.context("Monitor 自动事务已结束；请刷新显示器状态后重试")?;
     if journal.phase != MonitorAutoTransactionPhase::Active {
         bail!(
@@ -1283,10 +1291,10 @@ pub fn set_monitor_enabled_during_auto(
             journal.phase
         );
     }
-    let index = journal
+    journal
         .monitors
         .iter()
-        .position(|monitor| monitor.instance_id.eq_ignore_ascii_case(instance_id))
+        .find(|monitor| monitor.instance_id.eq_ignore_ascii_case(instance_id))
         .with_context(|| {
             format!("Monitor {instance_id} 不在自动事务快照中；请刷新显示器状态后重试")
         })?;
@@ -1296,40 +1304,21 @@ pub fn set_monitor_enabled_during_auto(
         .with_context(|| {
             format!("Monitor {instance_id} 已不在 present 设备列表中；请刷新显示器状态后重试")
         })?;
-    let previous = journal.monitors[index].clone();
-
-    let mut target = current.clone();
-    target.started = enabled;
-    journal.monitors[index] = target;
-    save_journal_to_path(&path, &journal)
-        .context("保存自动恢复中的 Monitor 状态目标失败；设备状态尚未更改")?;
-
-    let result = if current.started == enabled {
-        Ok(current)
-    } else if enabled {
-        monitor_device::enable_monitor(instance_id, DEVICE_STATE_TIMEOUT)
-    } else {
-        monitor_device::disable_monitor(instance_id, DEVICE_STATE_TIMEOUT)
-    };
-    match result {
-        Ok(state) => {
-            journal.monitors[index] = state;
-            save_journal_to_path(&path, &journal)
-                .context("Monitor 已切换，但无法刷新自动恢复记录；请保持 ValStretch 运行，退出游戏后检查恢复状态")?;
-            monitor_device::enumerate_present_monitors()
-        }
-        Err(operation_error) => {
-            journal.monitors[index] = previous;
-            let rollback = save_journal_to_path(&path, &journal);
-            match rollback {
-                Ok(()) => Err(operation_error)
-                    .with_context(|| format!("设置 Monitor {instance_id} 状态失败")),
-                Err(rollback_error) => Err(anyhow!(
-                    "设置 Monitor {instance_id} 状态失败: {operation_error:#}\n恢复原状态记录也失败: {rollback_error:#}"
-                )),
+    let _scope = crate::diagnostics::transaction(&journal.transaction_id);
+    crate::diagnostics::observe(
+        "auto_monitor_manual_change",
+        serde_json::json!({"instance_id":instance_id,"enabled":enabled,"original_monitors":journal.monitors}),
+        || {
+            if current.started != enabled {
+                if enabled {
+                    monitor_device::enable_monitor(instance_id, DEVICE_STATE_TIMEOUT)?;
+                } else {
+                    monitor_device::disable_monitor(instance_id, DEVICE_STATE_TIMEOUT)?;
+                }
             }
-        }
-    }
+            monitor_device::enumerate_present_monitors()
+        },
+    ).with_context(|| format!("设置 Monitor {instance_id} 当前状态失败；原恢复快照已保留。请刷新设备状态并按底层错误处理后重试，退出自动模式时仍会恢复原状态"))
 }
 
 pub fn run_recovery_watchdog(parent_pid: u32, transaction_id: &str) -> Result<()> {
@@ -1412,6 +1401,17 @@ fn validate_journal(journal: &MonitorDisableAutoJournal) -> Result<()> {
         bail!("Monitor 自动 journal game_pid 不能为 0");
     }
     validate_monitor_states(&journal.monitors)?;
+    if let Some(monitor) = journal.monitors.iter().find(|monitor| !monitor.started) {
+        bail!("自动恢复记录把 Monitor {} 的原始状态记为未启动（problem={}），与自动事务的开始条件冲突；启用设备不能修正这份快照。请保留恢复记录和诊断报告，联系开发者核对原始状态后重试，请勿删除或自行改写记录", monitor.instance_id, monitor.problem_code);
+    }
+    journal.display_source.validate()?;
+    if !journal.monitors.iter().any(|monitor| {
+        monitor
+            .instance_id
+            .eq_ignore_ascii_case(&journal.display_source.monitor_instance_id)
+    }) {
+        bail!("原桌面显示源不在事务的 Monitor 快照中；请保留恢复记录和诊断报告，联系开发者核对原显示器，不能安全自动恢复");
+    }
     journal.original_display_mode.validate()?;
     ensure_same_display_source(&journal.guide_mode, &journal.target_mode)?;
     if !journal
@@ -1430,7 +1430,9 @@ fn validate_journal(journal: &MonitorDisableAutoJournal) -> Result<()> {
 }
 
 fn load_journal_from_path(path: &Path) -> Result<Option<MonitorDisableAutoJournal>> {
-    JournalStore::new(path, "Monitor 自动 journal").load(validate_journal)
+    JournalStore::new(path, "Monitor 自动 journal").load(validate_journal).with_context(|| {
+        format!("无法加载完整的自动恢复记录 {}。本版本要求包含物理显示源身份的 schema 2，不能补齐或迁移旧记录；请保留该文件和诊断报告。旧记录请先用生成记录的版本正常恢复后再升级；若旧版也无法恢复，需联系开发者核对原显示器及桌面模式后处理，请勿直接删除记录", path.display())
+    })
 }
 
 fn save_journal_to_path(path: &Path, journal: &MonitorDisableAutoJournal) -> Result<()> {
@@ -1588,7 +1590,7 @@ FullscreenMode=0\n",
         }
     }
 
-    fn sample_journal() -> MonitorDisableAutoJournal {
+    pub(super) fn sample_journal() -> MonitorDisableAutoJournal {
         MonitorDisableAutoJournal {
             schema_version: JOURNAL_SCHEMA_VERSION,
             transaction_id: transaction_id(),
@@ -1622,8 +1624,16 @@ FullscreenMode=0\n",
                 position_x: 0,
                 position_y: 0,
             },
+            display_source: sample_source(),
             guide_mode: resolved("guide", 1280, 882),
             target_mode: resolved("target", 1440, 1080),
+        }
+    }
+
+    fn sample_source() -> DisplaySource {
+        DisplaySource {
+            monitor_device_path: "physical-monitor-a".into(),
+            monitor_instance_id: "MONITOR-A".into(),
         }
     }
 
@@ -1632,6 +1642,7 @@ FullscreenMode=0\n",
         let mut prepared = PreparedSession {
             guide_mode: resolved("guide", 1280, 882),
             target_mode: resolved("target", 1440, 1080),
+            display_source: sample_source(),
         };
         for current_gdi in [r"\\.\DISPLAY29", r"\\.\DISPLAY1", r"\\.\DISPLAY3"] {
             let mut guide = prepared.guide_mode.clone();
@@ -1649,6 +1660,7 @@ FullscreenMode=0\n",
         let prepared = PreparedSession {
             guide_mode: resolved("guide", 1280, 882),
             target_mode: resolved("target", 1440, 1080),
+            display_source: sample_source(),
         };
         let current_gdi = r"\\.\DISPLAY2";
         let mut guide = prepared.guide_mode.clone();
@@ -1959,7 +1971,7 @@ FullscreenMode=0\n",
         fail_apply_id: Option<String>,
         fail_enable: Option<String>,
         fail_restore: bool,
-        restored_mode_ids: Option<(String, String)>,
+        restored_source: Option<DisplaySource>,
     }
 
     impl TransactionOps for FakeOps {
@@ -2060,12 +2072,10 @@ FullscreenMode=0\n",
         fn restore_display(
             &mut self,
             _original: &DisplayModeSnapshot,
-            guide_mode: &ResolvedDriverMode,
-            target_mode: &ResolvedDriverMode,
+            source: &DisplaySource,
         ) -> Result<()> {
             self.calls.push("restore-display".to_string());
-            self.restored_mode_ids =
-                Some((guide_mode.mode_id.clone(), target_mode.mode_id.clone()));
+            self.restored_source = Some(source.clone());
             if self.fail_restore {
                 bail!("injected display restore failure");
             }
@@ -2110,12 +2120,7 @@ FullscreenMode=0\n",
                 "restore-display"
             ]
         );
-        assert_eq!(
-            ops.restored_mode_ids
-                .as_ref()
-                .map(|(guide, target)| (guide.as_str(), target.as_str())),
-            Some(("guide", "target"))
-        );
+        assert_eq!(ops.restored_source, Some(journal.display_source));
     }
 
     #[test]
@@ -2472,6 +2477,46 @@ bLastConfirmedShouldLetterbox=False\n",
         assert!(!text.contains("ini"));
         assert!(text.contains("original_display_mode"));
         assert!(text.contains("MONITOR-A"));
+    }
+
+    #[test]
+    fn journal_rejects_missing_source_and_stopped_restore_targets() {
+        let mut journal = sample_journal();
+        journal.monitors[0].started = false;
+        assert!(validate_journal(&journal).is_err());
+        let mut encoded = serde_json::to_value(sample_journal()).unwrap();
+        encoded.as_object_mut().unwrap().remove("display_source");
+        assert!(serde_json::from_value::<MonitorDisableAutoJournal>(encoded).is_err());
+    }
+
+    #[test]
+    fn incomplete_old_journal_is_preserved_with_explicit_recovery_guidance() {
+        let path =
+            std::env::temp_dir().join(format!("valstretch-old-journal-{}.json", transaction_id()));
+        let mut old = serde_json::to_value(sample_journal()).unwrap();
+        old["schema_version"] = serde_json::json!(1);
+        old.as_object_mut().unwrap().remove("display_source");
+        let bytes = serde_json::to_vec(&old).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let error = load_journal_from_path(&path).unwrap_err();
+        assert!(format!("{error:#}").contains("不能补齐或迁移旧记录"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn automatic_restore_accepts_external_reenable_and_restores_remaining_monitors() {
+        let journal = sample_journal();
+        let mut ops = FakeOps {
+            stopped: HashSet::from(["MONITOR-B".into()]),
+            ..Default::default()
+        };
+        assert!(restore_external_state(&journal, &mut ops).is_empty());
+        assert_eq!(
+            ops.calls,
+            ["enumerate-monitors", "enable:MONITOR-B", "restore-display"]
+        );
+        assert_eq!(ops.restored_source, Some(journal.display_source));
     }
 
     #[cfg(windows)]

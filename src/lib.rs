@@ -1807,7 +1807,7 @@ mod ui_contract_tests {
     #[test]
     fn monitor_auto_reasserts_config_after_a_confirmed_game_exit() {
         let active_cycle = MONITOR_AUTO
-            .split_once("if let Some(cycle) = active.as_ref() {")
+            .split_once("if let Some(cycle) = active.as_mut() {")
             .unwrap()
             .1
             .split_once("let mut processes = watcher.valorant_processes();")
@@ -1825,6 +1825,19 @@ mod ui_contract_tests {
             .unwrap();
         assert!(restore < repair && repair < waiting);
         assert!(MONITOR_AUTO.contains("MonitorDisableAutoEvent::ConfigReasserted"));
+    }
+
+    #[test]
+    fn active_display_observations_update_status_without_disabling_monitor_controls() {
+        assert!(MAIN.contains("MonitorDisableAutoEvent::DisplayObserved"));
+        assert!(MAIN.contains("\"monitor_auto.phase_active\" | \"monitor_auto.phase_changed\""));
+        assert_eq!(
+            APP_WINDOW
+                .matches("root.monitor-auto-phase-key == \"monitor_auto.phase_changed\"")
+                .count(),
+            2
+        );
+        assert!(ZH_CN.contains("phase_changed ="));
     }
 
     #[test]

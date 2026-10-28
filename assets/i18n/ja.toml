@@ -82,6 +82,7 @@ cancel_delete = "キャンセル"
 confirm_delete = "削除"
 
 [monitor_auto]
+phase_changed = "表示状態が変わりました。ログを確認し、ゲームに戻って確認してください。"
 title = "Monitor 自動ストレッチ"
 redetect = "再検出"
 set_target = "目標に設定"

@@ -82,6 +82,7 @@ cancel_delete = "Отмена"
 confirm_delete = "Удалить"
 
 [monitor_auto]
+phase_changed = "Режим экрана изменился. Проверьте журнал и вернитесь в игру."
 title = "Авторастяжение Monitor"
 redetect = "Обнаружить заново"
 set_target = "Назначить целью"

@@ -371,10 +371,15 @@ impl ProcessWatcher {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ProcessWindowState {
     pub client_width: u32,
     pub client_height: u32,
+}
+
+/// One read-only sample; absence includes hidden or minimized game windows.
+pub fn observe_process_window(pid: u32) -> Result<Option<ProcessWindowState>> {
+    imp::largest_visible_process_window(pid)
 }
 
 /// 引导模式切换后的桌面合成同步结果。
