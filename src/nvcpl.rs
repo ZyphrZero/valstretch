@@ -252,15 +252,6 @@ mod win {
     }
 
     impl NvCplLibrary {
-        /// 按 [`nvcpl_candidates`] 的顺序探测并加载第一个可加载的 `nvcpl.dll`。
-        ///
-        /// 业务调用应优先使用 [`Self::load_first_usable`]，声明所需导出并在候选内完成
-        /// `NvCplApiInit`；这个无能力约束的入口仅保留给诊断探针和兼容调用点。
-        #[cfg(test)]
-        pub(crate) fn load() -> Result<Self> {
-            Self::load_first_usable("nvcpl.dll", Ok)
-        }
-
         /// 选择第一个真正满足调用方能力的控制面板 DLL。
         ///
         /// `bind_and_init` 必须在返回成功前绑定该能力所需的全部导出，并调用

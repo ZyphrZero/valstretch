@@ -1,4 +1,4 @@
-// 集中式主题：所有颜色 / 圆角 / 字体 / 间距都从这里取，组件不再写死色值。
+// 集中式主题令牌：颜色、圆角、字体与间距的唯一来源。
 // 主色采用 VALORANT 品牌红 #ff4655。
 //
 // 明暗切换动画：用一个主题因子 t（0=浅色, 1=深色），
@@ -13,14 +13,11 @@ export global Theme {
     // 明暗因子，作为各颜色 `(浅色).mix(深色, t)` 的混合权重。
     // 注意 Slint 的 mix：factor 是「第一个颜色(浅色)」的权重 —— t=1 → 浅色，t=0 → 深色。
     // 因此 dark-mode=true（深色主题）需要 t=0，反之 t=1。
-    in property <float> preview-t: dark-mode ? 0.0 : 1.0;
-    out property <float> t: preview-t;
+    out property <float> t: dark-mode ? 0.0 : 1.0;
 
     out property <duration> motion-100: instant-theme ? 0ms : 100ms;
     out property <duration> motion-120: instant-theme ? 0ms : 120ms;
     out property <duration> motion-150: instant-theme ? 0ms : 150ms;
-    out property <duration> motion-160: instant-theme ? 0ms : 160ms;
-    out property <duration> motion-180: instant-theme ? 0ms : 180ms;
     out property <duration> motion-200: instant-theme ? 0ms : 200ms;
     out property <duration> motion-220: instant-theme ? 0ms : 220ms;
     out property <duration> motion-240: instant-theme ? 0ms : 240ms;
@@ -43,7 +40,6 @@ export global Theme {
     out property <color> border-highlight: (#7f8997).mix(#566171, t);
 
     // —— 卡片阴影 ——
-    out property <color> shadow: (#0000001a).mix(#00000066, t);
     out property <color> shadow-soft: (#00000014).mix(#0000004d, t);
     out property <color> shadow-medium: (#00000024).mix(#00000080, t);
 
@@ -75,14 +71,12 @@ export global Theme {
     out property <length> radius-window: 8px;
 
     // —— 字体 ——
-    // 主字体 / 等宽字体为嵌入的 Google Fonts 可变字体（运行时经 fontique 注册，见 main.rs）；
+    // 主字体为嵌入的 Google Fonts 可变字体（运行时经 fontique 注册，见 src/app/window.rs）；
     // 中文走 fontique 回落链：PingFang SC → Hiragino Sans GB → 微软雅黑。
     out property <string> font-family: "Plus Jakarta Sans";
-    out property <string> mono-family: "JetBrains Mono";
     // 图标字体由 Rust 根据系统字体目录选择：优先 Fluent，Win10 回退到 MDL2。
     // 主窗口与独立 Toast 各有 Theme 实例，初始化时会同步设置。
     in property <string> icon-font: "Segoe MDL2 Assets";
-    out property <length> fs-title: 20px;
     out property <length> fs-h2: 14px;
     out property <length> fs-body: 13px;
     out property <length> fs-small: 12px;

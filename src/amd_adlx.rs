@@ -349,32 +349,6 @@ impl<'a> AmdAdlx<'a> {
         Ok(false)
     }
 
-    pub(crate) fn set_full_panel_gpu_scaling(&self) -> Result<()> {
-        let previous_gpu_scaling = self.read_gpu_scaling()?;
-        let previous_method = self.read_scaling_method()?;
-        self.set_gpu_scaling_raw(true)?;
-        if let Err(error) = self.set_scaling_method_raw(AmdScalingMethod::FullPanel) {
-            let rollback = self.set_gpu_scaling_raw(previous_gpu_scaling).map(|_| ());
-            return match rollback {
-                Ok(()) => Err(error.context("设置 AMD 整个面板模式失败，已恢复 GPU 缩放原值")),
-                Err(rollback_error) => Err(error.context(format!(
-                    "设置 AMD 整个面板模式失败，恢复 GPU 缩放原值也失败: {rollback_error:#}"
-                ))),
-            };
-        }
-
-        self.finish_verified_change(
-            "GPU 缩放 / 整个面板",
-            (previous_gpu_scaling, previous_method),
-            (true, AmdScalingMethod::FullPanel),
-            |adlx| Ok((adlx.read_gpu_scaling()?, adlx.read_scaling_method()?)),
-            |adlx, (gpu_scaling, method)| {
-                adlx.set_scaling_method_raw(method)?;
-                adlx.set_gpu_scaling_raw(gpu_scaling).map(|_| ())
-            },
-        )
-    }
-
     fn services_vtable(&self) -> Result<&AdlxDisplayServicesVTable> {
         unsafe {
             self.display_services

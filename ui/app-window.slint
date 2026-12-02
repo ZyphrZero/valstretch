@@ -1,12 +1,6 @@
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, CompactCheckBox, CompactSpinBox, PresetChip, Toast, ToggleSwitch, IconButton, RefreshIconButton, SegmentedTabs, RegionStatusSwitch, RegionSwitch, SquareButton, FieldLabel, SelectableLogView, Tips, TipsOverlayState, TipsOverlay, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
-
-// 分辨率预设：宽 / 高。
-struct Preset {
-    w: int,
-    h: int,
-}
+import { ActionButton, CompactCheckBox, CompactSpinBox, Toast, ToggleSwitch, IconButton, RefreshIconButton, SegmentedTabs, RegionSwitch, FieldLabel, SelectableLogView, Tips, TipsOverlayState, TipsOverlay, Dialog, ToastKind, ThemedSelect, ThemedTextInput } from "components.slint";
 
 export struct DriverModeRow {
     id: string,
@@ -307,33 +301,24 @@ export component AppWindow inherits Window {
     no-frame: true;
     background: transparent;
 
-    // 小面板：默认窄宽（宽度下限 400px，可拖拽加宽）；主页保持紧凑，进入「高级设置」二级页面 / 弹窗时切到稍高的紧凑尺寸（非长条）。
-    // 注意：Window 的 height 绑定无法驱动 OS 窗口缩放，实际缩放由 Rust 经 resize-panel 回调 set_size 完成。
+    // Window 的声明式 height 约束不能驱动 OS 窗口缩放，实际缩放由 Rust 经 resize-panel 回调完成。
     property <bool> secondary-page: root.advanced-page || root.performance-page;
-    property <bool> driver-manager-visible: !root.secondary-page && root.resolution-route == 1;
-    property <bool> expanded: root.secondary-page || root.about-visible || root.disclaimer-visible || root.driver-manager-visible;
     preferred-width: 400px;
     min-width: 400px;
-    preferred-height: 372px;
+    preferred-height: 620px;
     min-height: 392px;
 
-    // 用户自定义窗口大小（逻辑像素）：宽度可自由拖拽，高度以「页面所需高度」为下限。
-    // 拖拽结束后由 Rust 回写这两个属性，用于持久化到 settings.json 及作为自动高度调整的下限。
+    // 用户拖拽调整并持久化的窗口逻辑尺寸；页面切换时以此作为高度下限。
     in-out property <int> window-width: 400;
     in-out property <int> window-height: 392;
 
-    // ---- 与 Rust 交互的属性（名称保持不变） ----
+    // ---- 与 Rust 交互的属性 ----
     in-out property <string> config-root;
     in-out property <string> config-root-cn;
     in-out property <string> config-root-intl;
     in-out property <int> config-region: 0;
-    in-out property <int> manual-config-region: 0;
     in-out property <bool> syncing-config-root-from-region: false;
     in-out property <bool> auto-configuring: false;
-    in-out property <int> target-width: 1440;
-    in-out property <int> target-height: 1080;
-    // 0=原有 cfg/已有模式路线，1=禁用 Monitor + NVIDIA/AMD 驱动模式管理路线
-    in-out property <int> resolution-route: 1;
     in-out property <bool> monitor-route-active: false;
     in-out property <bool> driver-mode-busy: false;
     in-out property <string> monitor-auto-target-mode-id;
@@ -341,9 +326,9 @@ export component AppWindow inherits Window {
     in-out property <bool> monitor-auto-modify-cfg: true;
     in-out property <int> monitor-auto-window-mode: 1;
     in-out property <bool> monitor-auto-fill: true;
-    // 下拉框按推荐顺序显示；持久化仍保留 0=全屏、1=全屏窗口的原有语义。
+    // 下拉框按推荐顺序显示；持久化保留 0=全屏、1=全屏窗口的枚举语义。
     property <int> monitor-auto-window-mode-option: root.monitor-auto-window-mode == 1 ? 0 : 1;
-    // 下拉框使用整数索引，持久化仍保留 bool 语义：0=填充，1=不填充。
+    // 下拉框索引映射 bool 语义：0=填充，1=不填充。
     property <int> monitor-auto-fill-option: root.monitor-auto-fill ? 0 : 1;
     in property <string> monitor-auto-phase-key: "monitor_auto.phase_disabled";
     in property <string> monitor-auto-guide-status-key: "monitor_auto.guide_missing";
@@ -357,9 +342,9 @@ export component AppWindow inherits Window {
     in-out property <string> monitor-panel-error;
     in-out property <bool> monitor-panel-busy: false;
     in-out property <bool> monitor-panel-expanded: false;
-    property <bool> monitor-auto-locked: root.resolution-route == 1 && root.auto-mode;
+    property <bool> monitor-auto-locked: root.auto-mode;
     property <length> driver-manager-mode-offset: root.mode == 0 ? 190px : 0px;
-    // 多显示器提示行出现时，自动页其下所有绝对定位块整体下移 36px，原有间距保持不变。
+    // 多显示器提示行出现时，自动页下方绝对定位块整体下移 36px。
     property <length> monitor-auto-multi-monitor-offset:
         root.mode == 0 && root.monitor-auto-multi-monitor-detected ? 36px : 0px;
     property <length> monitor-panel-visible-list-height:
@@ -426,29 +411,18 @@ export component AppWindow inherits Window {
         return root.translations-ready ? root.translate(root.language, key, args) : "";
     }
 
-    in property <string> status-text: root.t("status.idle");
-    // 状态文案与通知类型：由 Rust 设置。屏幕通知改由 Rust 在 set_status 中显式触发，
-    // 不再经 changed status-text 联动（后者经 ChangeTracker 异步执行，无法按需抑制）。
-    in-out property <ToastKind> toast-type: info;
-    in property <string> current-res: root.t("status.unknown");
-    in property <string> original-res: root.t("status.unknown");
     in-out property <string> log-text;
     in-out property <bool> diagnostics-exporting: false;
     callback export-diagnostics();
     in property <[string]> ini-files;
-    in property <bool> config-ready-cn: false;
-    in property <bool> config-ready-intl: false;
     in property <bool> game-running: false;
 
-    // ---- 回调（名称保持不变） ----
+    // ---- 回调 ----
     callback browse-folder();
     callback open-config-directory();
     callback config-root-changed();
     callback config-region-changed();
     callback auto-configure();
-    callback apply-config();
-    callback restore-config();
-    callback resolution-route-changed(int);
     callback refresh-driver-modes();
     callback startup-driver-modes-ready();
     callback create-driver-modes(bool, bool, bool, bool, int, int, int);
@@ -572,10 +546,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ---- 引导提示：开启自动拉伸但未设置 / 未检测到游戏目录时弹出，引导用户去「高级设置」 ----
-    in-out property <bool> need-dir-hint: false;
-    in-out property <string> hint-text;
-
     // ---- 二级页面：是否处于「高级设置」页（内部） ----
     property <bool> advanced-page: false;
     // ---- 二级页面：Windows 性能优化 ----
@@ -612,36 +582,23 @@ export component AppWindow inherits Window {
         Theme.instant-theme = instant;
     }
 
-    // ---- 分辨率预设（驱动 PresetChip 列表） ----
-    property <[Preset]> presets: [
-        { w: 1440, h: 1080 },
-        { w: 1280, h: 960 },
-        { w: 1280, h: 1024 },
-    ];
-
-    // ---- 页面过渡动画 ----
-    // 设置页仅做柔和淡入，配合 Rust 侧窗口高度的缓动：窗口在垂直方向长高时，
-    // 内容若再水平侧滑会方向冲突，故移除 main-x/settings-x 横向位移，只保留 opacity 淡入。
+    // 二级页面仅做 opacity 淡入，避免与窗口垂直高度缓动产生方向冲突。
     property <float> settings-opacity: root.advanced-page ? 1.0 : 0.0;
     animate settings-opacity { duration: Theme.motion-200; easing: ease-out; }
     property <float> performance-opacity: root.performance-page ? 1.0 : 0.0;
     animate performance-opacity { duration: Theme.motion-200; easing: ease-out; }
-    // ---- 运行日志显示开关（默认关闭，不显示日志窗口） ----
     in-out property <bool> show-log: false;
-    // ---- 启动 / 托盘设置 ----
     in-out property <bool> launch-at-startup: false;
     in-out property <bool> startup-minimized-to-tray: false;
     in-out property <bool> close-to-tray: false;
     in-out property <bool> panel-visible: true;
-    // ---- 界面过渡动画（开启时忽略 Windows「动画效果」系统设置，由 Rust 应用到 Slint 运行时） ----
+    // 开启时忽略 Windows「动画效果」系统设置，由 Rust 应用到 Slint 运行时。
     in-out property <bool> ui-animations: true;
     callback ui-animations-changed(bool);
 
-    // ---- 通知设置（与 Rust 交互；由 Rust 持久化） ----
     in-out property <bool> notify-enabled: true;
     // 位置：0=右下 1=右上 2=左下 3=左上 4=顶部居中 5=底部居中
     in-out property <int> notify-position: 4;
-    // 停留时长（秒）
     in-out property <int> notify-duration-secs: 3;
     in-out property <int> poll-interval-ms: 250;
     // NVIDIA 驱动缩放模式：0=纵横比 1=无缩放 2=全屏幕 3=整数缩放
@@ -653,12 +610,10 @@ export component AppWindow inherits Window {
     in-out property <int> scaling-vendor: 0;
     in-out property <bool> scaling-settings-available: false;
     in-out property <string> scaling-settings-error: "";
-    // AMD Software 显示设置
     in-out property <int> amd-scaling-method: 0;
     in-out property <bool> amd-gpu-scaling: true;
     in-out property <bool> amd-integer-scaling: false;
     in-out property <bool> amd-hdcp: true;
-    // 通知位置下拉选项
     property <[string]> language-options: [
         root.t("settings.languages.zh_cn"),
         root.t("settings.languages.en"),
@@ -671,10 +626,6 @@ export component AppWindow inherits Window {
     property <[string]> mode-options: [
         root.t("mode.auto"),
         root.t("mode.manual"),
-    ];
-    property <[string]> resolution-route-options: [
-        root.t("advanced.resolution_route_existing"),
-        root.t("advanced.resolution_route_monitor_disabled"),
     ];
     property <[string]> scaling-method-options: [
         root.t("advanced.scaling_method_aspect_ratio"),
@@ -709,12 +660,6 @@ export component AppWindow inherits Window {
         root.t("monitor_auto.fill_enabled"),
         root.t("monitor_auto.fill_disabled")
     ];
-    property <string> detected-label: root.t("region.detected");
-    property <string> not-detected-label: root.t("region.not_detected");
-    property <bool> current-config-ready: root.manual-config-region == 0 ? root.config-ready-cn : root.config-ready-intl;
-    property <bool> current-apply-ready: root.resolution-route == 0 && root.current-config-ready;
-    property <bool> current-restore-ready: root.resolution-route == 0 && root.current-config-ready;
-    property <string> missing-config-hint: root.t("advanced.missing_config_hint");
     // 应用设置变化时请求 Rust 持久化
     callback persist-settings();
     callback scaling-method-changed(int);
@@ -743,18 +688,11 @@ export component AppWindow inherits Window {
         root.syncing-config-root-from-region = false;
         root.persist-settings();
     }
-    changed target-width => { root.persist-settings(); }
-    changed target-height => { root.persist-settings(); }
-    changed resolution-route => {
-        root.resolution-route-changed(root.resolution-route);
-        root.persist-settings();
-    }
     changed auto-mode => { root.persist-settings(); }
     changed language => {
         root.language-changed();
         root.persist-settings();
     }
-    changed manual-config-region => { root.persist-settings(); }
     changed monitor-auto-target-mode-id => { root.persist-settings(); }
     changed monitor-auto-guide-delay-ms => { root.persist-settings(); }
     changed monitor-auto-modify-cfg => { root.persist-settings(); }
@@ -905,20 +843,15 @@ export component AppWindow inherits Window {
         root.t("about.feature_native"),
     ];
 
-    // 状态文案仅用于面板显示；屏幕通知由 Rust 在 set_status 中按需显式触发
-    // （绑定 changed status-text 会经 ChangeTracker 异步执行，无法在「启动恢复」等场景抑制）。
+    // 屏幕通知由 Rust 在 set_status 中按需显式触发。
 
     pure function desired-panel-height() -> length {
-        return root.driver-manager-visible
+        return !root.secondary-page
             ? (root.mode == 0 ? 800px : 620px)
-            : (root.expanded ? 500px : 392px);
+            : 500px;
     }
 
-    // 驱动模式管理页使用更高窗口展示更多分辨率；其他二级页保持 500px，主页保持 392px。
-    changed expanded => {
-        root.resize-panel(root.desired-panel-height());
-    }
-    changed driver-manager-visible => {
+    changed secondary-page => {
         root.resize-panel(root.desired-panel-height());
     }
     changed mode => {
@@ -1094,8 +1027,8 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 preferred-width: 400px;
                 min-width: 400px;
-                preferred-height: root.expanded ? 466px : 358px;
-                min-height: root.expanded ? 466px : 358px;
+                preferred-height: 466px;
+                min-height: 466px;
                 VerticalLayout {
                     width: 100%;
                     height: 100%;
@@ -1105,7 +1038,7 @@ export component AppWindow inherits Window {
                     padding-bottom: 14px;
                     spacing: 12px;
 
-                // —— 自动 / 手动 视图切换（仅主页显示；手动操作藏在「手动」后） ——
+                // —— 自动 / 手动 视图切换（仅主页显示） ——
                 if !root.secondary-page: SegmentedTabs {
                     options: root.mode-options;
                     current: root.mode;
@@ -1113,242 +1046,7 @@ export component AppWindow inherits Window {
                     changed(i) => { root.mode = i; }
                 }
 
-                // —— 区服配置状态（自动页只读展示；手动页可切换当前操作区服） ——
-                if !root.secondary-page && root.resolution-route == 0: RegionStatusSwitch {
-                    current: root.manual-config-region;
-                    selectable: root.mode == 1;
-                    options: root.config-region-options;
-                    detected-label: root.detected-label;
-                    not-detected-label: root.not-detected-label;
-                    cn-ready: root.config-ready-cn;
-                    intl-ready: root.config-ready-intl;
-                    changed(i) => { root.manual-config-region = i; }
-                }
-
-                // —— 目标分辨率（标签 + 预设，仅主页显示） ——
-                if !root.secondary-page && root.resolution-route == 0: VerticalLayout {
-                    spacing: 8px;
-                    FieldLabel { text: root.t("home.target_resolution"); }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        for p in root.presets: PresetChip {
-                            text: "\{p.w}×\{p.h}";
-                            horizontal-stretch: 1;
-                            selected: root.target-width == p.w && root.target-height == p.h;
-                            clicked => { root.target-width = p.w; root.target-height = p.h; }
-                        }
-                    }
-                }
-
-                // —— 显示分辨率（标签 + 状态卡：当前 → 目标，仅主页显示） ——
-                if !root.secondary-page && root.resolution-route == 0: VerticalLayout {
-                    spacing: 8px;
-                    FieldLabel { text: root.t("home.display_resolution"); }
-                    Rectangle {
-                        height: 46px;
-                        border-radius: Theme.radius-lg;
-                        background: Theme.surface-raised;
-                        border-width: 0px;
-                        border-color: transparent;
-                        drop-shadow-blur: 0px;
-                        drop-shadow-color: Theme.shadow-soft;
-
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 10px;
-                            spacing: 10px;
-
-                            VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 0;
-                                Rectangle {
-                                    width: 26px;
-                                    height: 26px;
-                                    border-radius: Theme.radius-sm;
-                                    background: Theme.surface-inset;
-                                    border-width: 0px;
-                                    border-color: transparent;
-                                    Image {
-                                        x: 4px;
-                                        y: 4px;
-                                        width: 18px;
-                                        height: 18px;
-                                        image-fit: contain;
-                                        source: @image-url("../assets/svg/computer.svg");
-                                        colorize: Theme.text-secondary;
-                                    }
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 0;
-                                Text {
-                                    text: root.t("home.current_prefix") + root.current-res;
-                                    color: Theme.text-secondary;
-                                    font-size: Theme.fs-small;
-                                    font-weight: 500;
-                                    font-family: Theme.font-family;
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 0;
-                                width: 28px;
-                                Text {
-                                    text: "\u{E72A}";
-                                    font-family: Theme.icon-font;
-                                    font-size: 12px;
-                                    color: Theme.text-muted;
-                                }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                            VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 0;
-                                Rectangle {
-                                    height: 26px;
-                                    border-radius: 13px;
-                                    background: #ff465524;
-                                    border-width: 0px;
-                                    border-color: transparent;
-                                    HorizontalLayout {
-                                        padding-left: 10px;
-                                        padding-right: 10px;
-                                        Text {
-                                            text: "\{root.target-width}×\{root.target-height}";
-                                            color: Theme.accent;
-                                            font-size: Theme.fs-tiny;
-                                            font-weight: 700;
-                                            font-family: Theme.font-family;
-                                            vertical-alignment: center;
-                    }
-                }
-            }
-        }
-    }
-}
-                }
-
-                // —— 自动视图：自动拉伸状态卡（保留标题 / 状态层级，仅压缩外部留白） ——
-                if !root.secondary-page && root.resolution-route == 0 && root.mode == 0: Rectangle {
-                    height: 58px;
-                    border-radius: Theme.radius-lg;
-                    background: root.auto-mode
-                        ? (Theme.dark-mode ? #2a1f27 : Theme.accent-soft)
-                        : Theme.surface-raised;
-                    border-width: 1px;
-                    border-color: root.auto-mode ? Theme.accent : transparent;
-                    drop-shadow-blur: 0px;
-                    drop-shadow-color: root.auto-mode ? Theme.shadow-medium : Theme.shadow-soft;
-                    animate border-color { duration: Theme.motion-180; easing: ease-out; }
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 14px;
-                        spacing: 12px;
-
-                        // 状态点
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
-                            Rectangle {
-                                width: 9px;
-                                height: 9px;
-                                border-radius: 5px;
-                                background: root.auto-mode
-                                    ? (root.game-running ? Theme.success : Theme.accent)
-                                    : Theme.text-muted;
-                                animate background { duration: Theme.motion-160; }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 1px;
-                            Text {
-                                text: root.t("home.auto_stretch");
-                                color: Theme.text-primary;
-                                font-size: Theme.fs-h2;
-                                font-weight: 700;
-                                font-family: Theme.font-family;
-                            }
-                            Text {
-                                text: root.auto-mode
-                                    ? (root.game-running
-                                        ? root.t("home.in_game_applied")
-                                        : root.t("home.standby_waiting_game"))
-                                    : root.t("home.auto_stretch_hint");
-                                color: root.auto-mode
-                                    ? (root.game-running ? Theme.success : Theme.text-secondary)
-                                    : Theme.text-muted;
-                                font-size: Theme.fs-tiny;
-                                font-family: Theme.font-family;
-                                overflow: elide;
-                            }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
-                            ToggleSwitch {
-                                track-width: 50px;
-                                track-height: 28px;
-                                knob-inset: 4px;
-                                checked <=> root.auto-mode;
-                                toggled => { root.auto-mode-toggled(self.checked); }
-                            }
-                        }
-                    }
-                }
-
-                // —— 手动视图：大号「手动应用」+ 方形「恢复」（仅主页显示） ——
-                // 手动按钮保持紧凑高度，减少上下留白。
-                if !root.secondary-page && root.resolution-route == 0 && root.mode == 1: Rectangle {
-                    height: 52px;
-
-                    HorizontalLayout {
-                        y: 6px;
-                        width: 100%;
-                        height: 40px;
-                        spacing: 10px;
-                        ActionButton {
-                            text: root.t("home.apply_manually");
-                            icon: "\u{E73E}";
-                            kind: "primary";
-                            btn-height: 40px;
-                            enabled: root.current-apply-ready;
-                            force-touch-enabled: root.resolution-route == 0 && !root.current-config-ready;
-                            clicked => {
-                                if (root.current-apply-ready) {
-                                    root.apply-config();
-                                } else {
-                                    root.hint-text = root.missing-config-hint;
-                                    root.need-dir-hint = true;
-                                }
-                            }
-                        }
-                        SquareButton {
-                            icon: "\u{E72C}";
-                            icon-size: 22px;
-                            size: 40px;
-                            hit-size: 34px;
-                            enabled: root.current-restore-ready;
-                            force-touch-enabled: root.resolution-route == 0 && !root.current-config-ready;
-                            ghost: true;
-                            accent-on-hover: true;
-                            icon-weight: 800;
-                            clicked => {
-                                if (root.current-restore-ready) {
-                                    root.restore-config();
-                                } else {
-                                    root.hint-text = root.missing-config-hint;
-                                    root.need-dir-hint = true;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if root.driver-manager-visible: Rectangle {
+                if !root.secondary-page: Rectangle {
                     vertical-stretch: 1;
                     horizontal-stretch: 1;
                     clip: true;
@@ -1407,7 +1105,7 @@ export component AppWindow inherits Window {
                             icon: "\u{E7F8}";
                             kind: "primary";
                             horizontal-stretch: 1;
-                            enabled: !root.monitor-route-active && !root.driver-mode-busy;
+                            enabled: !root.monitor-route-active && !root.auto-mode && !root.driver-mode-busy;
                             clicked => { root.disable-monitors(); }
                         }
                         ActionButton {
@@ -1504,7 +1202,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // 多显示器预告知：本路线在游戏期间会停用全部 Monitor 设备。
+                    // 多显示器预告知：自动拉伸在游戏期间会停用全部 Monitor 设备。
                     if root.mode == 0 && root.monitor-auto-multi-monitor-detected: VerticalLayout {
                         x: 0px;
                         y: 132px;
@@ -1559,8 +1257,8 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // 禁用 Monitor 自动路线的 cfg 协作设置；手动视图和原有 cfg 路线不显示。
-                    if root.resolution-route == 1 && root.mode == 0: Rectangle {
+                    // 自动模式 cfg 协作设置（仅自动视图显示）。
+                    if root.mode == 0: Rectangle {
                         x: 0px;
                         y: 168px + root.monitor-auto-multi-monitor-offset;
                         width: 100%;
@@ -2399,9 +2097,6 @@ export component AppWindow inherits Window {
                         }
                 }
                 }
-
-                    // 主页底部弹性留白，使内容顶部对齐（随主页 if 一起出现/移除）。
-                    if !root.secondary-page && !root.driver-manager-visible: Rectangle { vertical-stretch: 1; }
                 }
                 // ===== 「高级设置」二级页面（overlay：绝对铺满内容区，覆盖主页之上） =====
                 // 进入时先立即可见，让 opacity 有机会从 0 淡入；退出时等淡出接近完成再移除，
@@ -2518,26 +2213,7 @@ export component AppWindow inherits Window {
                             // 分隔线
                             Rectangle { height: 1px; background: Theme.border; }
 
-                            // ① 分辨率实现路线
-                            VerticalLayout {
-                                spacing: 8px;
-                                AdvancedSectionLabel {
-                                    text: root.t("advanced.resolution_route");
-                                }
-                                ThemedSelect {
-                                    width: 100%;
-                                    options: root.resolution-route-options;
-                                    current <=> root.resolution-route;
-                                    enabled: !root.monitor-route-active
-                                        && !root.auto-mode
-                                        && !root.driver-mode-busy;
-                                }
-                            }
-
-                            // 分隔线
-                            Rectangle { height: 1px; background: Theme.border; }
-
-                            // ② VALORANT 安装或配置目录
+                            // ① VALORANT 安装或配置目录
                             VerticalLayout {
                                 spacing: 9px;
                                 config-path-title-row := HorizontalLayout {
@@ -2817,34 +2493,7 @@ export component AppWindow inherits Window {
                             // 分隔线
                             Rectangle { height: 1px; background: Theme.border; }
 
-                            // ③ 自定义目标分辨率
-                            if root.resolution-route == 0: VerticalLayout {
-                                spacing: 8px;
-                                AdvancedSectionLabel { text: root.t("advanced.custom_resolution"); }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    Text { height: 30px; text: "X"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
-                                    CompactSpinBox {
-                                        minimum: 1;
-                                        maximum: 16000;
-                                        value <=> root.target-width;
-                                        width: 92px;
-                                    }
-                                    Text { height: 30px; text: "Y"; color: Theme.text-secondary; font-size: Theme.fs-small; font-family: Theme.font-family; vertical-alignment: center; }
-                                    CompactSpinBox {
-                                        minimum: 1;
-                                        maximum: 16000;
-                                        value <=> root.target-height;
-                                        width: 92px;
-                                    }
-                                }
-                            }
-
-                            // 分隔线
-                            if root.resolution-route == 0: Rectangle { height: 1px; background: Theme.border; }
-
-                            // ④ 鼠标灵敏度换算
+                            // ③ 鼠标灵敏度换算
                             VerticalLayout {
                                 spacing: 8px;
                                 HorizontalLayout {
@@ -3210,7 +2859,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    // 通知改由独立的 ToastWindow（见文件末尾）显示在屏幕角落，不再压在面板之上。
+    // 通知由独立的 ToastWindow 显示在屏幕角落。
 
     // —— 关于本工具弹窗 ——
     if root.about-visible: Dialog {
@@ -4108,70 +3757,6 @@ export component AppWindow inherits Window {
                         && root.driver-hotkey-error == "";
                     horizontal-stretch: 1;
                     clicked => { root.save-driver-hotkey(); }
-                }
-            }
-        }
-    }
-
-    // —— 引导提示弹窗：开启自动拉伸但未设置 / 未检测到游戏目录时，引导去「高级设置」 ——
-    if root.need-dir-hint: Dialog {
-        viewport-radius: Theme.radius-window;
-        card-width: root.width - 56px;
-        card-height: 188px;
-        dismissed => { root.need-dir-hint = false; }
-
-        VerticalLayout {
-            padding: 12px;
-            spacing: 8px;
-
-            // 标题行：警告图标 + 标题
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                Text {
-                    text: "\u{E7BA}";
-                    font-family: Theme.icon-font;
-                    font-size: 18px;
-                    color: Theme.warning;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: root.t("hint.game_dir_not_set");
-                    color: Theme.text-primary;
-                    font-size: Theme.fs-h2;
-                    font-weight: 700;
-                    font-family: Theme.font-family;
-                    vertical-alignment: center;
-                }
-            }
-
-            // 正文（具体说明由 Rust 设置）
-            Text {
-                text: root.hint-text;
-                color: Theme.text-secondary;
-                font-size: Theme.fs-small;
-                font-family: Theme.font-family;
-                wrap: word-wrap;
-                vertical-stretch: 1;
-            }
-
-            // 按钮行：知道了 / 去高级设置
-            HorizontalLayout {
-                spacing: 8px;
-                ActionButton {
-                    text: root.t("hint.got_it");
-                    horizontal-stretch: 1;
-                    clicked => { root.need-dir-hint = false; }
-                }
-                ActionButton {
-                    text: root.t("hint.advanced_settings");
-                    icon: "\u{E713}";
-                    kind: "primary";
-                    horizontal-stretch: 1;
-                    clicked => {
-                        root.need-dir-hint = false;
-                        root.advanced-page = true;
-                    }
                 }
             }
         }

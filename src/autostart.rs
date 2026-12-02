@@ -1,22 +1,23 @@
 //! Windows 当前用户登录启动任务。
 //!
-//! 计划任务使用交互式登录令牌，并根据 ValStretch 当前权限选择运行级别；旧 HKCU Run
-//! 项只在迁移时清理，不再作为启动实现。
+//! 计划任务使用交互式登录令牌，并根据 ValStretch 当前权限选择运行级别；
+//! 同步时一并清理旧版 `HKCU\...\Run\ValStretch` 注册表残留，避免关闭自启后仍被拉起。
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::Command;
 
-pub const VALUE_NAME: &str = "ValStretch";
-pub const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-pub const STARTUP_APPROVED_SUBKEY: &str =
-    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 const TASK_NAME_USER: &str = "ValStretch";
 const TASK_NAME_ADMIN: &str = "ValStretch (Admin)";
 const TASK_XML_DIR: &str = "tasks";
 const TASK_XML_USER: &str = "valstretch-task-user.xml";
 const TASK_XML_ADMIN: &str = "valstretch-task-admin.xml";
+#[cfg(windows)]
+const LEGACY_RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#[cfg(windows)]
+const LEGACY_STARTUP_APPROVED_SUBKEY: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 
 #[derive(Clone, Copy)]
 enum TaskMode {
@@ -196,21 +197,52 @@ pub fn synchronize(enabled: bool, minimized: bool) -> Result<()> {
     }
 }
 
+#[cfg(windows)]
+fn remove_legacy_startup_entry() -> Result<()> {
+    use std::io::ErrorKind;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE};
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    for (subkey, label) in [
+        (LEGACY_RUN_SUBKEY, "HKCU Run"),
+        (LEGACY_STARTUP_APPROVED_SUBKEY, "StartupApproved\\Run"),
+    ] {
+        match hkcu.open_subkey_with_flags(subkey, KEY_SET_VALUE) {
+            Ok(key) => match key.delete_value(TASK_NAME_USER) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "删除旧版 {label}\\{TASK_NAME_USER} 启动项失败；请检查安全软件或企业策略"
+                        )
+                    });
+                }
+            },
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("打开旧版 {label} 注册表项失败；请检查用户注册表权限")
+                });
+            }
+        }
+    }
+
+    if let Ok(key) = hkcu.open_subkey_with_flags(LEGACY_RUN_SUBKEY, KEY_QUERY_VALUE) {
+        if let Ok(value) = key.get_raw_value(TASK_NAME_USER) {
+            bail!(
+                "删除旧版 HKCU Run\\{TASK_NAME_USER} 启动项后仍能回读到值（类型={:?}）。请检查安全软件或企业策略是否阻止注册表删除，然后重新设置开机自启动",
+                value.vtype
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(windows))]
 pub fn synchronize(_enabled: bool, _minimized: bool) -> Result<()> {
     bail!("开机自启动仅支持 Windows")
-}
-
-#[cfg(windows)]
-fn remove_legacy_startup_entry() -> Result<()> {
-    remove_run_value()?;
-    clear_startup_approved_disable_flag()?;
-    if let Some(value) = read_run_value()? {
-        bail!(
-            "删除旧 HKCU Run\\ValStretch 启动项后仍能回读到值: {value}。请检查安全软件或企业策略是否阻止注册表删除，然后重新设置开机自启动"
-        );
-    }
-    Ok(())
 }
 
 #[cfg(windows)]
@@ -445,167 +477,6 @@ fn normalized_windows_path(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-#[cfg(windows)]
-fn read_run_value() -> Result<Option<String>> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
-        REG_SZ, REG_VALUE_TYPE,
-    };
-
-    let subkey = wide_null(RUN_SUBKEY);
-    let value_name = wide_null(VALUE_NAME);
-    let mut key = HKEY::default();
-    unsafe {
-        let open = RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            KEY_QUERY_VALUE,
-            &mut key,
-        );
-        if open == ERROR_FILE_NOT_FOUND {
-            return Ok(None);
-        }
-        open.ok()
-            .context("读取 HKCU Run 注册表项失败；请检查用户注册表权限")?;
-
-        let read_result = (|| -> Result<Option<String>> {
-            let mut kind = REG_VALUE_TYPE::default();
-            let mut size = 0u32;
-            let query_size = RegQueryValueExW(
-                key,
-                PCWSTR(value_name.as_ptr()),
-                None,
-                Some(&mut kind),
-                None,
-                Some(&mut size),
-            );
-            if query_size == ERROR_FILE_NOT_FOUND {
-                return Ok(None);
-            }
-            query_size
-                .ok()
-                .context("读取 HKCU Run\\ValStretch 长度失败")?;
-            if kind != REG_SZ {
-                bail!(
-                    "HKCU Run\\ValStretch 类型不是 REG_SZ（actual={}）。请删除该异常启动项后，在高级设置中重新开启开机自启动",
-                    kind.0
-                );
-            }
-            let mut data = vec![0u8; size as usize];
-            RegQueryValueExW(
-                key,
-                PCWSTR(value_name.as_ptr()),
-                None,
-                Some(&mut kind),
-                Some(data.as_mut_ptr()),
-                Some(&mut size),
-            )
-            .ok()
-            .context("读取 HKCU Run\\ValStretch 内容失败")?;
-            if !size.is_multiple_of(2) {
-                bail!("HKCU Run\\ValStretch 不是有效的 UTF-16 字符串");
-            }
-            let units = data[..size as usize]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|bytes| u16::from_ne_bytes(*bytes))
-                .take_while(|unit| *unit != 0)
-                .collect::<Vec<_>>();
-            Ok(Some(String::from_utf16(&units).context(
-                "HKCU Run\\ValStretch 不是有效的 Unicode 字符串",
-            )?))
-        })();
-        let close_result = RegCloseKey(key)
-            .ok()
-            .context("关闭 HKCU Run 注册表项失败；请重启 Windows 后重试");
-        let value = read_result?;
-        close_result?;
-        Ok(value)
-    }
-}
-
-#[cfg(windows)]
-fn remove_run_value() -> Result<()> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-    };
-
-    let subkey = wide_null(RUN_SUBKEY);
-    let value_name = wide_null(VALUE_NAME);
-    let mut key = HKEY::default();
-    unsafe {
-        let open = RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            KEY_SET_VALUE,
-            &mut key,
-        );
-        if open == ERROR_FILE_NOT_FOUND {
-            return Ok(());
-        }
-        open.ok().context("打开 HKCU Run 以删除 ValStretch 失败")?;
-        let deleted = RegDeleteValueW(key, PCWSTR(value_name.as_ptr()));
-        let close_result = RegCloseKey(key).ok().context("关闭 HKCU Run 注册表项失败");
-        if deleted != ERROR_FILE_NOT_FOUND && deleted != ERROR_SUCCESS {
-            deleted
-                .ok()
-                .context("删除 HKCU Run\\ValStretch 失败；请检查安全软件或企业策略")?;
-        }
-        close_result?;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn clear_startup_approved_disable_flag() -> Result<()> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-    };
-
-    let subkey = wide_null(STARTUP_APPROVED_SUBKEY);
-    let value_name = wide_null(VALUE_NAME);
-    let mut key = HKEY::default();
-    unsafe {
-        let open = RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            KEY_SET_VALUE,
-            &mut key,
-        );
-        if open == ERROR_FILE_NOT_FOUND {
-            return Ok(());
-        }
-        open.ok()
-            .context("打开 StartupApproved\\Run 失败；请检查用户注册表权限")?;
-        let deleted = RegDeleteValueW(key, PCWSTR(value_name.as_ptr()));
-        let close_result = RegCloseKey(key)
-            .ok()
-            .context("关闭 StartupApproved\\Run 失败");
-        if deleted != ERROR_FILE_NOT_FOUND && deleted != ERROR_SUCCESS {
-            deleted.ok().context(
-                "清除 ValStretch 的 StartupApproved 状态失败；请在任务管理器中启用启动项",
-            )?;
-        }
-        close_result?;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn wide_null(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -704,7 +575,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn temporary_executables_are_rejected_before_registry_changes() {
+    fn temporary_executables_are_rejected_before_task_changes() {
         let temporary = std::env::temp_dir()
             .join("ValStretch")
             .join("valstretch.exe");

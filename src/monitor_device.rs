@@ -1,4 +1,4 @@
-//! 禁用监视器路线专用的 Monitor PnP 设备状态控制。
+//! Monitor PnP 设备状态控制。
 //!
 //! 批量路线先枚举设备管理器中全部 present Monitor，再按 instance ID 执行写操作。
 //! 每次写入都会重新校验设备类，绝不操作 Display Adapter。
@@ -79,7 +79,7 @@ pub(crate) fn describe_configret(code: u32, operation: DevNodeOperation) -> Stri
         }
         configret_codes::NOT_DISABLEABLE => {
             "CONFIGRET 40（CR_NOT_DISABLEABLE，设备不可禁用）：该显示器或其驱动不允许禁用设备节点。\
-             请更新显卡与显示器驱动后重试；若仍被拒绝，说明该显示器不支持禁用监视器路线"
+             请更新显卡与显示器驱动后重试；若仍被拒绝，说明该显示器不支持禁用监视器拉伸"
                 .to_string()
         }
         configret_codes::QUERY_VETOED => {
@@ -332,7 +332,7 @@ mod imp {
                 serde_json::json!({"api":"CM_Disable_DevNode","instance_id":instance_id,"code":result.0}),
             );
             if result == CR_NEED_RESTART {
-                bail!("禁用 Monitor {instance_id} 需要重启，已拒绝进入新路线");
+                bail!("禁用 Monitor {instance_id} 需要重启，已拒绝继续禁用");
             }
             if result != CR_SUCCESS {
                 bail!(
@@ -548,11 +548,11 @@ mod tests {
     }
 
     #[test]
-    fn not_disableable_guidance_states_route_limitation() {
+    fn not_disableable_guidance_states_device_limitation() {
         let text = describe_configret(configret_codes::NOT_DISABLEABLE, DevNodeOperation::Disable);
 
         assert!(text.contains("CR_NOT_DISABLEABLE"));
-        assert!(text.contains("不支持禁用监视器路线"));
+        assert!(text.contains("不支持禁用监视器拉伸"));
     }
 
     #[test]

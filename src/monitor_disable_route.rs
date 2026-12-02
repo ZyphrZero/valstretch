@@ -1,7 +1,6 @@
-//! 手动禁用 Monitor 路线的设备事务编排。
+//! 手动禁用 Monitor 设备的事务编排。
 //!
-//! 本模块不读取、写入或恢复 `GameUserSettings.ini`。原有 cfg/ini 路线仍由
-//! `config`、`display` 和 `monitor` 维护；这里仅负责 present Monitor devnode 的
+//! 本模块不读写 `GameUserSettings.ini`，仅负责 present Monitor devnode 的
 //! 禁用、恢复、持久化 journal 与异常退出看门狗。
 
 use crate::app_paths;
@@ -33,7 +32,7 @@ pub enum MonitorDisablePhase {
     Restoring,
 }
 
-/// 新路线的持久化恢复记录。
+/// 手动 Monitor 事务的持久化恢复记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MonitorDisableJournal {
@@ -43,7 +42,7 @@ pub struct MonitorDisableJournal {
     pub monitors: Vec<MonitorDeviceState>,
 }
 
-/// 当前进程持有的活动新路线事务。
+/// 当前进程持有的活动手动 Monitor 事务。
 pub struct ActiveMonitorDisableRoute {
     journal: MonitorDisableJournal,
     restored: bool,
@@ -54,10 +53,10 @@ impl ActiveMonitorDisableRoute {
         &self.journal
     }
 
-    /// 显式恢复新路线。失败时 journal 保留，调用方可以再次尝试或在下次启动恢复。
+    /// 显式恢复手动 Monitor 事务；失败时保留 journal 以便重试或下次启动恢复。
     pub fn restore(&mut self) -> Result<()> {
         if self.restored {
-            bail!("Monitor 禁用路线事务已经恢复，拒绝重复恢复");
+            bail!("手动 Monitor 事务已经恢复，拒绝重复恢复");
         }
         restore_journal(&mut self.journal)?;
         self.restored = true;
@@ -127,7 +126,7 @@ impl Drop for ActiveMonitorDisableRoute {
             return;
         }
         if let Err(error) = restore_journal(&mut self.journal) {
-            log::error!("Monitor 禁用路线 Drop 恢复失败，journal 已保留: {error:#}");
+            log::error!("手动 Monitor 事务 Drop 恢复失败，journal 已保留: {error:#}");
         } else {
             self.restored = true;
         }
@@ -139,7 +138,7 @@ pub fn journal_path() -> Result<PathBuf> {
     app_paths::file(JOURNAL_FILE_NAME)
 }
 
-/// 读取尚未恢复的新路线事务。文件不存在返回 `Ok(None)`。
+/// 读取尚未恢复的手动 Monitor 事务；文件不存在返回 `Ok(None)`。
 pub fn load_pending_journal() -> Result<Option<MonitorDisableJournal>> {
     load_journal_from_path(&journal_path()?)
 }
@@ -149,7 +148,7 @@ pub fn disable_all_monitors() -> Result<ActiveMonitorDisableRoute> {
     let path = journal_path()?;
     if path.exists() {
         bail!(
-            "存在尚未恢复的 Monitor 禁用路线事务: {}。必须先恢复，拒绝开始新事务",
+            "存在尚未恢复的手动 Monitor 事务: {}。必须先恢复，拒绝开始新事务",
             path.display()
         );
     }
@@ -157,7 +156,7 @@ pub fn disable_all_monitors() -> Result<ActiveMonitorDisableRoute> {
         bail!("存在尚未恢复的 Monitor 自动事务，拒绝开始手动 Monitor 事务。请以管理员身份重新启动 ValStretch（启动时会自动完成恢复），或重新开启一次自动模式触发恢复，成功后再执行手动禁用");
     }
     if !monitor_device::process_is_elevated()? {
-        bail!("禁用 Monitor 路线需要管理员权限；请以管理员身份重新启动 ValStretch");
+        bail!("禁用 Monitor 设备需要管理员权限；请以管理员身份重新启动 ValStretch");
     }
 
     let monitors = monitor_device::enumerate_present_monitors()?;

@@ -12,53 +12,42 @@ use std::path::PathBuf;
 
 /// 设置文件 schema 版本。
 ///
-/// 新增字段不改版本：旧文件缺失的字段取 [`Settings::default`] 中的值，不认识的字段忽略。
-/// 只有不兼容的变化（字段改名、改类型或改含义）才递增本版本，并在
-/// [`check_schema_version`] 中补上从旧版本升级的迁移步骤和测试。
+/// 新增字段不改版本，缺失字段取 [`Settings::default`]，未知字段忽略；
+/// 仅当发生不兼容结构变化时递增。
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
 /// 自动模式进程轮询间隔的默认值（毫秒）。
 pub const DEFAULT_POLL_INTERVAL_MS: u32 = 250;
-/// Monitor 自动路线在引导模式稳定后的默认停留时间（毫秒）。
+/// 自动模式引导分辨率稳定后的默认停留时间（毫秒）。
 pub const DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS: u32 = 3000;
-/// Monitor 自动路线引导模式停留时间下限（毫秒）。
+/// 自动模式引导分辨率停留时间下限（毫秒）。
 pub const MIN_MONITOR_AUTO_GUIDE_DELAY_MS: u32 = 100;
-/// Monitor 自动路线引导模式停留时间上限（毫秒）。
+/// 自动模式引导分辨率停留时间上限（毫秒）。
 pub const MAX_MONITOR_AUTO_GUIDE_DELAY_MS: u32 = 30_000;
 /// 屏幕通知默认显示位置：顶部居中。
 pub const DEFAULT_NOTIFY_POSITION: i32 = 4;
 
-/// 缺失字段取 `Default` 中的值，未知字段忽略，因此新增字段无需迁移；值是否合法由 `validate()` 判断。
+/// 缺失字段取 `Default`，未知字段忽略；值合法性由 [`Settings::validate`] 校验。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub schema_version: u32,
-    /// 当前选中的 VALORANT 国服游戏目录或国际服配置目录。
-    pub config_root: String,
     /// 国服 VALORANT 游戏目录。
     pub config_root_cn: String,
     /// 国际服 VALORANT 本地配置数据目录。
     pub config_root_intl: String,
     /// 高级设置中的当前路径槽：0=国服 1=国际服。
     pub config_region: i32,
-    /// 主页手动模式当前操作区服：0=国服 1=国际服。
-    pub manual_config_region: i32,
-    /// 禁用 Monitor 自动模式最终目标的稳定驱动模式 ID。
+    /// 自动模式最终目标的稳定驱动模式 ID。
     pub monitor_auto_target_mode_id: String,
     /// 1280x882 被游戏窗口稳定采用后，到切换目标模式前的停留时间（毫秒）。
     pub monitor_auto_guide_delay_ms: u32,
-    /// 禁用 Monitor 自动路线是否允许维护 VALORANT GameUserSettings.ini。
+    /// 自动模式是否允许维护 VALORANT GameUserSettings.ini。
     pub monitor_auto_modify_cfg: bool,
-    /// 自动路线写入的窗口模式：0=全屏，1=全屏窗口（无边框）。
+    /// 自动模式写入的窗口模式：0=全屏，1=全屏窗口（无边框）。
     pub monitor_auto_window_mode: i32,
-    /// 自动路线是否写入填充画面设置。
+    /// 自动模式是否写入填充画面设置。
     pub monitor_auto_fill: bool,
-    /// 目标分辨率宽。
-    pub width: u32,
-    /// 目标分辨率高。
-    pub height: u32,
-    /// 分辨率路线：0=原有 cfg/已有模式路线，1=禁用 Monitor + custom display 路线。
-    pub resolution_route: i32,
     /// 是否在启动时恢复自动模式。
     pub auto_mode: bool,
     /// 首页视图：0=自动 1=手动。
@@ -67,7 +56,7 @@ pub struct Settings {
     pub show_log: bool,
     /// 是否使用暗色主题。
     pub dark_mode: bool,
-    /// 是否播放界面过渡动画。开启时忽略 Windows「动画效果」系统设置；关闭时所有过渡立即完成。
+    /// 是否播放界面过渡动画；开启时不受 Windows「动画效果」开关限制。
     pub ui_animations: bool,
     /// 界面语言：0=简体中文 1=英文 2=繁中（台湾）3=繁中（香港）4=日语 5=韩语 6=俄语。
     pub language: i32,
@@ -85,13 +74,13 @@ pub struct Settings {
     pub notify_duration_secs: u32,
     /// 自动模式进程轮询间隔（毫秒）。
     pub poll_interval_ms: u32,
-    /// NVIDIA 驱动缩放模式下拉框序号：0=纵横比 1=无缩放 2=全屏幕 3=整数缩放。
+    /// NVIDIA 驱动缩放模式：0=纵横比 1=无缩放 2=全屏幕 3=整数缩放。
     pub scaling_method: i32,
-    /// NVIDIA 驱动缩放设备下拉框序号：0=GPU 1=屏幕。
+    /// NVIDIA 驱动缩放设备：0=GPU 1=屏幕。
     pub scaling_device: i32,
     /// NVIDIA 驱动的游戏/程序缩放模式覆盖状态。
     pub scaling_override: bool,
-    /// AMD 缩放模式下拉框序号：0=保持纵横比 1=整个面板 2=居中。
+    /// AMD 缩放模式：0=保持纵横比 1=整个面板 2=居中。
     pub amd_scaling_method: i32,
     /// AMD Software 的 GPU 缩放状态。
     pub amd_gpu_scaling: bool,
@@ -99,22 +88,19 @@ pub struct Settings {
     pub amd_integer_scaling: bool,
     /// AMD Software 的 HDCP 支持状态。
     pub amd_hdcp: bool,
-    /// 是否已阅读并确认使用须知（首次启动展示一次）。
+    /// 是否已阅读并确认使用须知。
     pub disclaimer_seen: bool,
-    /// 主窗口逻辑宽度（用户可拖拽调整并记忆，下限 400）。
+    /// 主窗口逻辑宽度（下限 400）。
     pub window_width: u32,
-    /// 主窗口逻辑高度（用户可拖拽调整并记忆；页面切换时以「页面所需高度」为下限）。
+    /// 主窗口逻辑高度（下限 392）。
     pub window_height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsValidationError {
-    ResolutionRange { name: &'static str, value: u32 },
-    ResolutionRoute { value: i32 },
     Mode { value: i32 },
     Language { value: i32 },
     ConfigRegion { value: i32 },
-    ManualConfigRegion { value: i32 },
     MonitorAutoGuideDelay { value: u32 },
     MonitorAutoWindowMode { value: i32 },
     NotifyPosition { value: i32 },
@@ -124,7 +110,6 @@ pub enum SettingsValidationError {
     ScalingDevice { value: i32 },
     AmdScalingMethod { value: i32 },
     AbsolutePath { name: &'static str, value: String },
-    AutoModeRequiresRegionPath,
     MonitorAutoModeRequiresTarget,
     StartupMinimizedRequiresStartup,
     WindowWidth { value: u32 },
@@ -134,12 +119,9 @@ pub enum SettingsValidationError {
 impl SettingsValidationError {
     pub fn i18n_key(&self) -> &'static str {
         match self {
-            Self::ResolutionRange { .. } => "validation.resolution_range",
-            Self::ResolutionRoute { .. } => "validation.resolution_route",
             Self::Mode { .. } => "validation.mode",
             Self::Language { .. } => "validation.language",
             Self::ConfigRegion { .. } => "validation.config_region",
-            Self::ManualConfigRegion { .. } => "validation.manual_config_region",
             Self::MonitorAutoGuideDelay { .. } => "validation.monitor_auto_guide_delay",
             Self::MonitorAutoWindowMode { .. } => "validation.monitor_auto_window_mode",
             Self::WindowWidth { .. } => "validation.window_width",
@@ -151,7 +133,6 @@ impl SettingsValidationError {
             Self::ScalingDevice { .. } => "validation.scaling_device",
             Self::AmdScalingMethod { .. } => "validation.amd_scaling_method",
             Self::AbsolutePath { .. } => "validation.absolute_path",
-            Self::AutoModeRequiresRegionPath => "validation.auto_mode_requires_region_path",
             Self::MonitorAutoModeRequiresTarget => "validation.monitor_auto_mode_requires_target",
             Self::StartupMinimizedRequiresStartup => {
                 "validation.startup_minimized_requires_startup"
@@ -161,12 +142,9 @@ impl SettingsValidationError {
 
     pub fn i18n_args(&self) -> Vec<String> {
         match self {
-            Self::ResolutionRange { name, value } => vec![name.to_string(), value.to_string()],
-            Self::ResolutionRoute { value }
-            | Self::Mode { value }
+            Self::Mode { value }
             | Self::Language { value }
             | Self::ConfigRegion { value }
-            | Self::ManualConfigRegion { value }
             | Self::NotifyPosition { value }
             | Self::ScalingMethod { value }
             | Self::ScalingDevice { value }
@@ -178,9 +156,9 @@ impl SettingsValidationError {
             Self::WindowWidth { value } => vec![value.to_string()],
             Self::WindowHeight { value } => vec![value.to_string()],
             Self::AbsolutePath { name, value } => vec![name.to_string(), value.clone()],
-            Self::AutoModeRequiresRegionPath
-            | Self::MonitorAutoModeRequiresTarget
-            | Self::StartupMinimizedRequiresStartup => Vec::new(),
+            Self::MonitorAutoModeRequiresTarget | Self::StartupMinimizedRequiresStartup => {
+                Vec::new()
+            }
         }
     }
 }
@@ -202,21 +180,14 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
-            config_root: String::new(),
             config_root_cn: String::new(),
             config_root_intl: String::new(),
             config_region: 0,
-            manual_config_region: 0,
-            // 首次升级必须由用户明确选择，不能按旧宽高猜测某个同尺寸模式。
             monitor_auto_target_mode_id: String::new(),
             monitor_auto_guide_delay_ms: DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS,
             monitor_auto_modify_cfg: true,
             monitor_auto_window_mode: 1,
             monitor_auto_fill: true,
-            // 默认 1440x1080：经典 4:3 拉伸，属标准模式，无需新增自定义分辨率。
-            width: 1440,
-            height: 1080,
-            resolution_route: 1,
             auto_mode: false,
             mode: 0,
             show_log: false,
@@ -264,8 +235,19 @@ impl Settings {
             .with_context(|| format!("解析设置失败: {}", p.display()))?;
         check_schema_version(&value)
             .with_context(|| format!("设置文件不受支持: {}", p.display()))?;
-        let settings: Settings = serde_json::from_value(value)
+        let legacy_cfg_route = value
+            .get("resolution_route")
+            .and_then(serde_json::Value::as_i64)
+            == Some(0);
+        let legacy_config_root = value
+            .get("config_root")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(ToOwned::to_owned);
+        let mut settings: Settings = serde_json::from_value(value)
             .with_context(|| format!("解析设置失败: {}", p.display()))?;
+        normalize_legacy_fields(&mut settings, legacy_cfg_route, legacy_config_root);
         settings
             .validate()
             .with_context(|| format!("设置文件校验失败: {}", p.display()))?;
@@ -280,12 +262,6 @@ impl Settings {
                 SETTINGS_SCHEMA_VERSION,
                 self.schema_version
             );
-        }
-        if self.resolution_route != 0 && self.resolution_route != 1 {
-            return Err(SettingsValidationError::ResolutionRoute {
-                value: self.resolution_route,
-            }
-            .into());
         }
 
         if self.mode != 0 && self.mode != 1 {
@@ -302,13 +278,6 @@ impl Settings {
         if self.config_region != 0 && self.config_region != 1 {
             return Err(SettingsValidationError::ConfigRegion {
                 value: self.config_region,
-            }
-            .into());
-        }
-
-        if self.manual_config_region != 0 && self.manual_config_region != 1 {
-            return Err(SettingsValidationError::ManualConfigRegion {
-                value: self.manual_config_region,
             }
             .into());
         }
@@ -385,7 +354,6 @@ impl Settings {
             .into());
         }
 
-        validate_optional_absolute_path("config_root", &self.config_root)?;
         validate_optional_absolute_path("config_root_cn", &self.config_root_cn)?;
         validate_optional_absolute_path("config_root_intl", &self.config_root_intl)?;
         if self.monitor_auto_target_mode_id.len() > 128
@@ -397,19 +365,9 @@ impl Settings {
             bail!("monitor_auto_target_mode_id 格式无效");
         }
 
-        if self.resolution_route == 0 {
-            validate_resolution("width", self.width)?;
-            validate_resolution("height", self.height)?;
-            if self.auto_mode
-                && self.config_root.is_empty()
-                && self.config_root_cn.is_empty()
-                && self.config_root_intl.is_empty()
-            {
-                return Err(SettingsValidationError::AutoModeRequiresRegionPath.into());
-            }
-        } else if self.auto_mode {
+        if self.auto_mode {
             if self.mode != 0 {
-                bail!("禁用 Monitor 自动模式开启时首页必须处于自动视图");
+                bail!("自动模式开启时首页必须处于自动视图");
             }
             if self.monitor_auto_target_mode_id.is_empty() {
                 return Err(SettingsValidationError::MonitorAutoModeRequiresTarget.into());
@@ -434,11 +392,25 @@ impl Settings {
     }
 }
 
-/// 检查设置文件的 schema 版本。
-///
-/// 缺少版本号的文件来自 0.5 之前，字段含义不同，拒绝加载；比当前程序更新的版本也拒绝加载并
-/// 提示升级，原文件保持不变。将来出现不兼容变化、递增 [`SETTINGS_SCHEMA_VERSION`] 时，
-/// 在这里把旧版本 JSON 迁移到新格式。
+fn normalize_legacy_fields(
+    settings: &mut Settings,
+    legacy_cfg_route: bool,
+    legacy_config_root: Option<String>,
+) {
+    // 旧版使用 cfg 路线开启自动模式时没有绑定驱动目标，也不应升级后静默启用禁用 Monitor 自动拉伸。
+    if legacy_cfg_route && settings.auto_mode {
+        settings.auto_mode = false;
+    }
+    if let Some(root) = legacy_config_root {
+        if settings.config_region == 0 && settings.config_root_cn.is_empty() {
+            settings.config_root_cn = root;
+        } else if settings.config_region == 1 && settings.config_root_intl.is_empty() {
+            settings.config_root_intl = root;
+        }
+    }
+}
+
+/// 检查设置文件的 schema 版本；版本缺失、低于支持范围或高于当前版本时拒绝加载且不改写原文件。
 fn check_schema_version(value: &serde_json::Value) -> Result<()> {
     let version = value
         .get("schema_version")
@@ -471,13 +443,6 @@ fn validate_optional_absolute_path(name: &'static str, value: &str) -> Result<()
             value: value.to_string(),
         }
         .into());
-    }
-    Ok(())
-}
-
-fn validate_resolution(name: &'static str, value: u32) -> Result<()> {
-    if !(1..=16000).contains(&value) {
-        return Err(SettingsValidationError::ResolutionRange { name, value }.into());
     }
     Ok(())
 }
@@ -546,7 +511,6 @@ mod tests {
         let dir = temp_settings_dir("missing-fields");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        // 旧版本写出的文件：没有后来新增的字段（例如 ui_animations）。
         let original = r#"{
             "schema_version": 1,
             "dark_mode": false,
@@ -561,11 +525,6 @@ mod tests {
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.notify_duration_secs, 7);
         assert_eq!(loaded.ui_animations, Settings::default().ui_animations);
-        assert_eq!(
-            loaded.resolution_route,
-            Settings::default().resolution_route
-        );
-        // 加载不改写文件；下次保存设置时才写出完整字段。
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -581,18 +540,23 @@ mod tests {
         })
         .unwrap();
         let obj = value.as_object_mut().unwrap();
-        obj.insert("borderless_window".into(), false.into());
-        obj.insert("monitor_auto_region".into(), 1.into());
+        obj.insert("resolution_route".into(), 0.into());
+        obj.insert("width".into(), 1280.into());
+        obj.insert("height".into(), 960.into());
+        obj.insert("config_root".into(), "C:\\VALORANT".into());
         std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
 
         let loaded = Settings::load_from_path(&path).unwrap();
 
         assert!(loaded.close_to_tray);
+        assert_eq!(loaded.config_root_cn, "C:\\VALORANT");
         loaded.save_to_path(&path).unwrap();
         let written: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(written.get("borderless_window").is_none());
-        assert!(written.get("monitor_auto_region").is_none());
+        assert!(written.get("resolution_route").is_none());
+        assert!(written.get("width").is_none());
+        assert!(written.get("height").is_none());
+        assert!(written.get("config_root").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -602,9 +566,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         let original = r#"{
-            "config_root": "F:\\Riot Games\\VALORANT",
-            "width": 1280,
-            "height": 960
+            "dark_mode": false,
+            "close_to_tray": true
         }"#;
         std::fs::write(&path, original).unwrap();
 
@@ -646,17 +609,11 @@ mod tests {
     }
 
     #[test]
-    fn disable_monitor_route_is_the_default() {
-        assert_eq!(Settings::default().resolution_route, 1);
-    }
-
-    #[test]
     fn deserialize_fills_missing_fields_from_defaults_and_ignores_unknown_ones() {
         let json = r#"{
             "schema_version": 1,
-            "width": 1280,
-            "height": 960,
-            "legacy_field": true
+            "dark_mode": false,
+            "unknown_field": true
         }"#;
 
         let settings = serde_json::from_str::<Settings>(json).unwrap();
@@ -664,8 +621,7 @@ mod tests {
         assert_eq!(
             settings,
             Settings {
-                width: 1280,
-                height: 960,
+                dark_mode: false,
                 ..Settings::default()
             }
         );
@@ -680,9 +636,6 @@ mod tests {
             &path,
             r#"{
             "schema_version": 1,
-            "config_root": "",
-            "width": 1440,
-            "height": 1080,
             "auto_mode": false,
             "mode": 0,
             "show_log": false,
@@ -703,26 +656,6 @@ mod tests {
     #[test]
     fn invalid_values_are_rejected() {
         assert!(Settings {
-            width: 0,
-            resolution_route: 0,
-            ..Settings::default()
-        }
-        .validate()
-        .is_err());
-        assert!(Settings {
-            height: 16001,
-            resolution_route: 0,
-            ..Settings::default()
-        }
-        .validate()
-        .is_err());
-        assert!(Settings {
-            resolution_route: 2,
-            ..Settings::default()
-        }
-        .validate()
-        .is_err());
-        assert!(Settings {
             mode: 2,
             ..Settings::default()
         }
@@ -736,12 +669,6 @@ mod tests {
         .is_err());
         assert!(Settings {
             config_region: 2,
-            ..Settings::default()
-        }
-        .validate()
-        .is_err());
-        assert!(Settings {
-            manual_config_region: 2,
             ..Settings::default()
         }
         .validate()
@@ -874,46 +801,28 @@ mod tests {
     }
 
     #[test]
-    fn auto_mode_allows_empty_current_root_when_region_root_exists() {
-        assert!(Settings {
-            config_root_cn: "C:\\Tencent Games\\VALORANT\\live".to_string(),
-            auto_mode: true,
-            resolution_route: 0,
-            ..Settings::default()
-        }
-        .validate()
-        .is_ok());
-    }
-
-    #[test]
     fn monitor_route_supports_manual_and_auto_with_stable_target_id() {
         let absolute = temp_settings_dir("monitor-route-config")
             .display()
             .to_string();
         assert!(Settings {
-            resolution_route: 1,
             mode: 1,
-            config_root: absolute.clone(),
             config_root_cn: absolute.clone(),
             config_root_intl: absolute.clone(),
-            width: 0,
-            height: 0,
             ..Settings::default()
         }
         .validate()
         .is_ok());
 
         assert!(Settings {
-            resolution_route: 1,
             mode: 1,
-            config_root: "not-an-absolute-path".to_string(),
+            config_root_intl: "not-an-absolute-path".to_string(),
             ..Settings::default()
         }
         .validate()
         .is_err());
 
         assert!(Settings {
-            resolution_route: 1,
             mode: 0,
             config_root_cn: absolute.clone(),
             monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
@@ -922,7 +831,6 @@ mod tests {
         .validate()
         .is_ok());
         assert!(Settings {
-            resolution_route: 1,
             mode: 0,
             auto_mode: true,
             config_root_cn: absolute.clone(),
@@ -932,7 +840,6 @@ mod tests {
         .validate()
         .is_ok());
         assert!(Settings {
-            resolution_route: 1,
             mode: 0,
             auto_mode: true,
             config_root_intl: absolute.clone(),
@@ -942,7 +849,6 @@ mod tests {
         .validate()
         .is_ok());
         assert!(Settings {
-            resolution_route: 1,
             mode: 0,
             auto_mode: true,
             monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
@@ -951,7 +857,6 @@ mod tests {
         .validate()
         .is_ok());
         assert!(Settings {
-            resolution_route: 1,
             mode: 0,
             auto_mode: true,
             config_root_cn: absolute,
@@ -968,7 +873,6 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         let settings = Settings {
-            resolution_route: 1,
             mode: 0,
             monitor_auto_target_mode_id: "existing-fedcba9876543210".to_string(),
             monitor_auto_guide_delay_ms: 2300,
@@ -982,6 +886,7 @@ mod tests {
             "existing-fedcba9876543210"
         );
         assert_eq!(loaded.monitor_auto_guide_delay_ms, 2300);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -991,14 +896,12 @@ mod tests {
         let path = dir.join("settings.json");
         let mut value = serde_json::to_value(Settings {
             config_root_cn: dir.display().to_string(),
-            resolution_route: 1,
             auto_mode: true,
             mode: 0,
             monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
             ..Settings::default()
         })
         .unwrap();
-        // 缺失的目标 ID 取默认空值，自动模式随之违反交叉约束；不能按旧宽高猜测目标。
         value
             .as_object_mut()
             .unwrap()
@@ -1012,7 +915,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_saved_before_ui_animations_existed_enable_animations() {
+    fn settings_without_ui_animations_default_to_enabled() {
         let mut value = serde_json::to_value(Settings {
             dark_mode: false,
             ..Settings::default()
@@ -1062,5 +965,57 @@ mod tests {
         let json = r#"{ "schema_version": 1, "close_to_tray": "yes" }"#;
 
         assert!(serde_json::from_str::<Settings>(json).is_err());
+    }
+
+    #[test]
+    fn legacy_route_zero_auto_mode_is_disabled_instead_of_failing_validation() {
+        for (tag, target, mode) in [
+            ("empty-target", "", 1),
+            ("existing-target", "nvidia-0123456789abcdef", 0),
+        ] {
+            let dir = temp_settings_dir(&format!("legacy-route-zero-{tag}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("settings.json");
+            let original = serde_json::json!({
+                "schema_version": 1,
+                "resolution_route": 0,
+                "auto_mode": true,
+                "mode": mode,
+                "monitor_auto_target_mode_id": target,
+                "dark_mode": false
+            })
+            .to_string();
+            std::fs::write(&path, &original).unwrap();
+
+            let loaded = Settings::load_from_path(&path).unwrap();
+
+            assert!(!loaded.auto_mode);
+            assert!(!loaded.dark_mode);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn legacy_single_config_root_migrates_only_into_empty_selected_region() {
+        let dir = temp_settings_dir("legacy-config-root");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let original = serde_json::json!({
+            "schema_version": 1,
+            "config_region": 1,
+            "config_root": "C:\\Users\\Test\\AppData\\Local\\VALORANT"
+        })
+        .to_string();
+        std::fs::write(&path, &original).unwrap();
+
+        let loaded = Settings::load_from_path(&path).unwrap();
+
+        assert!(loaded.config_root_cn.is_empty());
+        assert_eq!(
+            loaded.config_root_intl,
+            "C:\\Users\\Test\\AppData\\Local\\VALORANT"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

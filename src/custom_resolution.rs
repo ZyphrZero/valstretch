@@ -1,4 +1,4 @@
-//! 禁用监视器路线专用的 NVIDIA custom display 管理。
+//! NVIDIA custom display 管理。
 //!
 //! 驱动 custom mode 目录始终通过公开 NVAPI 枚举。创建时优先使用 NVIDIA 控制面板的
 //! custom timing (CT) 接口；CT 可用时还会把逻辑分辨率发布到 Windows 的
@@ -14,7 +14,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// 新路线要创建的 custom display 源模式。
+/// 要创建的 custom display 源模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomResolutionSpec {
     pub width: u32,
@@ -1966,7 +1966,8 @@ mod imp {
 
             unsafe {
                 // 走生产加载器，因此这个探针在只装了控制面板的机器上同样可用。
-                let module = NvCplLibrary::load().expect("load nvcpl.dll");
+                let module =
+                    NvCplLibrary::load_first_usable("nvcpl.dll", Ok).expect("load nvcpl.dll");
                 let init: InitFn = module
                     .symbol(s!("NvCplApiInit"), "NvCplApiInit")
                     .expect("NvCplApiInit");

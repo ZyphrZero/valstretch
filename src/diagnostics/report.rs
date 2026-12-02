@@ -17,7 +17,6 @@ const APP_FILES: &[&str] = &[
     "driver-mode-order.json",
     "monitor-disable-auto-transaction.json",
     "monitor-disable-transaction.json",
-    "legacy-route-transaction.json",
     "manual-display-state.json",
     "valstretch.log",
     "valstretch.log.1",

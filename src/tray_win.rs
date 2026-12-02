@@ -57,7 +57,7 @@ pub enum TrayEvent {
     Toggle,
     /// 菜单「显示」。
     Show,
-    /// 菜单「自动模式」：仅用于禁用 Monitor 路线。
+    /// 菜单「自动模式」。
     ToggleAutoMode,
     /// 菜单「退出」。
     Exit,
@@ -326,8 +326,8 @@ impl WinTray {
         }
     }
 
-    /// 同步禁用 Monitor 路线自动模式的可用状态与勾选状态。
-    pub fn set_auto_mode_state(&self, route_enabled: bool, checked: bool) {
+    /// 同步托盘菜单中「自动模式」的可用状态与勾选状态。
+    pub fn set_auto_mode_state(&self, enabled: bool, checked: bool) {
         unsafe {
             let _ = CheckMenuItem(
                 self.menu,
@@ -337,7 +337,7 @@ impl WinTray {
             let _ = EnableMenuItem(
                 self.menu,
                 ID_AUTO_MODE as u32,
-                MF_BYCOMMAND | if route_enabled { MF_ENABLED } else { MF_GRAYED },
+                MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED },
             );
         }
     }
@@ -366,7 +366,7 @@ impl WinTray {
             .unwrap_or(Err(HotkeyUpdateError::TrayUnavailable))
     }
 
-    /// 注销当前全部全局快捷键。可用于切换路线或快捷键录入期间临时停用。
+    /// 注销当前全部全局快捷键；用于离开手动视图或快捷键录入期间临时停用。
     pub fn clear_hotkeys(&self) -> Result<(), HotkeyUpdateError> {
         self.replace_hotkeys(&[])
     }

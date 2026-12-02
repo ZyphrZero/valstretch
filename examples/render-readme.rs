@@ -111,8 +111,6 @@ fn main() -> Result<()> {
     });
     ui.set_translations_ready(true);
     ui.set_icon_font(icon_font.into());
-    ui.set_config_ready_cn(true);
-    ui.set_config_ready_intl(true);
     ui.set_monitor_auto_guide_ready(true);
     ui.set_monitor_auto_guide_status_key("monitor_auto.guide_ready".into());
     ui.set_monitor_auto_target_valid(true);

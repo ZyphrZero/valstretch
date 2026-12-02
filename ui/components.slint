@@ -228,11 +228,7 @@ export component TipsOverlay inherits Rectangle {
 
 // 模态浮层：全屏半透明遮罩 + 居中卡片；点遮罩触发 dismissed 回调，
 // 卡片内部点击被吸收不穿透到遮罩。卡片内容经 @children 注入。
-//
-// 卡片宽 / 高都由调用方显式传入（card-width / card-height）；不再尝试
-// 用 preferred-height 自适应——ScrollView 在软渲染下 preferred 为 0，
-// 自适应路径会把卡片裁掉。需要可滚的内容区，在调用方自己给一个合适
-// 的固定高度即可。
+// 宽 / 高必须由调用方显式传入（ScrollView 在软渲染下 preferred-height 为 0）。
 export component Dialog inherits Rectangle {
     callback dismissed();
     in property <length> card-width: root.width - 28px;
@@ -275,16 +271,14 @@ export component ActionButton inherits Rectangle {
     in property <string> icon;                 // 可选：Segoe Fluent Icons 字形
     in property <string> kind: "default";      // "primary" | "default"
     in property <bool> enabled: true;
-    in property <bool> force-touch-enabled: false; // 禁用时仍可点击（用于引导对话框）
     in property <length> btn-height: 34px;     // 可选：放大为主 CTA（如 44px）
     callback clicked();
 
     forward-focus: control-focus;
 
     property <bool> is-primary: kind == "primary";
-    property <bool> clickable: root.force-touch-enabled || root.enabled;
-    property <bool> hovered: touch.has-hover && root.clickable;
-    property <bool> pressed: touch.pressed && root.clickable;
+    property <bool> hovered: touch.has-hover && root.enabled;
+    property <bool> pressed: touch.pressed && root.enabled;
 
     height: root.btn-height;
     border-radius: root.btn-height / 2;
@@ -329,8 +323,8 @@ export component ActionButton inherits Rectangle {
     }
 
     touch := TouchArea {
-        enabled: root.clickable;
-        mouse-cursor: root.clickable ? pointer : default;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => {
             control-focus.focus();
             root.clicked();
@@ -340,53 +334,11 @@ export component ActionButton inherits Rectangle {
     control-focus := FocusScope {
         x: 0px;
         width: 0px;
-        enabled: root.clickable;
+        enabled: root.enabled;
     }
 
     accessible-role: button;
     accessible-label: root.text;
-}
-
-// 分辨率预设小标签：选中时用主色高亮。
-export component PresetChip inherits Rectangle {
-    in property <string> text;
-    in property <bool> selected: false;
-    callback clicked();
-
-    height: 30px;
-    border-radius: 15px;
-    border-width: 1px;
-    border-color: selected ? Theme.accent : (touch.has-hover ? Theme.border-highlight : transparent);
-    background: selected ? #ff465524
-        : (touch.pressed ? Theme.surface-pressed : (touch.has-hover ? Theme.hover-bg : Theme.surface-raised));
-    drop-shadow-blur: 0px;
-    drop-shadow-color: Theme.shadow-soft;
-
-    animate background, border-color { duration: Theme.motion-120; easing: ease-out; }
-
-    HorizontalLayout {
-        y: touch.pressed ? 1px : 0px;
-        padding-left: 12px;
-        padding-right: 12px;
-        alignment: center;
-        animate y { duration: Theme.motion-120; easing: ease-out; }
-
-        Text {
-            text: root.text;
-            color: root.selected ? Theme.accent : Theme.text-secondary;
-            font-size: Theme.fs-small;
-            font-weight: root.selected ? 700 : 500;
-            font-family: Theme.font-family;
-            vertical-alignment: center;
-        }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            root.clicked();
-        }
-    }
 }
 
 export component ThemedTextInput inherits Rectangle {
@@ -531,7 +483,7 @@ export component ThemedSelect inherits Rectangle {
     // 显示区手动定位（值靠左、下拉箭头靠右），刻意不用内层 HorizontalLayout。
     // 坑：内层 `height: 100%` 的 HorizontalLayout 在本组件作为 VerticalLayout 的
     // 直接子元素时，软渲染下会向父 VerticalLayout 泄漏额外垂直高度，把后续兄弟
-    // 元素（如分辨率路线选择后的“自定义目标分辨率”区块）顶开并造成重叠。
+    // 元素顶开并造成重叠。
     // 手动定位避开内层布局，父级只按本组件的固定 30px 高度预留。
     Text {
         x: 12px;
@@ -946,8 +898,7 @@ export component IconButton inherits Rectangle {
     drop-shadow-blur: 0px;
     animate background { duration: Theme.motion-100; }
 
-    // 让 Text 占满整个按钮矩形再做对齐，避免字体度量超出 ascent 时被裁切（Segoe Fluent Icons 的
-    // 齿轮 / 关于 / 关闭等字形偏高，原先靠 vertical-alignment 在小高度按钮里会出现顶部 / 底部缺一像素）。
+    // Text 占满整个按钮矩形并居中，防止 Segoe Fluent Icons 高字形在小按钮内被裁切。
     if !root.spinning: Text {
         width: 100%;
         height: 100%;
@@ -1221,121 +1172,6 @@ export component SegmentedTabs inherits Rectangle {
     accessible-role: tab;
 }
 
-// 主界面区服配置状态：显示每个区服是否已检测到 ini，并可切换当前手动操作区服。
-export component RegionStatusSwitch inherits Rectangle {
-    in property <int> current: 0;
-    in property <bool> selectable: true;
-    in property <[string]> options: ["", ""];
-    in property <string> detected-label: "";
-    in property <string> not-detected-label: "";
-    in property <string> detecting-label: "";
-    in property <string> selected-label: "";
-    in property <bool> detecting: false;
-    in property <bool> cn-ready: false;
-    in property <bool> intl-ready: false;
-    callback changed(int);
-
-    height: 40px;
-    vertical-stretch: 0;
-    border-radius: Theme.radius-md;
-    background: Theme.control-inset;
-    border-width: 0px;
-    border-color: transparent;
-    drop-shadow-blur: 0px;
-    drop-shadow-color: Theme.shadow-soft;
-    clip: true;
-
-    HorizontalLayout {
-        padding: 4px;
-        spacing: 6px;
-
-        for opt[i] in root.options: Rectangle {
-            property <bool> selected: root.selectable && i == root.current;
-            property <bool> ready: i == 0 ? root.cn-ready : root.intl-ready;
-            horizontal-stretch: 1;
-            height: 32px;
-            border-radius: Theme.radius-sm;
-            background: selected ? Theme.selected-bg
-                : (status-touch.has-hover && root.selectable ? Theme.hover-bg : transparent);
-            animate background { duration: Theme.motion-120; easing: ease-out; }
-
-            status-touch := TouchArea {
-                enabled: root.selectable;
-                mouse-cursor: root.selectable ? pointer : default;
-                clicked => {
-                    if (root.selectable) {
-                        root.changed(i);
-                    }
-                }
-            }
-
-            Rectangle {
-                visible: selected;
-                x: 16px;
-                y: parent.height - 3px;
-                width: parent.width - 32px;
-                height: 2px;
-                border-radius: 1px;
-                background: Theme.accent;
-                animate x { duration: Theme.motion-120; easing: ease-out; }
-                animate width { duration: Theme.motion-120; easing: ease-out; }
-            }
-
-            HorizontalLayout {
-                height: 32px;
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 7px;
-                alignment: center;
-
-                Rectangle {
-                    width: 8px;
-                    height: 32px;
-                    horizontal-stretch: 0;
-                    background: transparent;
-                    Rectangle {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        width: 7px;
-                        height: 7px;
-                        border-radius: 4px;
-                        background: root.detecting ? Theme.accent
-                            : (ready ? Theme.success : Theme.text-muted);
-                        animate background { duration: Theme.motion-150; easing: ease-out; }
-                    }
-                }
-
-                Text {
-                    text: opt;
-                    color: selected ? Theme.accent : Theme.text-secondary;
-                    font-size: Theme.fs-small;
-                    font-weight: selected ? 800 : 700;
-                    font-family: Theme.font-family;
-                    vertical-alignment: center;
-                    horizontal-stretch: 0;
-                    animate color { duration: Theme.motion-150; easing: ease-out; }
-                }
-
-                Text {
-                    text: selected && root.selected-label != "" ? root.selected-label
-                    : root.detecting ? root.detecting-label
-                    : (ready ? root.detected-label : root.not-detected-label);
-                    color: root.detecting ? Theme.accent
-                        : (ready ? Theme.success : Theme.text-muted);
-                    font-size: Theme.fs-tiny;
-                    font-family: Theme.font-family;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    animate color { duration: Theme.motion-150; easing: ease-out; }
-                }
-            }
-        }
-    }
-
-    accessible-role: tab;
-}
-
 // 设置页区服切换：比首页 SegmentedTabs 更低、更安静，适合嵌在表单区域。
 export component RegionSwitch inherits Rectangle {
     in property <[string]> options;
@@ -1393,63 +1229,4 @@ export component RegionSwitch inherits Rectangle {
     }
 
     accessible-role: tab;
-}
-
-// 次要方形按钮（填充灰底 + 描边 + 悬停），用于主 CTA 旁的辅助动作（如「恢复」）。
-export component SquareButton inherits Rectangle {
-    in property <string> icon;
-    in property <bool> enabled: true;
-    in property <bool> force-touch-enabled: false; // 禁用时仍可点击（用于引导对话框）
-    in property <length> size: 44px;
-    in property <length> icon-size: 15px;
-    in property <length> hit-size: root.size;
-    in property <bool> ghost: false;
-    in property <bool> accent-on-hover: false;
-    in property <int> icon-weight: 400;
-    callback clicked();
-
-    property <bool> clickable: root.force-touch-enabled || root.enabled;
-    property <bool> hovered: touch.has-hover && root.clickable;
-    property <bool> pressed: touch.pressed && root.clickable;
-
-    width: root.size;
-    height: root.size;
-    border-radius: root.size / 2;
-    border-width: root.ghost ? 0px : 1px;
-    border-color: root.ghost ? transparent : (root.hovered ? Theme.border-highlight : transparent);
-    opacity: root.enabled ? 1.0 : 0.55;
-    background: root.ghost
-        ? transparent
-        : (!root.enabled ? Theme.surface-inset
-            : (root.pressed ? Theme.surface-pressed : (root.hovered ? Theme.surface-raised : Theme.surface)));
-    drop-shadow-blur: root.ghost ? 0px : (root.hovered ? 3px : 0px);
-    drop-shadow-color: Theme.shadow-soft;
-    animate background { duration: Theme.motion-120; easing: ease-out; }
-    animate border-color { duration: Theme.motion-120; easing: ease-out; }
-
-    Text {
-        width: 100%;
-        height: 100%;
-        y: root.pressed ? 1px : 0px;
-        text: root.icon;
-        font-family: Theme.icon-font;
-        font-size: root.icon-size;
-        font-weight: root.icon-weight;
-        color: root.enabled ? ((root.accent-on-hover && root.hovered) ? Theme.accent : Theme.text-secondary) : Theme.text-muted;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        animate y { duration: Theme.motion-120; easing: ease-out; }
-    }
-
-    touch := TouchArea {
-        width: root.hit-size;
-        height: root.hit-size;
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
-        enabled: root.clickable;
-        mouse-cursor: root.clickable ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-
-    accessible-role: button;
 }

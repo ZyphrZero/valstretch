@@ -1,7 +1,6 @@
 //! Windows UAC 提权与管理员重启入口。
 //!
-//! ValStretch 默认以当前用户权限运行，这样 HKCU Run 开机自启和普通显示设置
-//! 不会被管理员权限改变。只有确实需要修改 Monitor devnode 的路线才调用本模块。
+//! ValStretch 默认以当前用户权限运行，仅在需要修改 Monitor devnode 时按需申请提权。
 //! 用户必须明确确认后才会通过 `runas` 启动同一 exe；拒绝确认不会伪造操作成功。
 
 use crate::i18n::{self, Language};

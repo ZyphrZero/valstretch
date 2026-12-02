@@ -1,11 +1,11 @@
-//! 禁用监视器路线的只读显示身份探针。
+//! 只读显示身份探针，输出当前活动显示路径的 JSON 映射结果。
 
 use anyhow::{bail, Result};
 
 fn main() -> Result<()> {
     let targets = vs::display_target::probe_active_display_targets()?;
     if !targets.iter().any(|target| target.is_primary) {
-        bail!("活动显示路径中没有主显示器，拒绝输出不可用于新路线的探针结果");
+        bail!("活动显示路径中没有主显示器");
     }
 
     println!(

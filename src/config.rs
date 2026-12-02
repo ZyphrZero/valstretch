@@ -1,6 +1,6 @@
-//! GameUserSettings.ini 的查找、备份、还原与“真实拉伸”改写逻辑。
+//! GameUserSettings.ini 的目录发现、定位与自动模式配置协作逻辑。
 //!
-//! 这一模块是纯逻辑、跨平台的，便于在任何系统上做单元测试。
+//! 跨平台纯逻辑模块，便于在任意系统上执行单元测试。
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -17,23 +17,16 @@ const WINDOWS_CLIENT_SUBPATH: &[&str] = &["WindowsClient", "GameUserSettings.ini
 /// Riot 帐户活跃标识文件，相对 Config 目录：`WindowsClient/RiotLocalMachine.ini`。
 const RIOT_LOCAL_MACHINE_SUBPATH: &[&str] = &["WindowsClient", "RiotLocalMachine.ini"];
 
-/// 这些键所在的节（section），用于在键缺失时补插。
-const TARGET_SECTION: &str = "[/Script/Engine.GameUserSettings]";
-
-/// 禁用 Monitor 自动路线的三个配置协作字段实际所在节。
+/// 自动模式三个配置协作字段实际所在节。
 const MONITOR_AUTO_TARGET_SECTION: &str = "[/Script/ShooterGame.ShooterGameUserSettings]";
+
+/// 历史配置或手动教程可能误写入这三个键的节，修复时顺带清理避免冲突。
+const ENGINE_SETTINGS_SECTION: &str = "[/Script/Engine.GameUserSettings]";
 
 /// `RiotLocalMachine.ini` 中 `LastKnownUser` 所在节。
 const USER_INFO_SECTION: &str = "[UserInfo]";
 
-/// 目标分辨率配置。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResolutionConfig {
-    pub width: u32,
-    pub height: u32,
-}
-
-/// 禁用 Monitor 自动路线对某一区服配置的合规状态。
+/// 自动模式对某一区服配置的合规状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MonitorAutoConfigStatus {
     RootNotConfigured,
@@ -43,7 +36,7 @@ pub enum MonitorAutoConfigStatus {
     Compliant,
 }
 
-/// 单个配置文本不满足自动路线协作目标的原因。
+/// 单个配置文本不满足自动模式协作目标的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MonitorAutoContentIssue {
     MissingTargetSection,
@@ -57,7 +50,7 @@ pub enum MonitorAutoContentIssue {
     },
 }
 
-/// 某一区服的 Monitor 自动路线配置检查结果。
+/// 某一区服的自动模式配置检查结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorAutoConfigReport {
     pub status: MonitorAutoConfigStatus,
@@ -205,13 +198,7 @@ impl MonitorAutoConfigReport {
     }
 }
 
-impl ResolutionConfig {
-    pub fn new(width: u32, height: u32) -> Self {
-        Self { width, height }
-    }
-}
-
-/// VALORANT 安装根目录到用户配置（Config）目录的旧布局相对路径。
+/// VALORANT 安装根目录到用户配置（Config）目录的相对路径。
 const INSTALL_CONFIG_SUBPATH: &[&str] = &["live", "ShooterGame", "Saved", "Config"];
 
 /// 用户直接选择 `live` 目录时的配置相对路径。
@@ -460,7 +447,7 @@ pub fn find_ini_files(valorant_root: &Path, region: GameRegion) -> Vec<PathBuf> 
     found
 }
 
-/// Monitor 自动路线需要保持合规的配置集合。
+/// 自动模式需要保持合规的配置集合。
 ///
 /// 国服以账户快照作为生效配置，同时维护顶层 `WindowsClient` 同步文件，避免游戏
 /// 周期把顶层的宽屏状态重新传播到账户快照。国际服仍只使用标准顶层配置。
@@ -563,10 +550,10 @@ fn find_account_snapshot_ini(config_root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// 检查所选区服当前生效的配置是否满足禁用 Monitor 自动路线的协作目标。
+/// 检查所选区服当前生效的配置是否满足自动模式的协作目标。
 ///
 /// 本检查读取账户实际生效配置，以及国服用于跨游戏周期同步的顶层配置；不检查
-/// 分辨率、窗口位置或 `PreferredFullscreenMode` 等原 cfg 路线字段。
+/// 分辨率、窗口位置或 `PreferredFullscreenMode` 等无关字段。
 pub fn inspect_monitor_auto_config(
     valorant_root: &Path,
     region: GameRegion,
@@ -574,7 +561,7 @@ pub fn inspect_monitor_auto_config(
     inspect_monitor_auto_config_with_targets(valorant_root, region, 1, true)
 }
 
-/// 检查禁用 Monitor 自动路线所选的窗口模式和填充目标。
+/// 检查自动模式所选的窗口模式和填充目标。
 pub fn inspect_monitor_auto_config_with_targets(
     valorant_root: &Path,
     region: GameRegion,
@@ -636,12 +623,12 @@ pub fn inspect_monitor_auto_config_with_targets(
     }
 }
 
-/// 返回配置文本中不满足 Monitor 自动路线协作目标的精确字段。
+/// 返回配置文本中不满足自动模式协作目标的精确字段。
 pub fn monitor_auto_content_issues(content: &str) -> Vec<MonitorAutoContentIssue> {
     monitor_auto_content_issues_with_targets(content, 1, true)
 }
 
-/// 返回配置文本中不满足指定 Monitor 自动路线协作目标的精确字段。
+/// 返回配置文本中不满足指定自动模式协作目标的精确字段。
 pub fn monitor_auto_content_issues_with_targets(
     content: &str,
     fullscreen_mode: i32,
@@ -694,11 +681,10 @@ pub fn monitor_auto_content_issues_with_targets(
     issues
 }
 
-/// 纯函数：只修正 Monitor 自动路线协作字段。
+/// 纯函数：只修正自动模式协作字段。
 ///
-/// 目标节存在但三个协作字段缺失时插入字段；窗口模式和填充值由调用方指定。
-/// 同时清理旧版本误写到 Engine 配置节的三个精确键。分辨率、窗口位置、确认模式
-/// 和偏好模式均保持不变。目标节整体缺失时返回带配置生成步骤的引导错误。
+/// 目标节存在但协作字段缺失时插入；分辨率、窗口位置、确认模式和偏好模式均保持不变。
+/// 目标节整体缺失时返回带配置生成步骤的引导错误。
 pub fn repair_monitor_auto_content(content: &str) -> Result<String> {
     repair_monitor_auto_content_with_targets(content, 1, true)
 }
@@ -756,7 +742,8 @@ pub fn repair_monitor_auto_content_with_targets(
         lines.insert(insert_at, format!("FullscreenMode={fullscreen_value}"));
     }
 
-    if let Some((engine_start, engine_end)) = section_bounds_owned(&lines, TARGET_SECTION) {
+    if let Some((engine_start, engine_end)) = section_bounds_owned(&lines, ENGINE_SETTINGS_SECTION)
+    {
         for index in (engine_start + 1..engine_end).rev() {
             if is_monitor_auto_gate_key(&lines[index]) {
                 lines.remove(index);
@@ -769,7 +756,7 @@ pub fn repair_monitor_auto_content_with_targets(
 
 /// 永久修正所选区服的所有生效配置，并立即重新读取生成合规报告。
 ///
-/// 不创建 `.valbak`。所有原文先保存在内存中；任一写入失败时逆序回写此前已修改
+/// 不创建独立备份文件。所有原文先保存在内存中；任一写入失败时逆序回写此前已修改
 /// 的文件，并把写入和回滚错误合并返回。
 pub fn repair_monitor_auto_config_files(
     valorant_root: &Path,
@@ -1037,114 +1024,6 @@ fn replace_file(from: &Path, to: &Path) -> Result<()> {
         .with_context(|| format!("原子替换配置失败: {} -> {}", from.display(), to.display()))
 }
 
-/// 返回某个 ini 文件对应的备份路径（追加 `.valbak` 后缀）。
-pub fn backup_path(ini: &Path) -> PathBuf {
-    let mut name = ini
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    name.push(".valbak");
-    let mut p = ini.to_path_buf();
-    p.set_file_name(name);
-    p
-}
-
-/// 创建备份。若备份已存在则保留原备份（视为最初的“原始配置”），返回 `Ok(false)`。
-/// 新建备份成功返回 `Ok(true)`。
-pub fn create_backup(ini: &Path) -> io::Result<bool> {
-    let bak = backup_path(ini);
-    if bak.is_file() {
-        return Ok(false);
-    }
-    fs::copy(ini, &bak)?;
-    Ok(true)
-}
-
-/// 从备份还原原始配置。备份不存在时返回 `Ok(false)`。
-pub fn restore_backup(ini: &Path) -> Result<bool> {
-    crate::diagnostics::observe(
-        "restore_config_backup",
-        serde_json::json!({"path":ini}),
-        || restore_backup_inner(ini),
-    )
-}
-
-fn restore_backup_inner(ini: &Path) -> Result<bool> {
-    let bak = backup_path(ini);
-    if !bak.is_file() {
-        return Ok(false);
-    }
-    ensure_config_path_writable(ini, false)?;
-    fs::copy(&bak, ini).map_err(|error| config_path_io_error(ini, "从备份恢复配置", error))?;
-    Ok(true)
-}
-
-/// 读取文件 -> 改写为拉伸配置 -> 写回。
-pub fn apply_to_file(ini: &Path, cfg: &ResolutionConfig) -> io::Result<()> {
-    let content = fs::read_to_string(ini)?;
-    let new_content = apply_stretched(&content, cfg);
-    fs::write(ini, new_content)
-}
-
-/// 对单个 ini 先备份（保留最早的原始配置）再改写为拉伸配置。
-pub fn apply_with_backup(ini: &Path, cfg: &ResolutionConfig) -> Result<()> {
-    crate::diagnostics::observe(
-        "apply_config_with_backup",
-        serde_json::json!({"path":ini,"width":cfg.width,"height":cfg.height}),
-        || apply_with_backup_inner(ini, cfg),
-    )
-}
-
-fn apply_with_backup_inner(ini: &Path, cfg: &ResolutionConfig) -> Result<()> {
-    // 直接改写现有 ini 只需要文件可写；若备份创建受目录 ACL、安全软件或磁盘状态阻止，
-    // 让真实 I/O 错误进入统一的 PermissionDenied/OtherFailure 分类，避免仅凭目录属性误判。
-    ensure_config_path_writable(ini, false)?;
-    create_backup(ini).map_err(|error| config_path_io_error(ini, "创建原始配置备份", error))?;
-    apply_to_file(ini, cfg).map_err(|error| config_path_io_error(ini, "写入拉伸配置", error))?;
-    Ok(())
-}
-
-/// 纯函数：把一段 ini 文本改写成“真实拉伸”配置。
-///
-/// 具体修改：
-/// 1. ResolutionSizeX / Y、LastUserConfirmedResolutionSizeX / Y -> 目标分辨率
-/// 2. WindowPosX / WindowPosY -> 0（窗口对齐左上角，桌面切到目标分辨率后正好铺满）
-/// 3. bShouldLetterbox / bLastConfirmedShouldLetterbox -> False
-/// 4. bUseDynamicResolution -> False
-/// 5. LastConfirmedFullscreenMode / PreferredFullscreenMode -> 2
-/// 6. 在 HDRDisplayOutputNits 之后补一行 FullscreenMode=2（若已存在则直接置 2）
-///
-/// 该函数是幂等的：重复执行结果一致。会保留原文件的换行风格（CRLF/LF）。
-pub fn apply_stretched(content: &str, cfg: &ResolutionConfig) -> String {
-    let newline = detect_newline(content);
-    let mut lines: Vec<String> = content.split(newline).map(|s| s.to_string()).collect();
-
-    let w = cfg.width.to_string();
-    let h = cfg.height.to_string();
-
-    // 直接置值即可的键：存在则改、不存在则补到目标节内。
-    for (key, val) in [
-        ("ResolutionSizeX", w.as_str()),
-        ("ResolutionSizeY", h.as_str()),
-        ("LastUserConfirmedResolutionSizeX", w.as_str()),
-        ("LastUserConfirmedResolutionSizeY", h.as_str()),
-        ("WindowPosX", "0"),
-        ("WindowPosY", "0"),
-        ("bShouldLetterbox", "False"),
-        ("bLastConfirmedShouldLetterbox", "False"),
-        ("bUseDynamicResolution", "False"),
-        ("LastConfirmedFullscreenMode", "2"),
-        ("PreferredFullscreenMode", "2"),
-    ] {
-        ensure_key(&mut lines, key, val);
-    }
-
-    // FullscreenMode：存在则置 2；否则插入到 HDRDisplayOutputNits 之后（无锚点时回落到目标节）。
-    ensure_key_after(&mut lines, "FullscreenMode", "2", "HDRDisplayOutputNits");
-
-    lines.join(newline)
-}
-
 /// 判断文本使用的换行符。
 fn detect_newline(content: &str) -> &'static str {
     if content.contains("\r\n") {
@@ -1166,160 +1045,9 @@ fn is_key_line(line: &str, key: &str) -> bool {
     }
 }
 
-/// 把已存在的键设置为指定值；存在并修改成功返回 true，键不存在返回 false。
-fn set_key(lines: &mut [String], key: &str, value: &str) -> bool {
-    for line in lines.iter_mut() {
-        if is_key_line(line, key) {
-            *line = format!("{key}={value}");
-            return true;
-        }
-    }
-    false
-}
-
-/// 把一行 `key=value` 插入到目标节声明之后；节不存在则追加到末尾。
-fn insert_in_section(lines: &mut Vec<String>, entry: String) {
-    if let Some(pos) = lines.iter().position(|l| l.trim() == TARGET_SECTION) {
-        lines.insert(pos + 1, entry);
-    } else {
-        lines.push(entry);
-    }
-}
-
-/// 确保键为指定值：存在则修改，不存在则插入到目标节之后（或末尾）。
-fn ensure_key(lines: &mut Vec<String>, key: &str, value: &str) {
-    if set_key(lines, key, value) {
-        return;
-    }
-    insert_in_section(lines, format!("{key}={value}"));
-}
-
-/// 同 [`ensure_key`]，但新增键优先插入到 `anchor` 键所在行之后；无锚点则回落到目标节。
-fn ensure_key_after(lines: &mut Vec<String>, key: &str, value: &str, anchor: &str) {
-    if set_key(lines, key, value) {
-        return;
-    }
-    let entry = format!("{key}={value}");
-    if let Some(pos) = lines.iter().position(|l| is_key_line(l, anchor)) {
-        lines.insert(pos + 1, entry);
-    } else {
-        insert_in_section(lines, entry);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SAMPLE: &str = "[/Script/Engine.GameUserSettings]\r\nbShouldLetterbox=True\r\nbLastConfirmedShouldLetterbox=True\r\nResolutionSizeX=1920\r\nResolutionSizeY=1080\r\nLastUserConfirmedResolutionSizeX=1920\r\nLastUserConfirmedResolutionSizeY=1080\r\nLastConfirmedFullscreenMode=0\r\nPreferredFullscreenMode=0\r\nHDRDisplayOutputNits=1000\r\n";
-
-    fn get(content: &str, key: &str) -> Option<String> {
-        content
-            .lines()
-            .find(|l| is_key_line(l, key))
-            .map(|l| l.split('=').nth(1).unwrap_or("").to_string())
-    }
-
-    #[test]
-    fn sets_resolution_values() {
-        let out = apply_stretched(SAMPLE, &ResolutionConfig::new(2560, 1440));
-        assert_eq!(get(&out, "ResolutionSizeX").as_deref(), Some("2560"));
-        assert_eq!(get(&out, "ResolutionSizeY").as_deref(), Some("1440"));
-        assert_eq!(
-            get(&out, "LastUserConfirmedResolutionSizeX").as_deref(),
-            Some("2560")
-        );
-        assert_eq!(
-            get(&out, "LastUserConfirmedResolutionSizeY").as_deref(),
-            Some("1440")
-        );
-        assert_eq!(get(&out, "WindowPosX").as_deref(), Some("0"));
-        assert_eq!(get(&out, "WindowPosY").as_deref(), Some("0"));
-    }
-
-    #[test]
-    fn disables_letterbox_and_sets_modes() {
-        let out = apply_stretched(SAMPLE, &ResolutionConfig::new(2560, 1440));
-        assert_eq!(get(&out, "bShouldLetterbox").as_deref(), Some("False"));
-        assert_eq!(
-            get(&out, "bLastConfirmedShouldLetterbox").as_deref(),
-            Some("False")
-        );
-        assert_eq!(get(&out, "bUseDynamicResolution").as_deref(), Some("False"));
-        assert_eq!(
-            get(&out, "LastConfirmedFullscreenMode").as_deref(),
-            Some("2")
-        );
-        assert_eq!(get(&out, "PreferredFullscreenMode").as_deref(), Some("2"));
-    }
-
-    #[test]
-    fn inserts_fullscreenmode_after_hdr() {
-        let out = apply_stretched(SAMPLE, &ResolutionConfig::new(2560, 1440));
-        let lines: Vec<&str> = out.lines().collect();
-        let hdr = lines
-            .iter()
-            .position(|l| l.starts_with("HDRDisplayOutputNits"))
-            .unwrap();
-        assert_eq!(lines[hdr + 1], "FullscreenMode=2");
-        // 仅插入一次
-        assert_eq!(
-            lines
-                .iter()
-                .filter(|l| l.trim() == "FullscreenMode=2")
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn preserves_crlf() {
-        let out = apply_stretched(SAMPLE, &ResolutionConfig::new(2560, 1440));
-        assert!(out.contains("\r\n"));
-    }
-
-    #[test]
-    fn idempotent() {
-        let once = apply_stretched(SAMPLE, &ResolutionConfig::new(2560, 1440));
-        let twice = apply_stretched(&once, &ResolutionConfig::new(2560, 1440));
-        assert_eq!(once, twice);
-    }
-
-    #[test]
-    fn does_not_confuse_similar_keys() {
-        // FullscreenMode 不应误改 LastConfirmedFullscreenMode / PreferredFullscreenMode
-        let out = apply_stretched(SAMPLE, &ResolutionConfig::new(2560, 1440));
-        assert_eq!(
-            get(&out, "LastConfirmedFullscreenMode").as_deref(),
-            Some("2")
-        );
-        assert_eq!(get(&out, "PreferredFullscreenMode").as_deref(), Some("2"));
-        assert_eq!(get(&out, "FullscreenMode").as_deref(), Some("2"));
-    }
-
-    #[test]
-    fn existing_fullscreenmode_is_updated_not_duplicated() {
-        let input =
-            "[/Script/Engine.GameUserSettings]\nHDRDisplayOutputNits=1000\nFullscreenMode=0\n";
-        let out = apply_stretched(input, &ResolutionConfig::new(2560, 1440));
-        // 精确按行统计，避免把 LastConfirmed/Preferred FullscreenMode 算进来
-        assert_eq!(
-            out.lines()
-                .filter(|l| l.trim() == "FullscreenMode=2")
-                .count(),
-            1
-        );
-        assert_eq!(get(&out, "FullscreenMode").as_deref(), Some("2"));
-    }
-
-    #[test]
-    fn backup_path_appends_suffix() {
-        let p = Path::new("/a/b/GameUserSettings.ini");
-        assert_eq!(
-            backup_path(p),
-            Path::new("/a/b/GameUserSettings.ini.valbak")
-        );
-    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("vsg_{}_{}", tag, std::process::id()));
@@ -1823,7 +1551,7 @@ FullscreenMode=9\n";
     }
 
     #[test]
-    fn monitor_auto_gate_uses_shooter_section_and_cleans_legacy_engine_writes() {
+    fn monitor_auto_gate_uses_shooter_section_and_cleans_conflicting_engine_keys() {
         let input = "[/Script/ShooterGame.ShooterGameUserSettings]\nbShouldLetterbox=True\nbLastConfirmedShouldLetterbox=True\nResolutionSizeX=1440\n[/Script/Engine.GameUserSettings]\nFullscreenMode=1\nbShouldLetterbox=False\nbLastConfirmedShouldLetterbox=False\nHDRDisplayOutputNits=1000\n[ScalabilityGroups]\nsg.TextureQuality=0\n";
 
         assert_eq!(
@@ -1854,12 +1582,9 @@ FullscreenMode=9\n";
             .split("[ScalabilityGroups]\n")
             .next()
             .unwrap();
-        assert!(!engine_section.lines().any(|line| {
-            is_key_line(line, "bShouldLetterbox")
-                || is_key_line(line, "bLastConfirmedShouldLetterbox")
-                || is_key_line(line, "FullscreenMode")
-        }));
+        assert!(!engine_section.lines().any(is_monitor_auto_gate_key));
         assert!(engine_section.contains("HDRDisplayOutputNits=1000"));
+        assert!(out.contains("ResolutionSizeX=1440"));
     }
 
     #[test]
@@ -1888,7 +1613,7 @@ FullscreenMode=9\n";
         let report = repair_monitor_auto_config_files(&base, GameRegion::Intl).unwrap();
 
         assert!(report.is_compliant());
-        assert!(!backup_path(&ini).exists());
+        assert!(!ini.with_file_name("GameUserSettings.ini.valbak").exists());
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1917,54 +1642,6 @@ FullscreenMode=9\n";
         assert!(user_message.contains(&ini.display().to_string()));
         assert_eq!(fs::read_to_string(&ini).unwrap(), MONITOR_AUTO_SAMPLE_LF);
         assert!(fs::metadata(&ini).unwrap().permissions().readonly());
-
-        make_test_file_writable(&ini);
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn manual_apply_read_only_config_uses_the_same_structured_message() {
-        let base = temp_dir("manual_apply_read_only");
-        fs::create_dir_all(&base).unwrap();
-        let ini = base.join("GameUserSettings.ini");
-        fs::write(&ini, "[/Script/Engine.GameUserSettings]\n").unwrap();
-        let mut permissions = fs::metadata(&ini).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&ini, permissions).unwrap();
-
-        let error = apply_with_backup(&ini, &ResolutionConfig::new(1440, 1080)).unwrap_err();
-        let user_message = format_config_error_for_user(&error)
-            .expect("manual and automatic config writes must share access guidance");
-
-        assert!(user_message.starts_with("需要处理：\n- 配置文件："));
-        assert!(user_message.contains("原因：配置文件带有“只读”属性。"));
-        assert!(user_message.contains("完全退出 VALORANT 和 Riot Client"));
-        assert!(user_message.contains(&ini.display().to_string()));
-        assert!(!backup_path(&ini).exists());
-
-        make_test_file_writable(&ini);
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn restoring_a_read_only_config_uses_the_same_structured_message() {
-        let base = temp_dir("restore_read_only");
-        fs::create_dir_all(&base).unwrap();
-        let ini = base.join("GameUserSettings.ini");
-        fs::write(&ini, "current").unwrap();
-        fs::write(backup_path(&ini), "original").unwrap();
-        let mut permissions = fs::metadata(&ini).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&ini, permissions).unwrap();
-
-        let error = restore_backup(&ini).unwrap_err();
-        let user_message = format_config_error_for_user(&error)
-            .expect("config restore failures must share the access guidance");
-
-        assert!(user_message.contains(&format!("- 配置文件：{}", ini.display())));
-        assert!(user_message.contains("原因：配置文件带有“只读”属性。"));
-        assert!(user_message.contains("处理步骤："));
-        assert_eq!(fs::read_to_string(&ini).unwrap(), "current");
 
         make_test_file_writable(&ini);
         let _ = fs::remove_dir_all(&base);

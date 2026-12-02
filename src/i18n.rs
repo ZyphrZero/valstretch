@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(
             tr(
                 Language::En,
-                "runtime.resolution_switched",
+                "runtime.driver_mode_switched",
                 &["1440".to_string(), "1080".to_string()]
             ),
             "Desktop resolution switched to 1440x1080."

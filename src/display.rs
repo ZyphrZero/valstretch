@@ -339,43 +339,6 @@ mod imp {
         Ok(actual)
     }
 
-    pub fn set_resolution(width: u32, height: u32) -> Result<()> {
-        unsafe {
-            let mut mode = read_devmode(PCWSTR::null())?;
-            mode.dmPelsWidth = width;
-            mode.dmPelsHeight = height;
-            mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
-            apply_devmode(PCWSTR::null(), &mode, width, height)
-        }
-    }
-
-    pub fn set_resolution_for_device(
-        gdi_device_name: &str,
-        width: u32,
-        height: u32,
-    ) -> Result<DisplayModeSnapshot> {
-        if width == 0 || height == 0 {
-            bail!("目标分辨率无效: {width}x{height}");
-        }
-        let name = wide(gdi_device_name);
-        unsafe {
-            let mut mode = read_devmode(PCWSTR(name.as_ptr()))?;
-            mode.dmPelsWidth = width;
-            mode.dmPelsHeight = height;
-            mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
-            apply_devmode(PCWSTR(name.as_ptr()), &mode, width, height)?;
-        }
-        let actual = get_display_mode(gdi_device_name)?;
-        if actual.width != width || actual.height != height {
-            bail!(
-                "驱动报告切换成功，但实际分辨率为 {}x{}，目标为 {width}x{height}",
-                actual.width,
-                actual.height
-            );
-        }
-        Ok(actual)
-    }
-
     pub fn restore_display_mode(snapshot: &DisplayModeSnapshot) -> Result<()> {
         snapshot.validate()?;
         let current = get_display_mode(&snapshot.gdi_device_name).with_context(|| {
@@ -578,28 +541,6 @@ mod imp {
         Ok(mode.clone())
     }
 
-    pub fn set_resolution(width: u32, height: u32) -> Result<()> {
-        let mut mode = FAKE_MODE.lock().unwrap();
-        mode.width = width;
-        mode.height = height;
-        Ok(())
-    }
-
-    pub fn set_resolution_for_device(
-        gdi_device_name: &str,
-        width: u32,
-        height: u32,
-    ) -> Result<DisplayModeSnapshot> {
-        let mut mode = FAKE_MODE.lock().unwrap();
-        anyhow::ensure!(
-            mode.gdi_device_name.eq_ignore_ascii_case(gdi_device_name),
-            "模拟显示器不存在: {gdi_device_name}"
-        );
-        mode.width = width;
-        mode.height = height;
-        Ok(mode.clone())
-    }
-
     pub fn restore_display_mode(snapshot: &DisplayModeSnapshot) -> Result<()> {
         snapshot.validate()?;
         *FAKE_MODE.lock().unwrap() = snapshot.clone();
@@ -628,26 +569,6 @@ pub fn restore_display_mode(snapshot: &DisplayModeSnapshot) -> Result<()> {
         "restore_display_mode_verified",
         serde_json::json!({"requested":snapshot}),
         || imp::restore_display_mode(snapshot),
-    )
-}
-
-pub fn set_resolution(width: u32, height: u32) -> Result<()> {
-    crate::diagnostics::observe(
-        "set_resolution_api_result",
-        serde_json::json!({"width":width,"height":height}),
-        || imp::set_resolution(width, height),
-    )
-}
-
-pub fn set_resolution_for_device(
-    gdi_device_name: &str,
-    width: u32,
-    height: u32,
-) -> Result<DisplayModeSnapshot> {
-    crate::diagnostics::observe(
-        "set_resolution_for_device_verified",
-        serde_json::json!({"gdi_device_name":gdi_device_name,"width":width,"height":height}),
-        || imp::set_resolution_for_device(gdi_device_name, width, height),
     )
 }
 

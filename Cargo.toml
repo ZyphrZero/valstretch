@@ -5,7 +5,7 @@ edition = "2021"
 # Slint 1.19 要求的最低 Rust 版本。
 rust-version = "1.95"
 default-run = "valstretch"
-description = "为 VALORANT 设置真实拉伸分辨率，并在游戏启动/退出时自动切换分辨率与配置"
+description = "为 VALORANT 设置真实拉伸分辨率（16:9 → 4:3），在游戏启动时禁用监视器并切换分辨率、退出时自动恢复"
 publish = false
 
 [lib]
@@ -43,7 +43,7 @@ slint = { version = "=1.19.1", optional = true, default-features = false, featur
     # 注：SVG 由 slint-build 内置 resvg 在编译时栅格化嵌入，无需 slint crate 额外 feature。
 ] }
 # Slint 1.19 在 Windows「动画效果」关闭时会跳过所有 animate 过渡；公开 API 无法覆盖，
-# 只能经 SlintContext::set_motion_preference 设置（见 main.rs::apply_ui_animation_preference）。
+# 只能经 SlintContext::set_motion_preference 设置（见 src/app/window.rs::apply_ui_animation_preference）。
 # 与 slint 同版本精确锁定，不额外启用 feature。
 i-slint-core = { version = "=1.19.1", optional = true, default-features = false }
 # 仅用于进程检测（System / ProcessRefreshKind / ProcessesToUpdate），
@@ -65,7 +65,7 @@ raw-window-handle = "0.6"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # 让底层 icu_provider（经 slint -> parley -> icu_segmenter）的
 # “ICU4X data error: No segmentation model for language: ja” 警告改走 log 门面，
-# 而不是在 debug 构建里直接 eprintln! 刷屏；随后由 env_logger 过滤掉（见 main.rs）。
+# 而不是在 debug 构建里直接 eprintln! 刷屏；随后由 env_logger 过滤掉（见 src/app/mod.rs）。
 icu_provider = { version = "2", features = ["logging"] }
 
 # 仅在 Windows 目标上编译的依赖（系统 API + 原生文件夹选择对话框）
@@ -116,7 +116,7 @@ strip = "symbols"
 debug = false
 incremental = true
 
-# 最终分发使用原来的全量 LTO；日常 release 构建则优先缩短编译时间和降低内存峰值。
+# 发布分发使用全量 LTO；日常 release 构建优先缩短编译时间和降低内存峰值。
 [profile.dist]
 inherits = "release"
 lto = "fat"

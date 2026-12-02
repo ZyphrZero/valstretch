@@ -1,7 +1,7 @@
-//! 禁用监视器路线使用的显示目标身份探针。
+//! 显示目标身份探针。
 //!
 //! 本模块只读取 Windows CCD、Monitor PnP 与 NVIDIA display ID，不修改设备状态、
-//! 显示拓扑或分辨率。新路线后续的所有写操作都必须建立在这里返回的精确映射上。
+//! 显示拓扑或分辨率。后续所有显示写操作都必须建立在这里返回的精确映射上。
 
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
