@@ -542,7 +542,9 @@ dist\SHA256SUMS.txt
 %APPDATA%\valstretch\settings.json
 ```
 
-`0.5.x` 使用 `schema_version = 1` 的完整严格 schema：只在文件不存在时使用内置默认值；文件存在时，缺失字段、未知字段、旧 schema、损坏 JSON 或非法值都会被拒绝，不做字段补齐、迁移或兼容改写。常规启动会在原生 Windows 对话框中显示文件路径和完整原因，只有用户明确确认后才把原文件隔离为同目录的 `.invalid-*` 诊断副本，并原子创建全新默认文件。
+设置 schema 版本为 `1`。`Settings` 使用 `#[serde(default)]`：文件中缺失的字段取 `Default`，不认识的字段忽略，所以新增或删除字段都不需要迁移、也不升版本。缺少 `schema_version` 或版本比当前程序更新时拒绝加载，后者提示升级；损坏 JSON、字段类型错误和 `validate()` 失败同样拒绝，原文件不变。只有字段改名、改类型或改含义时才递增版本号，并在 `check_schema_version()` 中加入转换步骤。常规启动会在原生 Windows 对话框中显示文件路径和完整原因，只有用户明确确认后才把原文件隔离为同目录的 `.invalid-*` 诊断副本，并原子创建全新默认文件。
+
+`ui_animations` 控制界面过渡动画。Slint 1.19 在 `MotionPreference::Reduced` 时跳过所有 `animate`，winit 后端会在启动和窗口获得焦点时按 Windows「动画效果」写入该值；`main.rs::apply_ui_animation_preference()` 在启动和切换开关时把它改为用户设置（开启为 `NoPreference`，关闭为 `Reduced`），并通过 winit 后端的 `CustomApplicationHandler::about_to_wait` 在每轮事件处理结束后重新应用，从而覆盖获得焦点时的系统值。值未变化时不写入，不会引起额外重绘。该接口只在 `i-slint-core` 中公开，因此 `i-slint-core` 作为与 `slint` 同版本精确锁定的直接依赖。
 
 `resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线，`1` 为禁用设备管理器中全部 present Monitor + NVIDIA/AMD 驱动模式管理路线，并且是当前默认值。两条路线并列存在，不互相 fallback；路线 1 同时允许 `mode = 0` 自动视图和 `mode = 1` 手动视图。
 

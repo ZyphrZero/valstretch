@@ -61,7 +61,8 @@ git diff --check
 
 ### 依赖与 UI
 
-- **Slint 精确锁定版本（当前 `=1.19.1`）。** 透明窗口 `take_snapshot()` 保留 alpha 是主题交叉淡化和无边框圆角的前提（`1.17.1` 起修复），不得降级到 `1.17.1` 以下，也不得用 `make_opaque()` 覆盖快照 alpha。`.slint` 按语言 edition `1.19` 编译。升级 Slint 时，同步修改 `slint`、`slint-build`、`i-slint-backend-winit` 三个版本号、`unstable-fontique-*` feature 名及 `fontique_*` 模块路径，评估新的 edition 行为，并重新生成 README 截图核对渲染。`i-slint-backend-winit` / `winit` 是有意加的直接依赖，用来给 Toast 窗口设置 `with_active(false)` 和 `with_skip_taskbar(true)`，不要当作重复依赖删除。
+- **Slint 精确锁定版本（当前 `=1.19.1`）。** 透明窗口 `take_snapshot()` 保留 alpha 是主题交叉淡化和无边框圆角的前提（`1.17.1` 起修复），不得降级到 `1.17.1` 以下，也不得用 `make_opaque()` 覆盖快照 alpha。`.slint` 按语言 edition `1.19` 编译。升级 Slint 时，同步修改 `slint`、`slint-build`、`i-slint-core`、`i-slint-backend-winit` 四个版本号、`unstable-fontique-*` feature 名及 `fontique_*` 模块路径，评估新的 edition 行为，并重新生成 README 截图核对渲染。`i-slint-backend-winit` / `winit` 是有意加的直接依赖，用来给 Toast 窗口设置 `with_active(false)` 和 `with_skip_taskbar(true)`，不要当作重复依赖删除。
+- **界面过渡动画由设置 `ui_animations` 决定，不跟随 Windows「动画效果」。** Slint 1.19 起，winit 后端会在启动和窗口获得焦点时按该系统开关写入 `MotionPreference`，`Reduced` 会跳过所有 `animate`。`main.rs::apply_ui_animation_preference()` 在启动和切换开关时应用用户设置，`UiAnimationPreferenceHandler::about_to_wait` 在每轮事件处理后重新应用；不要改到窗口事件钩子里处理 `Focused(true)`，那会与激活窗口的点击竞争。升级 Slint 时确认这一机制仍然有效，由 `ui_animation_setting_overrides_the_system_reduced_motion_preference` 测试锁定。
 - **主窗口永久无边框。** Slint 固定 `no-frame: true`，winit 固定 `with_decorations(false)`，不得加入原生标题栏或运行期切换窗口装饰。自绘的关闭按钮和系统 `CloseRequested` 都要走 `request_close()`。见 `docs/knowledge_base/06-ui-and-i18n.md` §10。
 - **Tips 只用唯一的窗口级 `TipsOverlay`。** 不得换成原生 `PopupWindow`，也不得复制提示卡或用局部 `z` 修补。新增或调整 Tips 要传入正确的 popup 坐标和尺寸，并补充 UI 契约测试。见 §7。
 - **Toast 窗口。** 窗口 HWND 就绪后，用 `GetDpiForWindow` 计算物理像素尺寸，并保持 `NOACTIVATE + TOOLWINDOW`、不带 `APPWINDOW`。

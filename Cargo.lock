@@ -4614,6 +4614,7 @@ dependencies = [
  "embed-resource",
  "env_logger",
  "i-slint-backend-winit",
+ "i-slint-core",
  "icu_provider",
  "log",
  "png",

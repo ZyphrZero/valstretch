@@ -646,6 +646,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
         let backend = i_slint_backend_winit::Backend::builder()
             .with_renderer_name("software")
+            .with_custom_application_handler(Box::new(UiAnimationPreferenceHandler))
             .with_window_attributes_hook(move |attributes| {
                 if attributes.title == "VS-Toast" {
                     attributes.with_active(false).with_skip_taskbar(true)
@@ -758,6 +759,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_startup_minimized_to_tray(saved.startup_minimized_to_tray);
     ui.set_close_to_tray(saved.close_to_tray);
     ui.set_dark_mode(saved.dark_mode);
+    ui.set_ui_animations(saved.ui_animations);
+    apply_ui_animation_preference(saved.ui_animations);
     SlintAdapter::set_dark_mode(&toast, saved.dark_mode);
     ui.set_language(saved.language);
     ui.set_notify_enabled(saved.notify_enabled);
@@ -2943,6 +2946,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    ui.on_ui_animations_changed(apply_ui_animation_preference);
+
     let theme_anim_gen = Arc::new(AtomicU64::new(0));
     let theme_anim_timer: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
 
@@ -4512,6 +4517,61 @@ fn start_main_window_drag(_window: &slint::Window) -> anyhow::Result<()> {
     anyhow::bail!("无边框窗口拖动仅支持 Windows 10 和 Windows 11")
 }
 
+thread_local! {
+    /// 用户的「界面过渡动画」设置。winit 后端每轮事件处理结束后据此重新应用动作偏好。
+    static UI_ANIMATIONS_ENABLED: Cell<bool> = const { Cell::new(true) };
+}
+
+/// 在每轮 winit 事件处理之后重新应用「界面过渡动画」设置。
+///
+/// winit 后端处理 `Focused(true)` 时会按 Windows「动画效果」重写 `MotionPreference`。
+/// `about_to_wait` 在同一批事件全部分发完、进入等待前调用，因此能覆盖该重写，
+/// 且不需要在窗口事件钩子里处理焦点事件（那会与激活窗口的那次点击竞争）。
+#[cfg(windows)]
+struct UiAnimationPreferenceHandler;
+
+#[cfg(windows)]
+impl i_slint_backend_winit::CustomApplicationHandler for UiAnimationPreferenceHandler {
+    fn about_to_wait(
+        &mut self,
+        _event_loop: &winit::event_loop::ActiveEventLoop,
+    ) -> i_slint_backend_winit::EventResult {
+        set_motion_preference(UI_ANIMATIONS_ENABLED.with(Cell::get));
+        i_slint_backend_winit::EventResult::Propagate
+    }
+}
+
+/// 把「界面过渡动画」设置应用到 Slint 运行时，并记住它供每轮事件循环重新应用。
+///
+/// Slint 1.19 起，`.slint` 里的每个 `animate` 都只在 `MotionPreference::NoPreference` 时播放；
+/// winit 后端在启动和每次窗口获得焦点时，都会按 Windows「辅助功能 → 视觉效果 → 动画效果」
+/// 重写该值。开启本设置时强制为 `NoPreference`（忽略系统开关），关闭时为 `Reduced`。
+fn apply_ui_animation_preference(enabled: bool) {
+    UI_ANIMATIONS_ENABLED.with(|value| value.set(enabled));
+    set_motion_preference(enabled);
+}
+
+fn set_motion_preference(enabled: bool) {
+    use i_slint_core::MotionPreference;
+
+    let preference = if enabled {
+        MotionPreference::NoPreference
+    } else {
+        MotionPreference::Reduced
+    };
+    let applied = i_slint_core::with_existing_context(|ctx| {
+        // Property::set 对相同值是空操作，每轮事件循环调用不会触发额外重绘。
+        if ctx.motion_preference() != preference {
+            ctx.set_motion_preference(preference);
+        }
+    });
+    if let Err(error) = applied {
+        log::warn!(
+            "无法应用界面过渡动画设置（{error}）；动画将跟随 Windows「动画效果」系统设置。请重启 ValStretch 后重试"
+        );
+    }
+}
+
 fn force_full_repaint(window: &slint::Window) {
     // The software renderer uses partial rendering. After the native window was hidden, Windows
     // may discard the backing buffer while its age still looks reusable.
@@ -5198,6 +5258,14 @@ mod icon_button_software_renderer_tests {
                 background: #d94b57;
             }
         }
+
+        export component AnimationProbe inherits Window {
+            width: 28px;
+            height: 28px;
+            in-out property <float> target: 0;
+            out property <float> value: root.target;
+            animate value { duration: 400ms; }
+        }
     }
 
     fn render(window: &MinimalSoftwareWindow) -> Vec<RgbPixel> {
@@ -5302,6 +5370,55 @@ mod icon_button_software_renderer_tests {
             alpha(SIDE / 2, SIDE / 2),
             u8::MAX,
             "painted client content must remain visible in the theme snapshot"
+        );
+    }
+
+    /// 模拟 Windows「动画效果」关闭：后端把偏好设为 Reduced 后，开启「界面过渡动画」
+    /// 必须让 `animate` 重新逐帧过渡；关闭该设置时过渡立即完成。
+    #[test]
+    fn ui_animation_setting_overrides_the_system_reduced_motion_preference() {
+        use i_slint_core::MotionPreference;
+
+        slint::platform::set_platform(Box::new(TestPlatform))
+            .expect("software renderer test platform must be installed exactly once");
+        let probe = AnimationProbe::new().unwrap();
+        probe.show().unwrap();
+        let set_system_preference = |preference| {
+            i_slint_core::with_existing_context(|ctx| ctx.set_motion_preference(preference))
+                .unwrap();
+        };
+        let value_shortly_after_switching_to = |target: f32| {
+            probe.set_target(target);
+            slint::platform::update_timers_and_animations();
+            let _ = probe.get_value();
+            std::thread::sleep(Duration::from_millis(60));
+            slint::platform::update_timers_and_animations();
+            probe.get_value()
+        };
+
+        set_system_preference(MotionPreference::Reduced);
+        assert_eq!(
+            value_shortly_after_switching_to(1.0),
+            1.0,
+            "Reduced motion should skip the transition"
+        );
+
+        super::apply_ui_animation_preference(true);
+        let animated = value_shortly_after_switching_to(0.0);
+        assert!(
+            animated > 0.0 && animated < 1.0,
+            "enabled interface animations must override Reduced motion, got {animated}"
+        );
+
+        std::thread::sleep(Duration::from_millis(450));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(probe.get_value(), 0.0);
+
+        super::apply_ui_animation_preference(false);
+        assert_eq!(
+            value_shortly_after_switching_to(1.0),
+            1.0,
+            "disabled interface animations must complete transitions instantly"
         );
     }
 }
@@ -6014,6 +6131,7 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         mode: ui.get_mode(),
         show_log: ui.get_show_log(),
         dark_mode: ui.get_dark_mode(),
+        ui_animations: ui.get_ui_animations(),
         language: ui.get_language(),
         launch_at_startup: ui.get_launch_at_startup(),
         startup_minimized_to_tray: ui.get_startup_minimized_to_tray(),

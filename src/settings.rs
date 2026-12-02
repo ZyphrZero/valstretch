@@ -67,6 +67,8 @@ pub struct Settings {
     pub show_log: bool,
     /// 是否使用暗色主题。
     pub dark_mode: bool,
+    /// 是否播放界面过渡动画。开启时忽略 Windows「动画效果」系统设置；关闭时所有过渡立即完成。
+    pub ui_animations: bool,
     /// 界面语言：0=简体中文 1=英文 2=繁中（台湾）3=繁中（香港）4=日语 5=韩语 6=俄语。
     pub language: i32,
     /// 是否写入 Windows 开机自启动项。
@@ -219,6 +221,7 @@ impl Default for Settings {
             mode: 0,
             show_log: false,
             dark_mode: true,
+            ui_animations: true,
             language: default_language(),
             launch_at_startup: false,
             startup_minimized_to_tray: false,
@@ -543,7 +546,7 @@ mod tests {
         let dir = temp_settings_dir("missing-fields");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        // 旧版本写出的文件：只包含部分字段。
+        // 旧版本写出的文件：没有后来新增的字段（例如 ui_animations）。
         let original = r#"{
             "schema_version": 1,
             "dark_mode": false,
@@ -557,6 +560,7 @@ mod tests {
         assert!(!loaded.dark_mode);
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.notify_duration_secs, 7);
+        assert_eq!(loaded.ui_animations, Settings::default().ui_animations);
         assert_eq!(
             loaded.resolution_route,
             Settings::default().resolution_route
@@ -1005,6 +1009,22 @@ mod tests {
         assert!(Settings::load_from_path(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_saved_before_ui_animations_existed_enable_animations() {
+        let mut value = serde_json::to_value(Settings {
+            dark_mode: false,
+            ..Settings::default()
+        })
+        .unwrap();
+        value.as_object_mut().unwrap().remove("ui_animations");
+
+        let settings = serde_json::from_value::<Settings>(value).unwrap();
+
+        assert!(settings.ui_animations);
+        assert!(!settings.dark_mode);
+        settings.validate().unwrap();
     }
 
     #[test]

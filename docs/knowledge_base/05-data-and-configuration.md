@@ -81,6 +81,7 @@
 |---|---|---|
 | `show_log` | `false` | 是否展开运行日志 |
 | `dark_mode` | `true` | 暗色主题 |
+| `ui_animations` | `true` | 界面过渡动画；开启时忽略 Windows「动画效果」系统设置，关闭时过渡立即完成。旧文件没有该字段时取默认值 |
 | `language` | 按系统界面语言 | `0..=6`，未匹配时为 `1`（英文） |
 | `launch_at_startup` | `false` | 是否创建当前用户登录计划任务；启动时清理旧版 HKCU Run 项 |
 | `startup_minimized_to_tray` | `false` | 自启动命令是否附加 `/silent`；要求 `launch_at_startup=true` |

@@ -633,6 +633,9 @@ export component AppWindow inherits Window {
     in-out property <bool> startup-minimized-to-tray: false;
     in-out property <bool> close-to-tray: false;
     in-out property <bool> panel-visible: true;
+    // ---- 界面过渡动画（开启时忽略 Windows「动画效果」系统设置，由 Rust 应用到 Slint 运行时） ----
+    in-out property <bool> ui-animations: true;
+    callback ui-animations-changed(bool);
 
     // ---- 通知设置（与 Rust 交互；由 Rust 持久化） ----
     in-out property <bool> notify-enabled: true;
@@ -773,6 +776,10 @@ export component AppWindow inherits Window {
     changed launch-at-startup => { root.persist-settings(); }
     changed startup-minimized-to-tray => { root.persist-settings(); }
     changed close-to-tray => { root.persist-settings(); }
+    changed ui-animations => {
+        root.ui-animations-changed(root.ui-animations);
+        root.persist-settings();
+    }
     changed dark-mode => {
         Theme.dark-mode = root.dark-mode;
         root.persist-settings();
@@ -2485,6 +2492,25 @@ export component AppWindow inherits Window {
                                         width: 160px;
                                         options: root.language-options;
                                         current <=> root.language;
+                                    }
+                                }
+                                ui-animations-row := HorizontalLayout {
+                                    spacing: 8px;
+                                    AdvancedSectionLabel {
+                                        text: root.t("advanced.ui_animations");
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    ui-animations-tips := Tips {
+                                        title: root.t("advanced.ui_animations");
+                                        text: root.t("advanced.ui_animations_tip");
+                                        anchor-height: 24px;
+                                        popup-x: -ui-animations-tips.x;
+                                        popup-width: ui-animations-row.width;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    ToggleSwitch {
+                                        checked <=> root.ui-animations;
                                     }
                                 }
                             }

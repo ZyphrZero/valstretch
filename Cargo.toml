@@ -25,11 +25,11 @@ required-features = ["gui"]
 default = ["gui"]
 # gui：界面所需的 slint 运行时。Windows 默认开启即可正常构建运行。
 # 关闭它（--no-default-features）可在没有 fontconfig 等系统库的环境下仅编译/测试核心逻辑。
-gui = ["dep:slint", "dep:i-slint-backend-winit", "dep:winit"]
+gui = ["dep:slint", "dep:i-slint-core", "dep:i-slint-backend-winit", "dep:winit"]
 
 [dependencies]
 # 精确锁定 Slint：主题交叉淡化依赖软件渲染器透明窗口 take_snapshot() 保留 alpha（1.17.1 起修复）。
-# 升级时同步 i-slint-backend-winit、slint-build、build.rs 中的语言 edition，并重新生成 README 截图核对渲染。
+# 升级时同步 i-slint-core、i-slint-backend-winit、slint-build、build.rs 中的语言 edition，并重新生成 README 截图核对渲染。
 slint = { version = "=1.19.1", optional = true, default-features = false, features = [
     "std",
     "backend-winit",
@@ -42,6 +42,10 @@ slint = { version = "=1.19.1", optional = true, default-features = false, featur
     "raw-window-handle-06",
     # 注：SVG 由 slint-build 内置 resvg 在编译时栅格化嵌入，无需 slint crate 额外 feature。
 ] }
+# Slint 1.19 在 Windows「动画效果」关闭时会跳过所有 animate 过渡；公开 API 无法覆盖，
+# 只能经 SlintContext::set_motion_preference 设置（见 main.rs::apply_ui_animation_preference）。
+# 与 slint 同版本精确锁定，不额外启用 feature。
+i-slint-core = { version = "=1.19.1", optional = true, default-features = false }
 # 仅用于进程检测（System / ProcessRefreshKind / ProcessesToUpdate），
 # 因此关闭默认特性，只启用 system
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }

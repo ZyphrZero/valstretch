@@ -610,6 +610,90 @@ mod ui_contract_tests {
     }
 
     #[test]
+    fn ui_animations_row_keeps_tips_next_to_label_and_persists_the_setting() {
+        let row = APP_WINDOW
+            .split_once("ui-animations-row := HorizontalLayout {")
+            .unwrap()
+            .1
+            .split_once("                            // ① 分辨率实现路线")
+            .unwrap()
+            .0;
+
+        let label = row
+            .split_once("AdvancedSectionLabel {")
+            .unwrap()
+            .1
+            .split_once("                                    }")
+            .unwrap()
+            .0;
+        assert!(label.contains("text: root.t(\"advanced.ui_animations\");"));
+        assert!(label.contains("overflow: elide;"));
+        assert!(!label.contains("horizontal-stretch: 1;"));
+
+        let tips = row.find("ui-animations-tips := Tips {").unwrap();
+        let spacer = row.find("Rectangle { horizontal-stretch: 1; }").unwrap();
+        let toggle = row.find("ToggleSwitch {").unwrap();
+        assert!(tips < spacer && spacer < toggle);
+        assert!(row.contains("text: root.t(\"advanced.ui_animations_tip\");"));
+        assert!(row.contains("popup-x: -ui-animations-tips.x;"));
+        assert!(row.contains("popup-width: ui-animations-row.width;"));
+        assert!(row.contains("checked <=> root.ui-animations;"));
+
+        assert!(APP_WINDOW.contains("in-out property <bool> ui-animations: true;"));
+        assert!(APP_WINDOW.contains(
+            "changed ui-animations => {\n        root.ui-animations-changed(root.ui-animations);\n        root.persist-settings();\n    }"
+        ));
+    }
+
+    /// Slint 1.19 的 winit 后端会在启动和窗口获得焦点时按 Windows「动画效果」重写动作偏好。
+    /// 用户设置在启动和切换开关时应用，并由 about_to_wait 在每轮事件处理后重新应用，
+    /// 不能放进窗口事件钩子处理 Focused(true)（会与激活窗口的点击竞争）。
+    #[test]
+    fn ui_animation_preference_is_reapplied_after_the_backend_overrides_it() {
+        let set = MAIN
+            .split_once("fn set_motion_preference(enabled: bool) {")
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap()
+            .0;
+        assert!(set.contains("MotionPreference::NoPreference"));
+        assert!(set.contains("MotionPreference::Reduced"));
+        assert!(set.contains("ctx.set_motion_preference(preference);"));
+
+        let apply = MAIN
+            .split_once("fn apply_ui_animation_preference(enabled: bool) {")
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap()
+            .0;
+        assert!(apply.contains("UI_ANIMATIONS_ENABLED.with(|value| value.set(enabled));"));
+        assert!(apply.contains("set_motion_preference(enabled);"));
+
+        let handler = MAIN
+            .split_once(
+                "impl i_slint_backend_winit::CustomApplicationHandler for UiAnimationPreferenceHandler {",
+            )
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap()
+            .0;
+        assert!(handler.contains("fn about_to_wait("));
+        assert!(handler.contains("set_motion_preference(UI_ANIMATIONS_ENABLED.with(Cell::get));"));
+        assert!(handler.contains("i_slint_backend_winit::EventResult::Propagate"));
+        assert!(MAIN
+            .contains(".with_custom_application_handler(Box::new(UiAnimationPreferenceHandler))"));
+
+        assert!(MAIN.contains(
+            "ui.set_ui_animations(saved.ui_animations);\n    apply_ui_animation_preference(saved.ui_animations);"
+        ));
+        assert!(MAIN.contains("ui.on_ui_animations_changed(apply_ui_animation_preference);"));
+        assert!(MAIN.contains("ui_animations: ui.get_ui_animations(),"));
+    }
+
+    #[test]
     fn focus_activation_does_not_disable_pointer_actions() {
         let window_event_hook = MAIN
             .split_once("ui.window().on_winit_window_event(move |_, event| {")
@@ -2198,6 +2282,7 @@ mod ui_contract_tests {
             ("scaling-method-tips", "30px"),
             ("scaling-device-tips", "30px"),
             ("scaling-override-tips", "24px"),
+            ("ui-animations-tips", "24px"),
         ] {
             let instance = APP_WINDOW
                 .split_once(&format!("{name} := Tips {{"))
