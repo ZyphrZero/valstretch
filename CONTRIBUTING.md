@@ -109,7 +109,7 @@ cargo check --target x86_64-pc-windows-gnu --no-default-features --lib
 ### 显示、驱动与事务
 
 - 改变 Monitor 或桌面状态之前，先写入 journal 并启动 watchdog。
-- 设置或 journal 的格式变化必须递增 `schema_version`，并提供从上一版本升级的迁移函数和测试，旧文件按版本逐级升级；比当前程序更新的版本要明确报错，不得覆盖。无法可靠迁移的恢复记录要保留并报错引导，不得静默丢弃。
+- 新增设置字段时给它一个合理的默认值即可，不要递增 `schema_version`：旧文件缺失的字段自动取默认值，不认识的字段会被忽略。只有字段改名、改类型或改含义这类不兼容变化，才递增 `schema_version` 并编写迁移和测试。比当前程序更新的版本要明确报错，不得覆盖。无法可靠迁移的恢复记录要保留并报错引导，不得静默丢弃。
 - NVIDIA advanced scaling（`0x66`）与 override（`0x67`）是两个独立状态；`nvcpl.dll` 只能经 `src/nvcpl.rs` 加载。
 - 修改 FFI 结构体、调用约定、函数序号或接口 ID，需要有驱动版本依据和实机验证；新增 `unsafe` 块要用 `// SAFETY:` 注释写明成立的前提。
 
@@ -131,7 +131,7 @@ cargo check --target x86_64-pc-windows-gnu --no-default-features --lib
 
 ### 设置
 
-- 新增设置字段时，同步修改 `Settings`、`Default`、`validate()`、UI 属性、`main.rs` 中的 `current_settings()`，以及加载测试。
+- 新增设置字段时，同步修改 `Settings`、`Default`、`validate()`、UI 属性和 `main.rs` 中的 `current_settings()`；如果新字段的默认值对老用户有特别含义，补一个旧文件缺失该字段时取默认值的测试。
 - 跨字段约束写进 `validate()`，不要只靠在 UI 中禁用控件来保证。
 
 ## 测试

@@ -16,7 +16,7 @@
 | [02. 系统架构](02-architecture.md) | crate 分层、依赖方向、线程模型、错误与恢复边界 | 设计或评审改动前 |
 | [03. 核心流程](03-core-workflows.md) | 手动/自动应用、Monitor 事务、配置修复、退出恢复 | 修改行为或排查状态机 |
 | [04. 模块参考](04-module-reference.md) | 每个 Rust/Slint 模块的职责、入口 API、依赖与注意事项 | 定位实现文件 |
-| [05. 数据与配置](05-data-and-configuration.md) | `settings.json`、INI、registry、journal、严格 schema | 改设置、重置数据、恢复现场 |
+| [05. 数据与配置](05-data-and-configuration.md) | `settings.json`、INI、registry、journal、schema 与兼容规则 | 改设置、重置数据、恢复现场 |
 | [06. UI 与 i18n](06-ui-and-i18n.md) | Slint 真相来源、Rust 桥接、软件渲染、Tips、Toast、多语言 | 改界面或文案 |
 | [07. Windows 与驱动](07-windows-and-drivers.md) | 显示身份、GDI/CCD/Monitor、NVIDIA/AMD、精确模式语义 | 改系统或显卡集成 |
 | [08. 构建、测试与发布](08-build-test-release.md) | 开发命令、profile、CI、打包与校验 | 验证或发布版本 |

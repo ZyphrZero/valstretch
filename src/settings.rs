@@ -10,7 +10,11 @@ use crate::{app_paths, atomic_file};
 #[cfg(test)]
 use std::path::PathBuf;
 
-/// 0.5 系列设置文件的唯一 schema。旧版本不做字段补齐或兼容改写。
+/// 设置文件 schema 版本。
+///
+/// 新增字段不改版本：旧文件缺失的字段取 [`Settings::default`] 中的值，不认识的字段忽略。
+/// 只有不兼容的变化（字段改名、改类型或改含义）才递增本版本，并在
+/// [`check_schema_version`] 中补上从旧版本升级的迁移步骤和测试。
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
 /// 自动模式进程轮询间隔的默认值（毫秒）。
@@ -24,8 +28,9 @@ pub const MAX_MONITOR_AUTO_GUIDE_DELAY_MS: u32 = 30_000;
 /// 屏幕通知默认显示位置：顶部居中。
 pub const DEFAULT_NOTIFY_POSITION: i32 = 4;
 
+/// 缺失字段取 `Default` 中的值，未知字段忽略，因此新增字段无需迁移；值是否合法由 `validate()` 判断。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default)]
 pub struct Settings {
     pub schema_version: u32,
     /// 当前选中的 VALORANT 国服游戏目录或国际服配置目录。
@@ -38,8 +43,6 @@ pub struct Settings {
     pub config_region: i32,
     /// 主页手动模式当前操作区服：0=国服 1=国际服。
     pub manual_config_region: i32,
-    /// 严格 schema 的历史兼容字段；禁用 Monitor 自动路线不再读取。
-    pub monitor_auto_region: i32,
     /// 禁用 Monitor 自动模式最终目标的稳定驱动模式 ID。
     pub monitor_auto_target_mode_id: String,
     /// 1280x882 被游戏窗口稳定采用后，到切换目标模式前的停留时间（毫秒）。
@@ -110,7 +113,6 @@ pub enum SettingsValidationError {
     Language { value: i32 },
     ConfigRegion { value: i32 },
     ManualConfigRegion { value: i32 },
-    MonitorAutoRegion { value: i32 },
     MonitorAutoGuideDelay { value: u32 },
     MonitorAutoWindowMode { value: i32 },
     NotifyPosition { value: i32 },
@@ -136,7 +138,6 @@ impl SettingsValidationError {
             Self::Language { .. } => "validation.language",
             Self::ConfigRegion { .. } => "validation.config_region",
             Self::ManualConfigRegion { .. } => "validation.manual_config_region",
-            Self::MonitorAutoRegion { .. } => "validation.monitor_auto_region",
             Self::MonitorAutoGuideDelay { .. } => "validation.monitor_auto_guide_delay",
             Self::MonitorAutoWindowMode { .. } => "validation.monitor_auto_window_mode",
             Self::WindowWidth { .. } => "validation.window_width",
@@ -164,7 +165,6 @@ impl SettingsValidationError {
             | Self::Language { value }
             | Self::ConfigRegion { value }
             | Self::ManualConfigRegion { value }
-            | Self::MonitorAutoRegion { value }
             | Self::NotifyPosition { value }
             | Self::ScalingMethod { value }
             | Self::ScalingDevice { value }
@@ -205,7 +205,6 @@ impl Default for Settings {
             config_root_intl: String::new(),
             config_region: 0,
             manual_config_region: 0,
-            monitor_auto_region: 0,
             // 首次升级必须由用户明确选择，不能按旧宽高猜测某个同尺寸模式。
             monitor_auto_target_mode_id: String::new(),
             monitor_auto_guide_delay_ms: DEFAULT_MONITOR_AUTO_GUIDE_DELAY_MS,
@@ -243,11 +242,12 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// 读取并严格校验设置。首次启动无文件时才使用内置初始值。
+    /// 读取并校验设置。首次启动无文件时才使用内置初始值。
     pub fn load() -> Result<Self> {
         Self::load_from_path(&app_paths::settings_path()?)
     }
 
+    /// 读取设置。缺失字段取默认值、未知字段忽略；值不合法或 schema 不受支持时返回错误且不改写原文件。
     pub fn load_from_path(p: &Path) -> Result<Self> {
         if !p.exists() {
             let settings = Self::default();
@@ -257,7 +257,11 @@ impl Settings {
 
         let text =
             std::fs::read_to_string(p).with_context(|| format!("读取设置失败: {}", p.display()))?;
-        let settings: Settings = serde_json::from_str(&text)
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .with_context(|| format!("解析设置失败: {}", p.display()))?;
+        check_schema_version(&value)
+            .with_context(|| format!("设置文件不受支持: {}", p.display()))?;
+        let settings: Settings = serde_json::from_value(value)
             .with_context(|| format!("解析设置失败: {}", p.display()))?;
         settings
             .validate()
@@ -265,7 +269,7 @@ impl Settings {
         Ok(settings)
     }
 
-    /// 校验配置值。失败时返回错误，不修正、不兼容、不回退。
+    /// 校验配置值。失败时返回错误，不修正、不回退。
     pub fn validate(&self) -> Result<()> {
         if self.schema_version != SETTINGS_SCHEMA_VERSION {
             bail!(
@@ -302,13 +306,6 @@ impl Settings {
         if self.manual_config_region != 0 && self.manual_config_region != 1 {
             return Err(SettingsValidationError::ManualConfigRegion {
                 value: self.manual_config_region,
-            }
-            .into());
-        }
-
-        if self.monitor_auto_region != 0 && self.monitor_auto_region != 1 {
-            return Err(SettingsValidationError::MonitorAutoRegion {
-                value: self.monitor_auto_region,
             }
             .into());
         }
@@ -434,6 +431,27 @@ impl Settings {
     }
 }
 
+/// 检查设置文件的 schema 版本。
+///
+/// 缺少版本号的文件来自 0.5 之前，字段含义不同，拒绝加载；比当前程序更新的版本也拒绝加载并
+/// 提示升级，原文件保持不变。将来出现不兼容变化、递增 [`SETTINGS_SCHEMA_VERSION`] 时，
+/// 在这里把旧版本 JSON 迁移到新格式。
+fn check_schema_version(value: &serde_json::Value) -> Result<()> {
+    let version = value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        .context("设置缺少整数 schema_version")?;
+    if version > u64::from(SETTINGS_SCHEMA_VERSION) {
+        bail!(
+            "设置文件来自更新版本的 ValStretch（schema {version}，当前程序支持到 {SETTINGS_SCHEMA_VERSION}）；请升级 ValStretch 后重新启动，原文件保持不变"
+        );
+    }
+    if version != u64::from(SETTINGS_SCHEMA_VERSION) {
+        bail!("不支持的设置 schema_version {version}");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 fn temp_settings_dir(tag: &str) -> PathBuf {
     let stamp = std::time::SystemTime::now()
@@ -521,40 +539,74 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_fields_are_rejected_without_rewriting() {
-        let dir = temp_settings_dir("repair");
+    fn missing_fields_take_defaults_and_keep_saved_values() {
+        let dir = temp_settings_dir("missing-fields");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        // 旧版本写出的文件：只包含部分字段。
+        let original = r#"{
+            "schema_version": 1,
+            "dark_mode": false,
+            "close_to_tray": true,
+            "notify_duration_secs": 7
+        }"#;
+        std::fs::write(&path, original).unwrap();
+
+        let loaded = Settings::load_from_path(&path).unwrap();
+
+        assert!(!loaded.dark_mode);
+        assert!(loaded.close_to_tray);
+        assert_eq!(loaded.notify_duration_secs, 7);
+        assert_eq!(
+            loaded.resolution_route,
+            Settings::default().resolution_route
+        );
+        // 加载不改写文件；下次保存设置时才写出完整字段。
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removed_settings_are_ignored_and_dropped_on_save() {
+        let dir = temp_settings_dir("removed-settings");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut value = serde_json::to_value(Settings {
+            close_to_tray: true,
+            ..Settings::default()
+        })
+        .unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.insert("borderless_window".into(), false.into());
+        obj.insert("monitor_auto_region".into(), 1.into());
+        std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let loaded = Settings::load_from_path(&path).unwrap();
+
+        assert!(loaded.close_to_tray);
+        loaded.save_to_path(&path).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(written.get("borderless_window").is_none());
+        assert!(written.get("monitor_auto_region").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_without_schema_version_are_rejected_without_rewriting() {
+        let dir = temp_settings_dir("no-schema");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         let original = r#"{
             "config_root": "F:\\Riot Games\\VALORANT",
             "width": 1280,
-            "height": 960,
-            "auto_mode": false,
-            "mode": 0,
-            "show_log": false,
-            "dark_mode": false,
-            "notify_enabled": true,
-            "notify_duration_secs": 3
+            "height": 960
         }"#;
         std::fs::write(&path, original).unwrap();
 
         assert!(Settings::load_from_path(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-    }
-
-    #[test]
-    fn removed_settings_are_rejected_without_rewriting() {
-        let dir = temp_settings_dir("removed-settings");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        let mut value = serde_json::to_value(Settings::default()).unwrap();
-        let obj = value.as_object_mut().unwrap();
-        obj.insert("borderless_window".into(), false.into());
-        std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
-
-        let original = std::fs::read_to_string(&path).unwrap();
-        assert!(Settings::load_from_path(&path).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -595,41 +647,24 @@ mod tests {
     }
 
     #[test]
-    fn missing_fields_are_still_rejected_by_raw_deserialize() {
+    fn deserialize_fills_missing_fields_from_defaults_and_ignores_unknown_ones() {
         let json = r#"{
-            "config_root": "F:\\Riot Games\\VALORANT",
+            "schema_version": 1,
             "width": 1280,
-            "height": 960
-        }"#;
-
-        assert!(serde_json::from_str::<Settings>(json).is_err());
-    }
-
-    #[test]
-    fn unknown_fields_are_rejected() {
-        let json = r#"{
-            "config_root": "",
-            "config_root_cn": "",
-            "config_root_intl": "",
-            "config_region": 0,
-            "manual_config_region": 0,
-            "width": 1440,
-            "height": 1080,
-            "auto_mode": false,
-            "mode": 0,
-            "show_log": false,
-            "dark_mode": true,
-            "language": 0,
-            "launch_at_startup": false,
-            "startup_minimized_to_tray": false,
-            "close_to_tray": false,
-            "notify_enabled": true,
-            "notify_position": 0,
-            "notify_duration_secs": 3,
+            "height": 960,
             "legacy_field": true
         }"#;
 
-        assert!(serde_json::from_str::<Settings>(json).is_err());
+        let settings = serde_json::from_str::<Settings>(json).unwrap();
+
+        assert_eq!(
+            settings,
+            Settings {
+                width: 1280,
+                height: 960,
+                ..Settings::default()
+            }
+        );
     }
 
     #[test]
@@ -640,6 +675,7 @@ mod tests {
         std::fs::write(
             &path,
             r#"{
+            "schema_version": 1,
             "config_root": "",
             "width": 1440,
             "height": 1080,
@@ -702,12 +738,6 @@ mod tests {
         .is_err());
         assert!(Settings {
             manual_config_region: 2,
-            ..Settings::default()
-        }
-        .validate()
-        .is_err());
-        assert!(Settings {
-            monitor_auto_region: 2,
             ..Settings::default()
         }
         .validate()
@@ -911,7 +941,6 @@ mod tests {
             resolution_route: 1,
             mode: 0,
             auto_mode: true,
-            monitor_auto_region: 1,
             monitor_auto_target_mode_id: "nvidia-0123456789abcdef".to_string(),
             ..Settings::default()
         }
@@ -952,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_monitor_auto_settings_are_rejected_without_rewriting() {
+    fn auto_mode_without_a_saved_target_is_rejected_without_rewriting() {
         let dir = temp_settings_dir("monitor-auto-upgrade");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
@@ -965,6 +994,7 @@ mod tests {
             ..Settings::default()
         })
         .unwrap();
+        // 缺失的目标 ID 取默认空值，自动模式随之违反交叉约束；不能按旧宽高猜测目标。
         value
             .as_object_mut()
             .unwrap()
@@ -974,5 +1004,43 @@ mod tests {
         let original = std::fs::read_to_string(&path).unwrap();
         assert!(Settings::load_from_path(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newer_schema_settings_are_rejected_without_rewriting() {
+        let dir = temp_settings_dir("newer-schema");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["schema_version"] = serde_json::json!(SETTINGS_SCHEMA_VERSION + 1);
+        std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+        let original = std::fs::read_to_string(&path).unwrap();
+
+        let error = format!("{:#}", Settings::load_from_path(&path).unwrap_err());
+
+        assert!(error.contains("请升级 ValStretch"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_values_in_a_partial_file_are_rejected_without_rewriting() {
+        let dir = temp_settings_dir("invalid-partial");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let original = r#"{ "schema_version": 1, "notify_duration_secs": 0 }"#;
+        std::fs::write(&path, original).unwrap();
+
+        assert!(Settings::load_from_path(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wrongly_typed_fields_are_rejected() {
+        let json = r#"{ "schema_version": 1, "close_to_tray": "yes" }"#;
+
+        assert!(serde_json::from_str::<Settings>(json).is_err());
     }
 }

@@ -105,7 +105,7 @@ valstretch/
 - `src/app_paths.rs` / `src/atomic_file.rs`：统一 `%APPDATA%\valstretch` 数据路径，以及同目录临时文件、刷新和写穿透原子替换。
 - `src/recovery.rs`：系统事务共用的严格 journal 读写、事务 ID、Windows 原子替换条件重试和父进程 watchdog 握手。
 - `src/autostart.rs`：唯一的 Windows 登录计划任务实现，按当前进程权限设置运行级别，以交互式用户令牌启动并在创建后回读确认；迁移时清理旧 HKCU Run 项。
-- `src/settings.rs`：设置文件完整严格 schema、校验和原子保存。
+- `src/settings.rs`：设置文件加载（缺失字段取默认值、未知字段忽略）、版本检查、校验和原子保存。
 - `src/i18n.rs`：编译期嵌入并加载简体中文、英文、繁体中文（台湾/香港）、日语、韩语和俄语文案资源，按稳定语言索引提供查找与插值。
 - `src/app_controller.rs`：启动阶段载入的 `Settings` 所有者。Slint 回调仍生成并校验下一份完整设置后保存；控制器不持有 UI 或 Monitor 线程，避免跨线程共享可变设置。
 - `src/app_runtime.rs`：后台 Monitor 运行时所有者，集中维护 cfg/ini 与 Monitor-disabled 两条自动句柄及手动 Monitor 槽位；停止和完成状态通过同一 handle API 管理。
@@ -380,7 +380,7 @@ Active 期间每秒只读采样桌面模式、可见且非最小化游戏窗口�
 
 单局开始前要求全部 present Monitor 已启动且可禁用，不要预先在设备管理器中停用。引导切换要等游戏客户区连续三次达到 `1280x882`，并复查当前桌面模式；`DWM_E_COMPOSITIONDISABLED` 只告警，其他 `DwmFlush` 错误会触发恢复。60 秒窗口就绪超时和 15 秒引导采用超时都是上限，不是固定等待时间。
 
-Authenticode 签名和活动 TCP 连接反向 DNS 在后台探测；自动路线最多等待 300ms 获取签名和网络补充证据。反向 DNS 只从远端 IP 尝试获得 PTR 名称，无法证明该连接的原始域名，也可能受共享 CDN、IPv6、缺少 PTR 或 DNS 延迟影响，因此只作中等可信度提示。证据冲突或等待超时均保持区服未知，不把 `monitor_auto_region`、某个已配置目录或进程名当作默认答案。
+Authenticode 签名和活动 TCP 连接反向 DNS 在后台探测；自动路线最多等待 300ms 获取签名和网络补充证据。反向 DNS 只从远端 IP 尝试获得 PTR 名称，无法证明该连接的原始域名，也可能受共享 CDN、IPv6、缺少 PTR 或 DNS 延迟影响，因此只作中等可信度提示。证据冲突或等待超时均保持区服未知，不把某个已配置目录或进程名当作默认答案。
 
 游戏退出、关闭自动模式、切换路线和退出程序复用同一停止/恢复入口。任一 Monitor 启用失败时仍继续启用其他设备并始终尝试恢复桌面模式，最后聚合错误；恢复失败时保留 journal。
 
@@ -554,10 +554,9 @@ monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms
 monitor_auto_modify_cfg      # 允许维护游戏 cfg，默认 true
 monitor_auto_window_mode     # 1 全屏窗口（默认），0 全屏
 monitor_auto_fill            # 填充画面，默认 true
-monitor_auto_region          # 历史兼容字段；自动路线不再读取
 ```
 
-旧开发版写入的 `borderless_window` 或任何不属于当前 schema 的字段都会使整个文件被拒绝，不会被删除后回写。`monitor_auto_region` 为严格 schema 中保留的历史字段，只允许 `0` 或 `1`，不参与自动路线判定，保存时重置为 `0`。目标 ID 不从旧宽高或现有同尺寸模式推断；引导停留时间必须显式存在且合法。路线 1 自动模式若缺少自动视图或目标 ID会直接报配置校验错误；不再要求存在区服配置路径，缺少路径、识别证据冲突或配置修复失败会给出警告并允许自动周期继续。
+旧版本写入的 `borderless_window`、`monitor_auto_region` 等已移除字段在加载时被忽略，下次保存设置时不再写出。目标 ID 不从旧宽高或现有同尺寸模式推断；缺失时取默认空值。路线 1 自动模式若缺少自动视图或目标 ID会直接报配置校验错误；不再要求存在区服配置路径，缺少路径、识别证据冲突或配置修复失败会给出警告并允许自动周期继续。
 
 开机自启动由 `launch_at_startup` 和 `startup_minimized_to_tray` 控制，唯一实现集中在 `src/autostart.rs`。它生成 `ValStretch` 或 `ValStretch (Admin)` 的登录触发计划任务，使用当前 Windows 用户的交互式令牌；普通进程创建 `LeastPrivilege` 任务，已提升进程创建 `HighestAvailable` 任务。静默启动通过任务参数 `/silent` 传递。任务以 UTF-16 XML 注册到任务计划程序，创建后查询确认存在；切换权限级别时删除旧任务。成功迁移后清理旧 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch` 值和对应 StartupApproved 标记。exe 位于临时目录时拒绝启用，用户必须先完整解压到固定目录。
 

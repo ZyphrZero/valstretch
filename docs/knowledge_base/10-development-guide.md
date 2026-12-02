@@ -124,7 +124,7 @@ git status --short
 
 不能只修改 struct：
 
-- 递增 schema version，并编写从上一版本升级的迁移函数及测试。
+- 新增字段时给出合理默认值，不递增版本；改名、改类型或改含义时才递增 schema version，并编写从上一版本升级的迁移步骤及测试。
 - 当前自动 journal 是 schema `2`，`display_source` 的非空接口路径与实例 ID 必须唯一定位原显示器；恢复无需模式 registry，禁止按旧 GDI 编号猜测。旧记录缺少这类无法可靠推导的身份信息时不编造字段：保留记录并报错，引导用户用生成记录的版本先完成恢复，或导出诊断报告联系开发者核对。
 - 更新加载校验、原子保存和 watchdog。
 - 添加损坏/未知版本/路径注入测试。
@@ -186,8 +186,8 @@ FFI struct、calling convention、函数序号或 query interface ID 的改动�
 
 使用[数据与配置](05-data-and-configuration.md)的字段清单与新增设置步骤。额外注意：
 
-- `Settings` 通过派生反序列化及 `#[serde(deny_unknown_fields)]` 拒绝未知字段，业务范围和跨字段条件由 `validate()` 检查；不存在单独的 `reject_unknown_fields()` 入口。
-- 仅当整个 `settings.json` 不存在时使用 `Settings::default()`。旧 schema 通过迁移函数逐级升级到当前版本并原子写回；比当前更新的 schema、损坏的 JSON 和迁移后仍非法的值必须失败，不得覆盖原文件。
+- `Settings` 使用 `#[serde(default)]`：缺失字段取 `Default`，未知字段忽略。新增字段只需给出合理默认值，不要递增 `SETTINGS_SCHEMA_VERSION`；业务范围和跨字段条件由 `validate()` 检查。
+- 只有字段改名、改类型或改含义时才递增版本号，并在 `check_schema_version()` 中加入转换步骤和测试。比当前更新的 schema、损坏的 JSON 和非法值必须失败，不得覆盖原文件。
 - 跨字段约束写进 `validate()`，不要只在 UI 禁用控件。
 - UI 写入失败时回滚，不能保存一个驱动未接受的值。
 - 设置错误面向用户时走 `SettingsValidationError` 的 i18n key/args。

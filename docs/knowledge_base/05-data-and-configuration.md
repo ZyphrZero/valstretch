@@ -14,7 +14,7 @@
 
 | 文件 | Schema | 写入者 | 生命周期 | 删除条件 |
 |---|---:|---|---|---|
-| `settings.json` | `1`，完整严格字段集合 | `settings.rs` / `main.rs` | 长期 | 用户确认后隔离为 `.invalid-*` |
+| `settings.json` | `1`，缺失字段取默认值，未知字段忽略 | `settings.rs` / `main.rs` | 长期 | 损坏或值不合法时，用户确认后隔离为 `.invalid-*` |
 | `custom-mode-registry.json` | `1` | `driver_modes/store.rs` | 长期 | 删除或注销模式时更新条目，不要求删除空文件 |
 | `driver-mode-order.json` | `1` | `driver_modes/store.rs` | 长期 | 无自动恢复语义 |
 | `driver-mode-hotkeys.json` | `2` | `driver_mode_hotkeys.rs` | 长期 | 用户确认后隔离无效文件 |
@@ -32,25 +32,26 @@
 `Settings::load()`：
 
 1. 文件不存在时返回内置默认值，不强制立即创建文件。
-2. 正式文件使用 JSON 对象；读取时直接用 `serde_json::from_str::<Settings>()` 一次反序列化，没有先做单独的根节点对象类型检查。
-3. `schema_version` 必须精确等于 `1`。
-4. 缺失字段、未知字段、旧字段、`null`、非法值和交叉约束失败全部拒绝。
-5. 加载失败时不修改原文件，也不静默关闭功能或填充默认值。
-6. 常规 Windows 启动会显示原生确认框；只有用户选择“是”后才把原文件隔离为同目录的 `.invalid-*` 诊断副本，并创建全新默认文件。
+2. 先解析为 JSON，由 `check_schema_version()` 检查整数 `schema_version`：缺少版本号（0.5 之前的文件）或比当前版本（`1`）更新时拒绝，后者提示升级 ValStretch；原文件不变。
+3. 再反序列化为 `Settings`。结构体带 `#[serde(default)]`：**缺失字段取 `Default` 中的值，未知字段忽略**，因此新增或删除字段都不需要迁移，也不改版本号。字段类型错误或 `null` 仍然拒绝。
+4. 最后执行 `validate()`。非法值和交叉约束失败时拒绝，且不改写原文件。
+5. 加载本身从不写文件；下次保存设置时才写出完整的当前字段，已删除的旧字段随之消失。
+6. 加载失败时，常规 Windows 启动会显示原生确认框；只有用户选择“是”后才把原文件隔离为同目录的 `.invalid-*` 诊断副本，并创建全新默认文件。
 
-以下五组表列出 [`Settings` 和 `Default`](../../src/settings.rs) 的全部 **37 个必填字段**。即使版本号同为 `1`，缺少任何一个字段也不会补默认值。`borderless_window` 等未知字段直接导致拒绝；`monitor_auto_region` 则是仍须提供的历史字段，不再决定运行区服。
+以下五组表列出 [`Settings` 和 `Default`](../../src/settings.rs) 的全部字段及默认值。文件里缺少的字段按此表取默认值；`borderless_window`、`monitor_auto_region` 等已移除的字段会被忽略。
+
+只有不兼容的变化（字段改名、改类型或改含义）才递增 `SETTINGS_SCHEMA_VERSION`，并在 `check_schema_version()` 中加入从旧版本转换的步骤和测试。
 
 ### 路径与区域字段
 
 | 字段 | 默认 | 允许值/含义 |
 |---|---|---|
-| `schema_version` | `1` | 必须精确等于当前 schema |
+| `schema_version` | `1` | 必须存在；比当前版本更新时拒绝。新增字段不改此值 |
 | `config_root` | `""` | 当前选中的路径槽；空或绝对路径 |
 | `config_root_cn` | `""` | 国服 `live` 根；空或绝对路径 |
 | `config_root_intl` | `""` | 国际服 `%LOCALAPPDATA%\VALORANT` 根；空或绝对路径 |
 | `config_region` | `0` | 高级设置路径槽：`0` 国服，`1` 国际服 |
 | `manual_config_region` | `0` | 传统手动操作区服：`0` 国服，`1` 国际服 |
-| `monitor_auto_region` | `0` | 历史兼容字段：只允许 `0`/`1`；自动路线不读取，保存时写为 `0` |
 
 ### 分辨率和路线字段
 
@@ -128,10 +129,11 @@
 6. `main.rs` 的设置到 UI 初始化。
 7. `main.rs::current_settings()` 的 UI 到设置回收。
 8. 保存触发点和外部系统同步。
-9. `settings.rs` 的完整 round-trip、缺字段、未知字段、旧 schema、默认值和非法值测试。
-10. 若新增错误 key，同步七个 i18n 文件。
+9. 不需要递增 `SETTINGS_SCHEMA_VERSION`：旧文件缺失新字段时自动取 `Default`。只有改名、改类型或改含义时才升版本并写转换步骤。
+10. `settings.rs` 中与新字段相关的默认值和非法值测试；默认值对老用户有特别含义时，补一个旧文件缺失该字段的加载测试。
+11. 若新增错误 key 或界面文案，同步七个 i18n 文件。
 
-漏掉任何一项都可能导致设置无法持久化、启动 panic、未知字段拒绝或 UI 看似成功但重启丢失。
+漏掉任何一项都可能导致设置无法持久化、启动 panic 或 UI 看似成功但重启丢失。
 
 ## 5. VALORANT 配置根
 

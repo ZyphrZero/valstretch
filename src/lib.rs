@@ -1161,8 +1161,17 @@ mod ui_contract_tests {
         assert!(!APP_WINDOW.contains("monitor-auto-config-repairable-cn"));
         assert!(!APP_WINDOW.contains("monitor-auto-config-repairable-intl"));
         assert!(!MAIN.contains("refresh_monitor_auto_config_status"));
-        assert!(MAIN.contains("monitor_auto_region:"));
-        assert!(SETTINGS.contains("pub monitor_auto_region"));
+        // 自动路线从运行中进程的证据识别区服，设置里不再保存自动区服。
+        // （settings.rs 的测试会写入该旧字段以验证它被忽略，因此只检查结构体定义。）
+        assert!(!MAIN.contains("monitor_auto_region"));
+        let settings_struct = SETTINGS
+            .split_once("pub struct Settings {")
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap()
+            .0;
+        assert!(!settings_struct.contains("monitor_auto_region"));
 
         assert!(MAIN.contains("config_root_cn: PathBuf::from(&settings.config_root_cn),"));
         assert!(MAIN.contains("config_root_intl: PathBuf::from(&settings.config_root_intl),"));

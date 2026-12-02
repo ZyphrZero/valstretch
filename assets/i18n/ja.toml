@@ -445,7 +445,6 @@ mode = "mode は 0（自動）または 1（手動）である必要がありま
 language = "language は 0（簡体字中国語）、1（英語）、2（繁体字中国語／台湾）、3（繁体字中国語／香港）、4（日本語）、5（韓国語）、6（ロシア語）のいずれかである必要があります。現在の値: {0}"
 config_region = "config_region は 0（CN）または 1（インターナショナル）である必要があります。現在の値: {0}"
 manual_config_region = "manual_config_region は 0（CN）または 1（インターナショナル）である必要があります。現在の値: {0}"
-monitor_auto_region = "monitor_auto_region は 0（CN）または 1（インターナショナル）である必要があります。現在の値: {0}"
 monitor_auto_guide_delay = "monitor_auto_guide_delay_ms は 100..=30000 の範囲内である必要があります。現在の値: {0}"
 monitor_auto_window_mode = "monitor_auto_window_mode は 0（フルスクリーン）または 1（ボーダーレス）である必要があります。現在の値: {0}"
 window_width = "window_width は 400..=3840 の範囲内である必要があります。現在の値: {0}"

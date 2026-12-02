@@ -6002,9 +6002,6 @@ fn current_settings(ui: &AppWindow) -> anyhow::Result<Settings> {
         config_root_intl: ui.get_config_root_intl().to_string(),
         config_region: ui.get_config_region(),
         manual_config_region: ui.get_manual_config_region(),
-        // 旧 schema 字段保留以避免已有 settings.json 因未知字段被拒绝；
-        // 禁用 Monitor 自动路线现在从运行中进程的多源证据识别区服，不再读取该值。
-        monitor_auto_region: 0,
         monitor_auto_target_mode_id: ui.get_monitor_auto_target_mode_id().to_string(),
         monitor_auto_guide_delay_ms: ui.get_monitor_auto_guide_delay_ms() as u32,
         monitor_auto_modify_cfg: ui.get_monitor_auto_modify_cfg(),
