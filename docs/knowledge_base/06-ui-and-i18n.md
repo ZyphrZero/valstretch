@@ -33,6 +33,7 @@ ValStretch 的 GUI 不是在 Rust 中手写控件树。真相来源是：
 
 - `monitor-auto-target-mode-id`
 - `monitor-auto-guide-delay-ms`
+- `monitor-auto-modify-cfg`、`monitor-auto-window-mode`、`monitor-auto-fill`：是否允许修改 cfg，以及用户选择的窗口模式和填充目标；不是从 INI 读出的当前值。关闭自动模式后才能编辑，取消「允许修改 cfg」不影响 Monitor 和桌面模式切换。
 - `monitor-auto-phase-key`
 - `monitor-route-active`
 - 与目标/引导/配置状态有关的只读属性
@@ -171,6 +172,8 @@ flowchart LR
 - 所有页面和 Dialog 之后只声明一个 `TipsOverlay`。
 - 新增使用点只配置内容和 popup 几何。
 - 灵敏度解释等长文案必须给出足够的 popup 高度，并在目标语言下检查完整显示。
+- `popup-x` 以触发器的绝对位置计算，`popup-width` 覆盖可读正文所需的设置行或统一容器宽度；固定高度按标题和正文的实际行数收紧，不用过大的高度在标题和正文之间留白。长文本通过换行和足够宽度完整显示，不依赖截断。
+- 问号图标紧邻它说明的标签或控件。标签使用 `horizontal-stretch` 时，不能把 Tips 推到列末或两个控件之间；需要占满剩余空间时，让标签和 Tips 先按内容宽度排列，再用独立的弹性空白项填充。
 - 禁止复制提示卡、添加页面级局部 z 修补或改回原生 `PopupWindow`。
 - 不要监听 `absolute-position.changed`；当前已验证的 Slint 路径会在 change tracker 读取窗口位置与解析 item geometry 之间形成属性递归。
 
@@ -184,13 +187,13 @@ flowchart LR
 2. 保留软件渲染器输出的原始 RGBA：客户区不透明，无边框四角透明。
 3. 立即同步新主题。
 4. 把旧截图覆盖在新 UI 上。
-5. 每 8ms 更新一次 `theme-transition-progress`。
-6. 用 smoothstep 在 280ms 内淡出旧图。
+5. Timer 以 8 ms 为间隔，按实际经过的时间计算 `theme-transition-progress`，不保证实机帧率。
+6. 用 smoothstep 在 160 ms 的动画时长内淡出旧图。
 7. 结束后释放截图并允许再次切换。
 
-Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`。Slint 精确锁定为 `1.17.1`，因为该版本修复了透明窗口 `take_snapshot()` 丢失 alpha 的问题；不要降级，也不要重新用 `make_opaque()` 覆盖快照 alpha，否则会分别导致动画不可见或无边框圆角变成矩形。不要把交叉淡化改回逐帧 CPU alpha 蒙版。
+Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`。Slint 精确锁定版本（当前 `1.19.1`），透明窗口 `take_snapshot()` 丢失 alpha 的问题自 `1.17.1` 起修复；不要降级到 `1.17.1` 以下，也不要重新用 `make_opaque()` 覆盖快照 alpha，否则会分别导致动画不可见或无边框圆角变成矩形。不要把交叉淡化改回逐帧 CPU alpha 蒙版。
 
-相关测试：`theme_crossfade_reuses_one_snapshot_at_120_fps` 锁定单截图动画结构，`software_renderer_animates_spinner_and_preserves_transparent_snapshot_alpha` 实际验证透明角和已绘制客户区的快照 alpha。
+相关测试：[核心库契约](../../src/lib.rs) `theme_crossfade_is_brief_and_reuses_one_snapshot_at_120_fps` 锁定时长、Timer 间隔与单截图复用；[主程序测试](../../src/main.rs) `software_renderer_animates_spinner_and_preserves_transparent_snapshot_alpha` 用软件渲染器验证透明角和已绘制客户区的快照 alpha。
 
 ## 9. 性能优化页状态分层
 
@@ -201,7 +204,7 @@ Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`�
 
 开关只双向绑定 `selected`，拨动后通过 `set-performance-option` 在后台即时写入单个目标值。`main.rs::set_performance_status()` 按 Windows 回读结果同步 `active` 和 `selected`；绿色强调只表示当前目标已生效，不表示 ValStretch 管理了可恢复事务。写入失败不得自动回滚，必须刷新显示实际状态。
 
-页面不提供“应用所选”、快照状态或恢复按钮；每个开关就是独立写入入口。页面保持一个外层卡片和四个无框分隔行。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
+页面不提供“应用所选”、快照状态或恢复按钮；每个开关就是独立写入入口。页面保持一个外层卡片和四个无框分隔行，不得在卡片内再嵌套卡片。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
 ## 10. 主窗口与 Toast HWND
 
@@ -280,23 +283,19 @@ i18n::tr(lang, "runtime.monitor_auto_applied", &[pid, width, height, hz])
 - 多一个或少一个 key 都 panic。
 - 非字符串 TOML value 也 panic。
 
-`i18n.rs` 测试还校验 `{0}`、`{1}` 等占位符集合与中文基准一致。翻译可调整语序，但不能删除、重复解释或新增不存在的参数编号。
+占位符不是构建门禁。[`supported_language_resources_preserve_placeholders`](../../src/i18n.rs) 单测按 key 比较各语言与中文的编号占位符：顺序可以不同，编号及各自出现次数必须相同。只跑 `cargo build` 检不出这类差异。
 
 ## 14. 文案修改规则
 
-### 只修改已有文案
+任何文案改动都必须同步更新全部七个语言文件，并为每种语言提供与中文语义一致的正式翻译；不能只改中文，也不能用中文、英文或 key 字符串临时占位。
 
-开发阶段默认只修改：
+### 修改已有文案
 
-```text
-assets/i18n/zh-CN.toml
-```
-
-Key 未变化时不需要同步其他语言，避免无关翻译 churn。
+修改某个 key 的措辞时，同时更新七个 TOML 中同一 key 的译文，保持含义、引导步骤和界面名称一致。改变占位符编号或次数时，还要同步调整调用参数。
 
 ### 新增 key
 
-必须一次性在七个 TOML 中添加同一个 key。尚未完成翻译时也要提供语义正确的临时值，不能缺 key 或依赖 fallback。
+必须一次性在七个 TOML 中添加同一个 key 及其正式译文，不能缺 key 或依赖 fallback。
 
 ### 删除/重命名 key
 
@@ -306,7 +305,7 @@ Key 未变化时不需要同步其他语言，避免无关翻译 churn。
 2. 同步删除/重命名七个 TOML。
 3. 检查 `SettingsValidationError::i18n_key()`。
 4. 检查 UI 契约测试中的字符串针。
-5. 运行构建或至少核心 i18n 测试。
+5. 运行 `cargo test --locked --no-default-features --lib i18n::tests`，同时经过构建期 key 校验和占位符单测。
 
 ## 15. 用户错误文案合同
 
@@ -347,6 +346,6 @@ Key 未变化时不需要同步其他语言，避免无关翻译 churn。
 - 灵敏度模式索引、显示系数、Rust 计算与三位小数格式是否保持一致。
 - 主题的明/暗、hover、pressed、disabled 状态是否都可辨识。
 - Toast 是否保持 DPI、NOACTIVATE、TOOLWINDOW 和无任务栏按钮合同。
-- 新 key 是否同步七语言；仅改值是否只更新中文。
+- 新增或修改的文案是否已同步更新七个语言文件。
 - 是否补充或更新 `lib.rs` 中相关 UI 契约测试。
 - 是否在 Windows 桌面 DPI 100%、125%、150% 下检查关键页面。

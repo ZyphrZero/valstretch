@@ -8,7 +8,7 @@
 - 手动事务：`--valstretch-internal-monitor-watchdog`
 - 自动事务：`--valstretch-monitor-auto-watchdog`
 
-Helper 分支只执行恢复职责，不进入完整 GUI 初始化。常规启动则在允许用户操作显示状态之前检查遗留 journal。
+恢复 helper 不进入 GUI；`--export-diagnostics <目标.zip>` 也在单实例锁和恢复之前独立处理，只导出报告。常规启动才执行以下流程。
 
 ```mermaid
 flowchart TD
@@ -17,12 +17,12 @@ flowchart TD
     B -->|手动 watchdog| D[等待父进程并恢复手动 Monitor journal]
     B -->|自动 watchdog| E[等待父进程并恢复 Monitor + 完整桌面模式]
     B -->|否| F[单实例检查]
-    F --> G[初始化日志]
-    G --> H[严格加载 settings.json]
+    F --> G[初始化日志与启动诊断]
+    G --> J[恢复遗留旧 cfg/ini journal]
+    J --> H[严格加载 settings.json]
     H -->|无效且用户确认| I[隔离为 .invalid-* 并创建全新默认文件]
-    H -->|有效| J[恢复遗留旧 cfg/ini journal]
-    I --> J
-    J --> K[初始化软件渲染、字体和 UI]
+    H -->|有效| K[初始化软件渲染、字体和 UI]
+    I --> K
     K --> L[恢复遗留 Monitor 自动/手动事务]
     L --> M[初始化托盘/快捷键/窗口能力]
     M -->|Explorer 未就绪| N[有限重试托盘注册]
@@ -52,15 +52,14 @@ WeGameApps\rail_apps\VALORANT(2001715)\live
 
 ### 传统路线的运行进程判区服
 
-传统 cfg 自动路线使用 `ProcessWatcher` 枚举 `VALORANT-Win64-Shipping.exe`，从可执行文件完整路径解析 `live_root` 和 `GameRegion`：
+传统 cfg 自动路线使用 `ProcessWatcher` 枚举 `VALORANT-Win64-Shipping.exe`。安装路径是区服证据之一，并用于解析国服所需的 `live_root`。已知布局包括：
 
 - `Tencent Games\VALORANT\live`：国服。
 - `WeGameApps\VALORANT\live`：国服兼容布局。
 - 祖先目录中固定应用 ID `无畏契约(2001715)\live` 或 `VALORANT(2001715)\live`：国服。
 - `Riot Games\VALORANT\live`：国际服。
-- 其他发行方布局：未知，明确失败。
 
-未知布局不得默认成国服，也不得因为某个已保存目录存在就覆盖进程身份。禁用 Monitor 自动路线使用多源进程证据；证据未知或冲突时跳过 cfg 协作，不影响 Monitor 和显示模式流程。
+两条路线均不按已保存目录猜测区服。综合进程证据后仍无法确认区服，传统路线报错；Monitor 路线跳过 cfg 协作，不影响显示事务。
 
 ## 3. 传统路线：手动应用
 
@@ -84,7 +83,7 @@ WeGameApps\rail_apps\VALORANT(2001715)\live
 
 ### 改写字段
 
-`config::apply_stretched()` 在 ShooterGame 用户设置节中保证：
+`config::apply_stretched()` 的目标值如下。传统路线不像 Monitor 路线那样把既有键的查找限定在 ShooterGame 节内。
 
 ```ini
 ResolutionSizeX=<width>
@@ -101,7 +100,7 @@ PreferredFullscreenMode=2
 FullscreenMode=2
 ```
 
-已有键原位更新，缺失键补入目标节。`FullscreenMode` 缺失时优先插在 `HDRDisplayOutputNits` 后；函数保留 CRLF/LF 并保证重复执行结果一致。
+已有键更新全文件中首个精确同名赋值；普通缺失键优先插入 `[/Script/Engine.GameUserSettings]`，该节不存在则追加。`FullscreenMode` 缺失时优先插在 `HDRDisplayOutputNits` 后。函数保留原换行风格，重复应用不会继续增加相同键。
 
 ## 4. 传统路线：手动恢复
 
@@ -137,12 +136,12 @@ stateDiagram-v2
 每局处理：
 
 1. `ProcessWatcher` 发现游戏。
-2. 根据进程路径显式判区服。
-3. 国服优先使用进程解析出的 `live_root`；国际服使用设置中的本地配置根。
-4. 备份并改写所有生效 INI。
-5. 保存当前桌面分辨率并切换目标分辨率。
-6. 尝试应用 GPU 全屏缩放。
-7. 绑定同一 PID 的退出等待句柄。
+2. 根据进程证据确认区服。国服必须取得该进程的 `live_root`；国际服使用设置中的本地配置根。
+3. 确认有效 INI 列表并打开该 PID 的退出等待句柄。
+4. 保存原桌面分辨率、写 journal、启动 watchdog；读取原桌面失败不会改动 INI。
+5. 逐个登记已尝试路径，再备份并改写对应 INI。
+6. 切换目标桌面分辨率；应用失败则尽力恢复已尝试文件和桌面。
+7. 应用成功后尝试 GPU 全屏缩放，等待同一 PID 退出。
 8. PID 退出后恢复所有 INI 和桌面分辨率。
 
 停止 `Monitor` 会设置 stop flag 并 `join`。线程在退出前仍执行活动状态清理，因此调用方不能丢弃句柄后立即改写同一状态域。
@@ -160,7 +159,7 @@ stateDiagram-v2
   -> 枚举厂商 custom catalog
   -> 枚举 Windows 可测试模式用于精确查重/应用
   -> 加载 ValStretch registry
-  -> 按 vendor + GDI source 对账所有权
+  -> 按厂商和显示源归属对账（优先物理路径，任一侧缺失才比较 GDI 名）
   -> 合并已登记的驱动既有模式
   -> 应用持久化排序
   -> 读取当前活动模式并标记 active
@@ -169,7 +168,7 @@ stateDiagram-v2
 
 Windows/PC 模式不会被全量展示。只有用户选择创建时发现已有精确模式并完成登记的项，才作为“驱动已有”进入目录。
 
-模式稳定 ID 包含足以区分供应商、显示源、宽高、色深和精确刷新率的身份。同尺寸不同刷新率必须是不同 ID。
+模式 ID 由 `ModeIdentity` 生成，与显示源的归属键分开。不能用宽高或可变的 `DISPLAYn` 编号代替模式 ID。
 
 ## 7. 路线 1：创建模式
 
@@ -185,9 +184,9 @@ Windows/PC 模式不会被全量展示。只有用户选择创建时发现已有
 1. 校验请求和重复项。
 2. 解析当前主显示和 vendor backend。
 3. 对每项检查 Windows 是否已有精确可应用模式。
-4. 已有模式通过 `CDS_TEST` 后登记为 reused，不向驱动重复创建。
-5. 不存在时使用 NVIDIA 控制面板 API（`nvcpl.dll`）的 CT 接口或 AMD ADL2 创建。
-6. 验证厂商目录与 Windows 模式目录都出现预期模式。
+4. 创建或登记前必须能取得物理 Monitor 路径。因此手动流程先在设备启用时准备好所有模式，再禁用设备、应用已有项。
+5. 已有精确 Windows 模式通过验证后只登记，不重复创建；缺少的模式走相应 NVIDIA/AMD 后端。
+6. 核对厂商返回的模式身份和发布状态；列表中有记录不等于 Windows 已成功应用。各后端的发布差异见[Windows 与驱动](07-windows-and-drivers.md)。
 7. 将本次新建模式写入所有权 registry。
 8. 任一项失败时逆序删除本批已创建项；不删除操作前存在或复用的模式。
 
@@ -203,7 +202,7 @@ flowchart TD
     B --> C[写 Prepared journal]
     C --> D[启动独立 watchdog 并确认 ready]
     D --> E[逐个禁用原本 started 的 Monitor]
-    E --> F[每步更新 journal]
+    E --> F[成功后持久化 Active]
     F --> G[ActiveMonitorDisableRoute]
     G --> H{恢复触发}
     H -->|用户开启| I[逆序启用]
@@ -215,7 +214,7 @@ flowchart TD
     K -->|否| M[保留 journal 并聚合错误]
 ```
 
-Journal 只记录本次操作前需要恢复的 Monitor，不应启用用户在操作前已经禁用的设备。该事务不读取、保存或恢复桌面模式。
+批量禁用先记录所有 present Monitor 的原状态，不应顺带启用原先已停用的设备。**手动**面板的逐设备操作会把明确选择的新状态写入手动事务的恢复目标；不要与自动事务中不可变的原始快照混用。两者均不能用“启用设备”代替桌面模式恢复。
 
 `ActiveMonitorDisableRoute` 的 transaction ID 还用于限制手动桌面模式切换：只有当前进程确实持有同一 `Active` journal 时，才允许在 Monitor 已禁用状态下切换模式。
 
@@ -270,11 +269,8 @@ Journal 只记录本次操作前需要恢复的 Monitor，不应启用用户在�
 3. 若存在遗留 Monitor 自动 journal，先调用与启动恢复相同的恢复入口：成功时删除 journal 并继续，失败时保留 journal、报告具体恢复错误并阻止开启。
 4. 不存在冲突的手动 Monitor journal 或手动桌面状态；能由当前句柄恢复的手动事务先完成恢复。
 5. 稳定目标 ID 能在当前主显示器模式目录精确解析。
-6. 尽力从路径、父进程、有效签名和活动连接反向 DNS 识别区服；识别明确时定位、写入并复检对应 Monitor 自动配置。目录缺失、证据冲突/未知、不可写或复检失败只记录警告，不阻止后续显示事务。
-7. 创建或复用 `1280x882` 引导模式。
-8. 引导和目标属于同一 GDI 显示源，且都已发布到 Windows 模式目录。
-9. 重新解析目标，确认准备引导模式期间目标身份未变化。
-10. 将最终模式目录交给 UI；运行期间禁止异步刷新和模式修改。
+6. 创建或复用 `1280x882`，重新解析目标；两者必须在同一显示源，能精确应用。
+7. 从当前活动显示路径捕获唯一的物理 Monitor 接口路径和实例 ID，将最终模式目录交给 UI，等待游戏。这里不写游戏 cfg。
 
 目标无效时不会按 `Settings.width/height` 猜测替代项。用户必须重新创建需要的模式并点击“设为目标”。
 
@@ -296,6 +292,7 @@ stateDiagram-v2
     SwitchingTargetMode --> Active: 目标模式精确应用成功
     Active --> Restoring: PID 退出或用户停止
     Rechecking --> FailedForPid: 可恢复失败
+    Rechecking --> Fatal: 显示源或模式复查失败
     WaitingForGameWindow --> Restoring: 超时、PID 退出或停止
     DisablingMonitors --> Restoring: 任一步失败
     SwitchingGuideMode --> Restoring: 任一步失败
@@ -315,16 +312,16 @@ stateDiagram-v2
 - 国际服使用已配置的 `%LOCALAPPDATA%\VALORANT` 根（若提供）。
 - 区服未知或证据冲突时不选用任何配置根，本 PID 仍可继续显示事务，并发出配置警告。
 
-区服明确时尽力修复并复检对应配置；区服不明确时跳过 cfg 协作。随后复检目标模式和显示源。应用外部状态前读取完整原显示模式，枚举所有 present Monitor，并要求全部处于 started。若用户在设备管理器中手动禁用了任一 Monitor，本局会在创建 journal 前停止。
+关闭「允许修改 cfg」时跳过配置协作；开启后才对已识别区服尽力检查、修复并复检。随后复核模式和物理显示源。改变显示状态前读取完整原桌面模式，枚举全部 present Monitor；若有设备未启动，本局在创建 journal 前停止。
 
 ### Journal 与 watchdog
 
 `monitor-disable-auto-transaction.json` 至少记录：
 
-- schema version 和 transaction ID。
+- `schema_version = 2` 和 transaction ID。
 - 当前 phase 和游戏 PID。
 - Monitor 原始状态列表。
-- 完整原始 `DisplayModeSnapshot`。
+- 完整原始 `DisplayModeSnapshot` 及 `display_source`（Monitor 接口路径和实例 ID）。
 - 精确引导模式和目标模式。
 
 每个阶段使用同目录临时文件、flush 和 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子更新。仅对 `ACCESS_DENIED`、`SHARING_VIOLATION` 和 `LOCK_VIOLATION` 做最长 2 秒的条件重试；其他错误立即进入恢复。
@@ -349,27 +346,11 @@ journal.phase = Restoring 并持久化
   -> 全部成功才删除 journal
 ```
 
-显示快照回读只豁免 `dmDisplayFixedOutput`，因为部分驱动会按独立缩放策略规范化该字段。设备名、宽高、色深、刷新率、flags、方向和坐标仍必须匹配。
+恢复按 journal 的 `display_source` 定位当前 GDI 编号，不查模式登记表。恢复回读允许驱动规范化 `dmDisplayFixedOutput`，也接受 Windows 的相邻整数刷新率别名（例如 `239/240 Hz`）；这不是为用户目标另选相邻刷新率。其他快照字段仍须匹配。
 
 ## 13. Monitor 自动：配置永久固化
 
-本路线只要求 ShooterGame 节中的三个字段：
-
-```ini
-bShouldLetterbox=False
-bLastConfirmedShouldLetterbox=False
-FullscreenMode=1
-```
-
-修复发生在：
-
-- 开启自动模式的预检阶段。
-- 处理每个新 PID 前，对该 PID 实际区服再次执行。
-- 确认游戏 PID 已退出且 Monitor/桌面恢复成功后，再次执行并复检。
-
-退出后再次修复是因为游戏保存可能把 letterbox 改回 `True`。用户主动关闭自动模式、应用退出但游戏退出状态不确定时，不写正在运行游戏的 INI。
-
-本路线不创建 `.valbak`，不保存旧 INI 内容，不在关闭时恢复旧字段，也不修改目标分辨率、窗口位置、动态分辨率或 preferred/confirmed fullscreen mode。
+仅在用户允许修改 cfg 时，按所选窗口模式和填充选项维护三个游戏字段。单局开始前检查；确认游戏退出、没有其他游戏 PID 且显示恢复成功后才再次写入，避免游戏退出保存覆盖用户选择。配置不可用只告警，不阻止显示事务。不创建 `.valbak`，也不在退出时撤销已写入的值。字段与区服文件选择见 [Monitor 自动模式合同](11-monitor-auto-contract.md)。
 
 ## 14. 路线与操作锁定
 
@@ -380,10 +361,9 @@ Monitor 自动开启后，以下入口必须锁定直到线程停止并完成恢
 - 创建、删除、排序、刷新、应用驱动模式。
 - 自动目标重选。
 - 模式快捷键编辑。
-- 手动 Monitor 禁用/启用。
 - 手动原分辨率恢复。
 
-只禁用按钮内部不足以形成安全边界；Rust callback 也必须检查状态，防止键盘事件、托盘或异步回调绕过 UI 禁用状态。
+逐设备 Monitor 面板例外：自动事务在 `Active` 阶段允许临时切换快照内的设备，不改变退出恢复目标。回到等待下一局时，模式列表仍锁定；须关闭自动开关才可编辑。Rust 回调与 UI 均须检查状态。
 
 ## 15. 正常退出
 
@@ -392,8 +372,7 @@ Monitor 自动开启后，以下入口必须锁定直到线程停止并完成恢
 1. 停止活动自动 monitor 并等待其恢复完成。
 2. 恢复当前进程持有的手动 Monitor 事务。
 3. 注销全部全局快捷键并结束托盘线程。
-4. 保存设置并同步 Windows 启动项。
-5. 关闭主窗口和 Toast。
+4. 退出事件循环；若传统手动路线保存了会话内桌面宽高，再尝试切回。设置和 Windows 自启动在相应操作时同步，并非退出时统一应用。
 
 手动桌面快照、自定义模式、模式排序、快捷键磁盘绑定和 NVIDIA override 都是持久状态，不在正常退出时自动回滚。
 

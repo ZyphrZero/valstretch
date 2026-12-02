@@ -1,8 +1,8 @@
 # ValStretch 项目知识库
 
-> 适用版本：`0.5.6` 及当前工作树
+> 核对基准：`0.5.7`（`e6071d5` 及本地工作树）
 >
-> 最近核对：2026-09-06
+> 最近核对：2026-12-02（对照源码、配置和测试；不代表已完成实机验收）
 >
 > 目标平台：Windows 10/11 x64；核心逻辑可在关闭 GUI feature 后跨平台测试
 
@@ -19,7 +19,7 @@
 | [05. 数据与配置](05-data-and-configuration.md) | `settings.json`、INI、registry、journal、严格 schema | 改设置、重置数据、恢复现场 |
 | [06. UI 与 i18n](06-ui-and-i18n.md) | Slint 真相来源、Rust 桥接、软件渲染、Tips、Toast、多语言 | 改界面或文案 |
 | [07. Windows 与驱动](07-windows-and-drivers.md) | 显示身份、GDI/CCD/Monitor、NVIDIA/AMD、精确模式语义 | 改系统或显卡集成 |
-| [08. 构建、测试与发布](08-build-test-release.md) | 开发命令、profile、CI、打包、VMProtect | 验证或发布版本 |
+| [08. 构建、测试与发布](08-build-test-release.md) | 开发命令、profile、CI、打包与校验 | 验证或发布版本 |
 | [09. 排障手册](09-troubleshooting.md) | 按症状定位根因、检查文件、恢复步骤 | 处理用户或实机问题 |
 | [10. 开发与变更指南](10-development-guide.md) | 常见改动清单、测试策略、提交要求 | 开始编码和交付前 |
 | [11. Monitor 自动模式合同](11-monitor-auto-contract.md) | 固定流程、区服绑定、配置协作、事务阶段、恢复顺序与实机验收 | 修改自动状态机或验收硬件流程 |
@@ -62,15 +62,15 @@
 ## 不可破坏的项目约束
 
 - GUI 必须使用 Slint 软件渲染，禁止引入 GPU renderer。
-- 禁止静默 fallback、伪造成功、吞掉失败或用猜测状态继续执行。
-- 显示模式切换必须精确匹配目标身份，不按“同尺寸”或“接近刷新率”选择替代模式。
+- 失败必须如实报告，不吞掉错误、不伪造成功。
+- 自动恢复使用 schema 2 journal 保存的物理接口路径和实例 ID，不靠模式登记表。升级前用生成旧记录的版本完成恢复；不要手工改写或删除未恢复记录。
 - 面向用户的错误必须同时包含失败原因、相关对象和可执行的下一步处理方式。
 - 国服与国际服的生效 `GameUserSettings.ini` 路径不同，不能统一扫描或互相回退。
 - Monitor 自动事务和手动 Monitor 事务必须先写 journal、启动 watchdog，再改变外部状态。
 - 自动恢复必须尽力完成所有组件，并聚合报告错误，不能因第一项失败提前停止。
 - NVIDIA advanced scaling (`0x66`) 与 override (`0x67`) 是独立状态，应用拉伸不能顺带改写 override。
 - 性能优化是即时写入模块，不保存或恢复原始设置，不创建性能快照；部分写入失败时保留已成功写入的状态，刷新后处理根因并重试。
-- 新增 i18n key 时必须同步七个语言文件；只改中文文案值时只改 `zh-CN.toml`。
+- 修改或新增 i18n 文案时必须同步更新七个语言文件，并为每种语言提供正式翻译。
 - Git 提交标题直接使用 Conventional Commit，不得添加 `@` 前缀或包裹行。
 
 ## 关键入口速查
@@ -92,6 +92,10 @@
 | 发布入口 | [`scripts/release.cmd`](../../scripts/release.cmd) |
 
 ## 维护知识库
+
+发布前从 `Cargo.toml` 取版本号，用 `git diff <上次核对的提交> -- Cargo.toml Cargo.lock build.rs src ui assets scripts .github/workflows` 找出行为变化，并单独核对未跟踪的新文件。先改对应主题页和用户步骤，再更新两套首页的版本与核对日期；只改版本号不算完成核对。
+
+设置字段以 `src/settings.rs` 对照[数据与配置](05-data-and-configuration.md)；自动事务的格式、升级和恢复以[Monitor 自动模式合同](11-monitor-auto-contract.md)集中说明。其他页优先链接到这两篇，避免重复维护字段表或恢复步骤。文档承诺与实现有差异时，应分别写出规范、实际行为和验证边界。
 
 发生以下变化时，应同步更新对应主题页：
 

@@ -15,13 +15,13 @@
 | 文件 | Schema | 写入者 | 生命周期 | 删除条件 |
 |---|---:|---|---|---|
 | `settings.json` | `1`，完整严格字段集合 | `settings.rs` / `main.rs` | 长期 | 用户确认后隔离为 `.invalid-*` |
-| `custom-mode-registry.json` | `1` | `driver_modes/store.rs` | 长期 | registry 为空时可清理 |
+| `custom-mode-registry.json` | `1` | `driver_modes/store.rs` | 长期 | 删除或注销模式时更新条目，不要求删除空文件 |
 | `driver-mode-order.json` | `1` | `driver_modes/store.rs` | 长期 | 无自动恢复语义 |
 | `driver-mode-hotkeys.json` | `2` | `driver_mode_hotkeys.rs` | 长期 | 用户确认后隔离无效文件 |
-| `manual-display-state.json` | `1` | `manual_display_state.rs` | 跨重启 | 用户显式恢复原模式成功 |
-| `legacy-route-transaction.json` | `1` | `legacy_route_recovery.rs` | 单局旧 cfg/ini 自动事务 | 已尝试 INI 和桌面全部恢复成功 |
+| `manual-display-state.json` | `1` | `manual_display_state.rs` | 跨重启 | 用户显式恢复成功，或切换失败后成功回滚到原模式 |
+| `legacy-route-transaction.json` | `1` | `legacy_route_recovery.rs` | 单局旧 cfg/ini 自动事务 | 已尝试 INI 和桌面恢复步骤均未报错；缺备份的边界见第 11 节 |
 | `monitor-disable-transaction.json` | `3` | `monitor_disable_route.rs` | 手动 Monitor 事务 | Monitor 全部恢复成功 |
-| `monitor-disable-auto-transaction.json` | `1` | `monitor_disable_auto.rs` | 单局自动事务 | Monitor 和桌面全部恢复成功 |
+| `monitor-disable-auto-transaction.json` | `2` | `monitor_disable_auto.rs` | 单局自动事务 | 已改变外部状态后，须完成 Monitor 和桌面恢复才能清理 |
 
 这些文件有不同所有者，不能合并成一个“状态文件”并在退出时统一删除。Journal 尤其是崩溃恢复证据，恢复不完整时必须保留。
 
@@ -32,20 +32,20 @@
 `Settings::load()`：
 
 1. 文件不存在时返回内置默认值，不强制立即创建文件。
-2. 文件存在时一次性反序列化完整 `Settings`，根值必须是 JSON object。
+2. 正式文件使用 JSON 对象；读取时直接用 `serde_json::from_str::<Settings>()` 一次反序列化，没有先做单独的根节点对象类型检查。
 3. `schema_version` 必须精确等于 `1`。
 4. 缺失字段、未知字段、旧字段、`null`、非法值和交叉约束失败全部拒绝。
 5. 加载失败时不修改原文件，也不静默关闭功能或填充默认值。
 6. 常规 Windows 启动会显示原生确认框；只有用户选择“是”后才把原文件隔离为同目录的 `.invalid-*` 诊断副本，并创建全新默认文件。
 
-这是新版本的严格边界，不提供旧 schema 迁移或兼容解析。`borderless_window` 等旧字段与任何未知字段一样直接导致拒绝；`monitor_auto_region` 为保留的历史 schema 字段，运行逻辑忽略它。
+以下五组表列出 [`Settings` 和 `Default`](../../src/settings.rs) 的全部 **37 个必填字段**。即使版本号同为 `1`，缺少任何一个字段也不会补默认值。`borderless_window` 等未知字段直接导致拒绝；`monitor_auto_region` 则是仍须提供的历史字段，不再决定运行区服。
 
 ### 路径与区域字段
 
 | 字段 | 默认 | 允许值/含义 |
 |---|---|---|
 | `schema_version` | `1` | 必须精确等于当前 schema |
-| `config_root` | `""` | 当前选中的兼容路径槽；空或绝对路径 |
+| `config_root` | `""` | 当前选中的路径槽；空或绝对路径 |
 | `config_root_cn` | `""` | 国服 `live` 根；空或绝对路径 |
 | `config_root_intl` | `""` | 国际服 `%LOCALAPPDATA%\VALORANT` 根；空或绝对路径 |
 | `config_region` | `0` | 高级设置路径槽：`0` 国服，`1` 国际服 |
@@ -61,8 +61,11 @@
 | `resolution_route` | `1` | `0` 传统 cfg，`1` 禁用 Monitor |
 | `mode` | `0` | `0` 自动视图，`1` 手动视图 |
 | `auto_mode` | `false` | 是否在启动时恢复自动监控 |
-| `monitor_auto_target_mode_id` | `""` | 路线 1 自动目标稳定 ID，最长 128，无控制字符 |
+| `monitor_auto_target_mode_id` | `""` | 路线 1 自动目标稳定 ID，最多 128 个 UTF-8 字节，无控制字符 |
 | `monitor_auto_guide_delay_ms` | `3000` | 引导稳定后的停留，`100..=30000` |
+| `monitor_auto_modify_cfg` | `true` | 允许 Monitor 自动路线在本局检查和修正 INI；关闭后连退出重写也跳过 |
+| `monitor_auto_window_mode` | `1` | 允许修正时写入的 `FullscreenMode`：`0` 全屏，`1` 全屏窗口（无边框） |
+| `monitor_auto_fill` | `true` | 允许修正时，填充写两个 letterbox 字段为 `False`，不填充写 `True` |
 | `poll_interval_ms` | `250` | 进程轮询间隔，`50..=10000` |
 
 交叉约束：
@@ -77,7 +80,7 @@
 |---|---|---|
 | `show_log` | `false` | 是否展开运行日志 |
 | `dark_mode` | `true` | 暗色主题 |
-| `language` | 按系统语言 | `0..=6`，映射见 i18n 章节 |
+| `language` | 按系统界面语言 | `0..=6`，未匹配时为 `1`（英文） |
 | `launch_at_startup` | `false` | 是否创建当前用户登录计划任务；启动时清理旧版 HKCU Run 项 |
 | `startup_minimized_to_tray` | `false` | 自启动命令是否附加 `/silent`；要求 `launch_at_startup=true` |
 | `close_to_tray` | `false` | 主窗口关闭按钮改为隐藏到托盘 |
@@ -85,6 +88,8 @@
 | `notify_position` | `4` | `0` 右下、`1` 右上、`2` 左下、`3` 左上、`4` 顶中、`5` 底中 |
 | `notify_duration_secs` | `3` | `1..=20` 秒 |
 | `disclaimer_seen` | `false` | 是否完成首次使用须知确认 |
+| `window_width` | `400` | 主窗口逻辑宽度，`400..=3840`，不是桌面分辨率 |
+| `window_height` | `392` | 主窗口逻辑高度，`392..=2160`；实际显示还受当前页面所需高度约束 |
 
 ### NVIDIA 缩放字段
 
@@ -94,7 +99,7 @@
 | `scaling_device` | `0` | `0` GPU、`1` 屏幕 |
 | `scaling_override` | `false` | NVIDIA 驱动独立 override（setting `0x67`）的最后已知值 |
 
-启动和进入高级设置时优先读取驱动。读取成功时，驱动值覆盖 UI 并回写设置；读取失败时才展示保存值。`scaling_override` 不是驱动真相的替代品，而是读取失败时的最后已知状态。
+启动和进入高级设置时分别读取 `0x66`（模式/设备）和 `0x67`（override），**两次都成功**才同步这组三个值；启动时与保存值不同才回写。任一读取失败，整组标为不可用，不采用另一项的部分结果。此时界面保留的是上次已知值，不能证明驱动当前状态。
 
 ### AMD 缩放字段
 
@@ -232,21 +237,23 @@ GameUserSettings.ini.valbak
 | 动态分辨率 | 写 `False` |
 | 窗口模式 | current/confirmed/preferred 全部写 `2` |
 | 备份 | 首次写入前创建 `.valbak` |
-| 退出恢复 | 是 |
+| 恢复 | 自动：退出游戏或停止监控时从 `.valbak` 尽力恢复并尝试恢复桌面宽高；手动：用户对所选区服执行恢复，桌面原宽高只保存在本次进程内 |
+
+**实现与约束的差距：** `apply_stretched()` 的键名匹配精确，但不限定节：已有键改全文件第一处赋值；普通缺失键插到 `[/Script/Engine.GameUserSettings]` 节头后，没有该节则追加到文件末尾；缺失的 `FullscreenMode` 优先插在全文件首个 `HDRDisplayOutputNits` 后。跨节同名键可能改错。不能把“只改目标节”当成已有保证；改进要求见[开发指南](10-development-guide.md)。
 
 ### Monitor 自动路线
 
-目标函数：`repair_monitor_auto_content()` / `repair_monitor_auto_config_files()`。
+`monitor_auto_modify_cfg=false` 时，自动状态机不检查、不修改本局 INI，也不在退出时重写；Monitor 手动路线始终不改 INI。允许修改时，默认组合走 `repair_monitor_auto_config_files()`，其他组合走 `repair_monitor_auto_config_files_with_targets()`，修复范围如下：
 
 | 范围 | 行为 |
 |---|---|
-| letterbox | ShooterGame 节两个字段写 `False` |
-| 当前窗口模式 | ShooterGame 节 `FullscreenMode=1` |
+| letterbox | ShooterGame 节的 `bShouldLetterbox`、`bLastConfirmedShouldLetterbox` 均按 `monitor_auto_fill` 写入 |
+| 当前窗口模式 | ShooterGame 节 `FullscreenMode` 按 `monitor_auto_window_mode` 写 `0` 或 `1` |
 | confirmed/preferred | 不检查、不修改 |
 | 分辨率/窗口位置 | 不检查、不修改 |
 | Engine 节遗留错误键 | 删除三个精确门禁键，保留其他字段 |
 | 备份 | 不创建 `.valbak` |
-| 退出恢复 | 不恢复；确认游戏退出后对可用配置再次尽力固化，失败只告警 |
+| 退出后 | 不恢复旧 INI。确认本局 PID 退出、显示事务恢复成功、本局有明确区服和目录且没有其他游戏 PID 时，才按同一目标再次修正；失败只告警 |
 
 两者都保留原换行风格并要求幂等，但业务边界完全不同。
 
@@ -260,7 +267,7 @@ GameUserSettings.ini.valbak
 - `NonCompliant`
 - `Compliant`
 
-内容级 issue 区分缺失、错误值、错误节等具体原因。UI 可以简化为状态条，但日志和错误必须保留精确文件与原因。
+内容检查区分目标节缺失、目标节内缺键和值不符。仅有 Engine 节遗留键不单独算违规；实际执行修复时才顺手删除那三个精确键。
 
 目标 ShooterGame 节整体缺失时，修复函数不会创建一个看似完整的新节；这只会产生非阻断警告。用户需要配置生效时，正确引导是：
 
@@ -275,11 +282,11 @@ GameUserSettings.ini.valbak
 国服 Monitor 自动可能同时修复账户快照和顶层同步文件。流程：
 
 1. 定位完整目标集合。
-2. 读取所有原文到内存。
-3. 检查每个文件及其父目录的只读状态。
-4. 计算全部新内容。
-5. 逐个原子写入。
-6. 任一写入失败时，回写此前已经修改的文件。
+2. 逐文件读取原文到内存并计算新内容。
+3. 对内容有变化的文件预检文件和父目录的可写性。
+4. 跳过内容未变的文件。
+5. 对有变化的文件逐个原子替换。
+6. 任一写入失败时，按逆序写回此前已经修改的文件。
 7. 聚合原始写入错误与所有回滚错误。
 8. 重新读取全部文件并确认 `Compliant`。
 
@@ -298,7 +305,9 @@ GameUserSettings.ini.valbak
 - 改写前已经持久化登记的“已尝试”路径列表
 - 原始桌面宽高
 
-它不复制 INI 内容；文件恢复仍使用相邻 `.valbak`，并保留最早原文不覆盖。恢复只处理“已尝试”列表，不重新扫描配置根，也不恢复尚未开始写入的目标文件；处理完所有文件后始终尝试恢复原桌面分辨率。
+它不复制 INI 内容；文件恢复仍使用相邻 `.valbak`，并保留最早原文不覆盖。恢复只处理“已尝试”列表，不重新扫描配置根，也不恢复尚未开始写入的目标文件；处理完所有文件后始终尝试恢复原桌面宽高。
+
+**恢复证据的限制：** 路径在尝试备份/写入前登记，登记不证明备份已生成。`restore_backup()` 在没有 `.valbak` 时返回 `Ok(false)`；传统自动的正常恢复和启动恢复均不将它计为错误。若备份在成功改写后被移走，journal 仍可能被清理，不能据此宣称原文已还原。
 
 ### 手动 Monitor journal
 
@@ -307,24 +316,20 @@ GameUserSettings.ini.valbak
 - `schema_version`
 - `transaction_id`
 - `phase`
-- 本次操作前的 `MonitorDeviceState` 列表
+- 操作前全部 present Monitor 的 `MonitorDeviceState` 列表；手动单台开关会把对应项更新为用户选定的恢复目标
 
-它不含桌面模式。恢复时只启用本事务记录的设备。
+它不含桌面模式。批量禁用只作用于原先 started 的设备；恢复按记录逆序对照当前 present 列表，仅启用目标为 started 而当前未启动的设备，不通过禁用设备来强行对齐状态。
 
 ### Monitor 自动 journal
 
 概念字段：
 
-- `schema_version`
-- `transaction_id`
-- `phase`
-- `game_pid`
-- Monitor 原始状态列表
-- `original_display_mode`
-- `guide_mode`
-- `target_mode`
+- `schema_version = 2`、`transaction_id`、`phase`、`game_pid`
+- `monitors`：本局开始时所有 present Monitor 的原始状态，必须全部 started
+- `original_display_mode`：原桌面完整快照；`guide_mode`、`target_mode`：已解析的引导与目标模式
+- `display_source`：非空的 `monitor_device_path` **和** `monitor_instance_id`，该实例必须在 `monitors` 内
 
-它不含 INI 内容，因为配置协作是永久状态，不参与外部显示事务恢复；配置协作失败也不改变 journal 的显示恢复责任。
+它不含 INI 内容。`Active` 阶段对事务内设备做的临时切换不改原始快照。恢复桌面时，在活动显示路径中用保存的接口路径和实例 ID 唯一匹配当前 GDI 名，再用该名恢复快照；不读模式 registry，不按旧 `DISPLAYn`、型号或尺寸猜测。找不到或不唯一就保留记录并报告。旧 schema 缺少恢复证据：**不要删除、改版本号或补字段**，保留文件和诊断报告，用生成记录的版本正常恢复后再升级；旧版也无法恢复时联系开发者核对原显示器和桌面模式。
 
 ### 原子替换
 
@@ -345,6 +350,8 @@ Registry 区分：
 
 - ValStretch 真正创建的驱动自定义模式，可由用户显式删除。
 - 用户选择时复用并登记的 Windows/驱动既有模式，从列表移除只注销 registry，不删除实际驱动模式。
+
+`stable_mode_id()` 则只对 `ModeIdentity` 的序列化内容计算哈希，前缀为 `nvidia-`、`amd-` 或 `existing-`。它标识**模式**，不含 GDI 名或物理显示器路径；用在当前显示源的目录内，不能替代 registry 归属或自动恢复身份。新建或登记前必须取得物理路径，因此应先在 Monitor 启用时准备模式，再禁用并应用已有模式。
 
 ### `driver-mode-order.json`
 

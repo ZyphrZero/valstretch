@@ -14,7 +14,7 @@
 | 快捷键 | 持久化绑定 + Win32 runtime registration |
 | UI 显示异常 | Slint binding / software renderer / DPI |
 
-不要跨状态域顺手修复。例如 Monitor 启用失败不应通过恢复桌面分辨率来掩盖，INI 不合规也不应通过强制目标模式绕过。
+不要跨状态域掩盖错误。例如 Monitor 启用失败仍要报告，不能因为桌面分辨率已恢复就清除 journal。Monitor 自动路线的可选 cfg 修正失败只告警，这是设计边界，不代表 INI 修正成功。
 
 ### 使用 CodeGraph
 
@@ -50,29 +50,32 @@ git status --short
 
 ### 传统路线字段
 
-修改 `config::apply_stretched()` 时检查：
+**现状不等于目标。** `config::apply_stretched()` 目前会改写全文件首个精确同名键，忽略节边界；普通缺失键插入 Engine 节头后，无该节则追加到末尾。缺少 `FullscreenMode` 时优先用全文件首个 `HDRDisplayOutputNits` 作锚。若别的节先出现同名键或锚点，会写错节；现有幂等测试不能证明节隔离。
+
+修改这一行为时应保留以下工程目标，并用包含跨节同名键、重复锚点和缺节的样本验证，不要通过降低目标来使测试通过：
 
 - 只修改目标 ShooterGame 节的精确键。
 - 注释、相似键名和其他节不误命中。
 - 缺失键插入位置稳定。
-- `FullscreenMode` 仍遵守 `HDRDisplayOutputNits` 锚点规则。
+- 目标节内新增 `FullscreenMode` 时遵守 `HDRDisplayOutputNits` 锚点规则，其他节的锚点不能授权写入。
 - CRLF/LF 保留。
 - 重复调用幂等。
 - `.valbak` 只创建一次。
-- 恢复测试覆盖存在/不存在备份。
+- 区分传统手动恢复与自动 journal 恢复；覆盖备份存在、从未生成和已被移走，不能仅用“恢复调用未报错”证明原文已写回。
 
 ### Monitor 自动配置协作
 
 修改 `inspect_monitor_auto_config()` 或 repair API 时检查：
 
-- 只尝试修正 `False/False/FullscreenMode=1`；检查或写入失败必须降为带路径的非阻断警告。
+- `monitor_auto_modify_cfg=false` 时不做本局 INI 检查、修正或退出重写。开启时只对已选 PID 的明确区服和目录协作；不在打开自动开关时修改游戏文件。
+- 覆盖窗口模式 `0`/`1` 与填充开/关的组合：两项 letterbox 都取 `fill` 的反值，`FullscreenMode` 取窗口模式。`False/False/1` 只是默认值；配置问题不阻断显示事务。
 - 不修改分辨率、窗口位置、动态分辨率和 preferred/confirmed mode。
 - ShooterGame 节缺失明确报告，不创建伪完整节；该报告不能阻断 Monitor/桌面事务。
 - Engine 节只删除三个历史错误键。
 - 国服账户快照和已存在顶层同步文件一起处理。
 - 顶层文件不成为账户快照 fallback。
 - 多文件写入失败有内存回滚和错误聚合。
-- 游戏确认退出后再次尽力固化，停止状态不确定时不写；失败只能产生警告。
+- 只有确认游戏退出、显示恢复成功、有本局配置目录和区服且没有其他游戏 PID 时，才按相同目标再次修正；不能将停止监控或进程状态未知视作确认退出。
 
 ### 区服路径
 
@@ -82,7 +85,7 @@ git status --short
 - WeGame 固定应用 ID 布局，覆盖 `无畏契约(2001715)` 与 `VALORANT(2001715)` 两种目录名。
 - Riot 国际服布局。
 - 路径大小写和合法后缀。
-- 未知发行方明确失败。
+- 区服证据未知或冲突时，传统自动拒绝改 INI；Monitor 自动跳过可选 cfg 处理，不因未知区服阻止显示事务。
 - 国服/国际服生效文件互不 fallback。
 - 扫描跳过 symlink 和 reparse point，仍满足五层和性能预算。
 
@@ -101,28 +104,28 @@ git status --short
 
 ### 手动事务不变量
 
-- 只处理操作前 `present && started` 的 Monitor。
+- 批量禁用前快照含全部 present 设备，只禁用其中 started 的设备；手动逐台开关把用户的选择写成该设备的恢复目标。
 - 不保存或恢复桌面模式。
-- 当前活动 transaction ID 才能授权手动模式切换。
+- 没有手动 Monitor 事务也能应用已有模式；若存在手动 journal，则必须处于 `Active` 且与进程持有的 transaction ID 一致。创建或登记新模式需要物理路径，应在禁用 Monitor 前完成。
 - 正常退出、`Drop` 和 watchdog 都恢复设备。
 
 ### 自动事务不变量
 
 - 启动前预检管理员权限和冲突状态。
-- 每个 PID 重新识别区服和复检配置。
+- 发现 PID 后复检模式和物理显示源；仅允许改 cfg 时才检查配置。设备接管失败与可选 cfg 警告不能混报。
 - 所有 present Monitor 必须 started。
 - 等游戏窗口 ready 后才禁用 Monitor。
 - 引导模式和目标模式精确验证，无 fallback。
 - 游戏退出或停止时完整恢复。
-- 失败 PID 退出前不重试。
+- 可补偿的单局失败在该 PID 退出前不重试；目标复检或恢复失败则停止整个监控。`Active` 阶段允许临时切换快照内的设备，不更新自动 journal 的恢复目标。
 - Monitor 恢复失败仍尝试桌面恢复。
 
 ### Journal schema 变更
 
 不能只修改 struct：
 
-- 递增 schema version。
-- 明确旧 journal 是可迁移还是应拒绝并指导人工恢复。
+- 递增 schema version，并编写从上一版本升级的迁移函数及测试。
+- 当前自动 journal 是 schema `2`，`display_source` 的非空接口路径与实例 ID 必须唯一定位原显示器；恢复无需模式 registry，禁止按旧 GDI 编号猜测。旧记录缺少这类无法可靠推导的身份信息时不编造字段：保留记录并报错，引导用户用生成记录的版本先完成恢复，或导出诊断报告联系开发者核对。
 - 更新加载校验、原子保存和 watchdog。
 - 添加损坏/未知版本/路径注入测试。
 - 更新排障文档和发布说明。
@@ -133,16 +136,11 @@ git status --short
 
 ### 模式身份
 
-新增字段或供应商 backend 时，稳定 ID 必须继续区分：
+分别测试三个合同，不要把它们拼成一个键：
 
-- vendor。
-- GDI display source。
-- 宽高。
-- 色深。
-- 精确刷新率。
-- Windows/厂商需要的后端身份。
-
-同尺寸不同刷新率不能合并。刷新目录不能按宽高把失效自动目标重新绑定。
+- `ModeIdentity` 区分 NVIDIA fingerprint、AMD timing 和 Windows 既有模式（宽高、色深、频率）。稳定 ID 取决于该值的序列化；修改字段或序列化会影响已存目标、排序和快捷键。不要加入会重编号的 GDI 名。
+- `RegistryTarget::same_display_source()` 先比厂商，双方有物理路径时按路径匹配，任一侧无路径才比较 GDI 名。用例须覆盖同屏换号仍保留归属、旧编号给了另一台屏时不得认领。
+- 自动恢复的 `DisplaySource` 必须同时匹配接口路径与实例 ID。测试 registry 不存在时仍能恢复，以及原设备拔除、实例变化或多目标匹配时拒绝恢复。不能按宽高或刷新率重绑失效目标。
 
 ### 应用与恢复
 
@@ -150,27 +148,27 @@ git status --short
 - 应用后回读验证。
 - 恢复完整 snapshot，不只宽高。
 - 当前 active 模式拒绝删除。
-- `dmDisplayFixedOutput` 的驱动规范化豁免不能扩大到其他字段。
+- 依 `display.rs` 区分应用和恢复的刷新率别名；恢复允许驱动规范化 `dmDisplayFixedOutput`。不要放宽色深、方向、坐标等其他字段。驱动回读成功不是目视验证，成功的手动切换没有自动倒计时还原。
 
 ### 创建批次
 
 - 先验证请求和重复项。
 - 已有精确 Windows 模式只登记，不重复提交驱动。
-- 新建项必须通过厂商和 Windows 双重验证。
+- 工程目标是分别验证厂商 catalog 与 Windows 可切换性。现状有两处需区别：公开 NVAPI 模式可明确保留为「Windows 未发布」；AMD 创建后仅 ADL 回枚举就标记已发布。不要把创建成功当作 Windows `CDS_TEST` 已通过，或移除应用前的验证。
 - 失败时只逆序删除本批新建项。
 - 外部模式删除要求用户确认。
 
 ## 6. 修改 NVIDIA 集成
 
 - `nvapi64.dll` 与控制面板 API `nvcpl.dll` 的职责分开。
-- `nvcpl.dll` 的定位/加载只走 `nvcpl.rs::NvCplLibrary::load()`：四个候选位置的固定顺序（NVIDIA App → NVIDIA 控制面板 → 注册表登记目录 → `System32`）、去重和 `LoadLibraryExW` flags 不变，业务模块不得另写硬编码路径。
+- 生产 `nvcpl.dll` 调用走 `NvCplLibrary::load_first_usable()`，不是仅供测试编译的 `load()`。保持四个候选的顺序（NVIDIA App → NVIDIA 控制面板 → 注册表登记目录 → `System32`）、去重和受限 `LoadLibraryExW` flags；候选必须绑定本能力所需导出并初始化成功。`nvapi64.dll` 两处实际仍按名字 `LoadLibraryA`，不要声称所有库都已限定系统目录。
 - DLL 缺失、依赖缺失和其他加载错误分别报告：保留每个候选的路径与 Windows 错误，只有全部候选都是“不存在 / `0x8007007E` / `0x80070485`”才给安装引导，其他错误引导修复驱动与控制面板组件，不得声称未安装 NVIDIA App。
 - 导出缺失按“组件版本过旧”报告，并带上实际加载来源与路径。
 - Custom timing 使用 CT AUTO policy；拒绝时失败，不手算 fallback。
 - 发布 cache 后同时验证 NVAPI catalog 和 Windows mode directory。
-- 删除清理 timing 与 unsupported-resolution cache。
+- 删除按已知 backend 清理；来源未知的 NVIDIA 项只精确删除 NVAPI catalog 中的模式，须提示可能残留 CT cache，不能承诺完整清除。
 - advanced scaling `0x66` 和 override `0x67` 永远独立。
-- 写入后 commit，失败回滚 UI。
+- 控制面板缩放设置写入后 commit，失败回滚 UI；读取时 `0x66` 与 `0x67` 都成功才同步整组。传统拉伸的 NVAPI 核心成功但 `0x66` 同步失败时，单独报告警告。
 
 FFI struct、calling convention、函数序号或 query interface ID 的改动必须有驱动版本依据和 Windows 实机验证，不能仅凭反编译猜测提交生产路径。
 
@@ -178,18 +176,18 @@ FFI struct、calling convention、函数序号或 query interface ID 的改动�
 
 - 先让 `ModeTimingOverrideX3_Get` 生成完整 timing。
 - 将完整结构原样交给 X2 Set。
-- 创建/删除后重建 context 并重新枚举验证。
+- 生产 `add_mode()` / `delete_mode()` 在**同一 context** 回枚举。重建 context 检查持久化是独立的 `#[ignore]` 硬件测试；如要求生产也作此保证，应改实现并验证，不要只改文档或测试描述。
 - 不调用 `ADL2_Flush_Driver_Data` 作为成功条件或 fallback。
-- ADLX 设置变更失败回滚 UI。
-- HDCP 成功文案提示重启 Windows。
+- GPU scaling 写入失败后重读整组 AMD 设置；其他控件失败时只还原上次缓存的 UI 值，不宣称驱动已回滚。
+- HDCP 根据驱动返回的重启标志选择成功文案。
 - 主显示映射不唯一/不属于 AMD 时明确失败。
 
 ## 8. 修改设置
 
-使用 [数据与配置](05-data-and-configuration.md) 的十二项同步清单。额外注意：
+使用[数据与配置](05-data-and-configuration.md)的字段清单与新增设置步骤。额外注意：
 
-- `#[serde(deny_unknown_fields)]` 与手工 `reject_unknown_fields()` 都要保持一致。
-- 仅当整个 `settings.json` 不存在时使用 `Settings::default()`；文件存在时缺失字段、未知字段、旧 schema 和非法现有值都必须失败，不补字段、不迁移、不兼容改写。
+- `Settings` 通过派生反序列化及 `#[serde(deny_unknown_fields)]` 拒绝未知字段，业务范围和跨字段条件由 `validate()` 检查；不存在单独的 `reject_unknown_fields()` 入口。
+- 仅当整个 `settings.json` 不存在时使用 `Settings::default()`。旧 schema 通过迁移函数逐级升级到当前版本并原子写回；比当前更新的 schema、损坏的 JSON 和迁移后仍非法的值必须失败，不得覆盖原文件。
 - 跨字段约束写进 `validate()`，不要只在 UI 禁用控件。
 - UI 写入失败时回滚，不能保存一个驱动未接受的值。
 - 设置错误面向用户时走 `SettingsValidationError` 的 i18n key/args。
@@ -240,13 +238,7 @@ FFI struct、calling convention、函数序号或 query interface ID 的改动�
 
 ## 11. 修改 i18n
 
-### 已有 key 的中文文案
-
-只改 `assets/i18n/zh-CN.toml`。
-
-### 新增 key
-
-七语言同步相同 key，并保证 placeholder 集合一致。调用端根据需要使用：
+修改已有文案，或新增、删除、重命名 key 时，都要同步更新全部七个语言文件，为每种语言提供与中文语义一致的正式译文，并保证 placeholder 集合一致。调用端根据需要使用：
 
 - `t()`：无参数。
 - `tr()`：`{0}`/`{1}` 插值。
@@ -392,7 +384,7 @@ fix(config): ...
 
 - 行为符合当前路线和状态域所有权。
 - 失败显式、可诊断、可行动。
-- 无静默 fallback 或伪成功。
+- 不吞掉错误，不伪造成功。
 - 持久化 schema、UI、i18n 和文档同步。
 - 测试覆盖与风险相称。
 - 格式、相关测试和 diff 检查通过。

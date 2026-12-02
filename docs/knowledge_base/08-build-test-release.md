@@ -81,21 +81,23 @@ cargo build --profile dist --jobs 1
 
 ## 4. `build.rs` 门禁
 
-构建脚本做三件事：
+[`build.rs`](../../build.rs) 的构建步骤：
 
-1. `verify_translations()`：校验七个语言 key 集合和字符串值类型。
-2. 编译 `ui/app-window.slint`。
-3. 只在 Windows MSVC 目标执行 `embed-resource::compile("icon.rc")`。
+1. 写入诊断用的构建身份（Git commit、工作树是否有改动、Cargo 目标）。
+2. 解析七个语言 TOML，只允许字符串叶子值；`verify_translations()` 比较各语言与中文的 key 集合，然后生成按 key 排序的静态查找表。
+3. 编译 `ui/app-window.slint`，并按下述条件调用 `embed_resource::compile` 处理 `icon.rc`。
 
-GNU 交叉 check 不执行 `.rc` 资源嵌入，以免找不到 `rc.exe` 破坏类型检查。MSVC 正式 exe 才会把 `assets/logo/valorant.ico` 作为资源 ID 1 嵌入。
+**图标嵌入的规范与实现有差距。** 规范要求仅对 Windows MSVC **目标**嵌入 `assets/logo/valorant.ico`（资源 ID 1），GNU 目标应跳过。实际条件是构建脚本自身的 `cfg!(target_os = "windows") && cfg!(target_env = "msvc")`，判断的是编译并运行该脚本的**主机**，没有读取 Cargo 的 `TARGET` 来决定是否调用。Linux/WSL 主机交叉检查 GNU 会跳过；Windows MSVC 主机即使指定 GNU 目标也会进入该分支。交叉检查通过不能证明正式 exe 中已有图标。
 
 构建失败的常见根因：
 
 - 新增 i18n key 但没有同步七个文件。
-- TOML key 对齐但占位符集合不一致。
+- TOML 无法解析或叶子值不是字符串。
 - Slint 语法或导入错误。
 - Linux 默认 GUI 构建缺少 fontconfig。
 - 交叉目标误启用 Windows-only 资源。
+
+占位符编号或出现次数不同会使 **i18n 单测**失败，不会单独使普通构建失败；验证命令见 [UI 与 i18n](06-ui-and-i18n.md)。
 
 ## 5. 发布脚本
 
@@ -105,7 +107,6 @@ GNU 交叉 check 不执行 `.rc` 资源嵌入，以免找不到 `rc.exe` 破坏�
 scripts\release.cmd
 scripts\release.cmd -SkipTests
 scripts\release.cmd -Jobs 2
-scripts\release.cmd -Pack -Jobs 2
 ```
 
 参数：
@@ -114,7 +115,6 @@ scripts\release.cmd -Pack -Jobs 2
 |---|---|
 | `-SkipTests` | 跳过脚本内 `cargo test`；CI 只在已单独验证后使用 |
 | `-Jobs N` | 同时传给测试和 dist 构建，`0`/省略使用 Cargo 默认并行度 |
-| `-Pack` | 从 `target\dist\valstretch.vmp.exe` 打包 VMProtect 保护后的 exe |
 | `-h`/`--help`/`/?` | 显示帮助 |
 
 脚本流程：
@@ -123,55 +123,39 @@ scripts\release.cmd -Pack -Jobs 2
 2. `cargo fmt --all -- --check`，格式检查失败时在测试和构建前停止，并提示运行 `cargo fmt --all`。
 3. 可选运行完整 `cargo test`。
 4. `cargo build --profile dist`。
-5. 检查源 exe 存在；不存在立即失败，不使用旧 exe。
+5. 检查 `target\dist\valstretch.exe` 存在；不存在立即失败，不使用旧 exe。
 6. 复制到随机 staging 目录。
 7. 创建 `dist\valstretch-<version>-windows-x64.zip`。
 8. zip 只包含 `<package>\valstretch.exe`。
 9. 用 `certutil` 生成 exe 和 zip SHA-256。
 10. 写入 `dist\SHA256SUMS.txt`。
-11. 清理 staging，任何清理失败也会使脚本返回失败。
+11. 清理本次 staging 子目录；若它仍存在则返回失败。公共 `.staging` 根目录仅尝试移除。
 
-脚本会检查 Cargo、tar 和 certutil 的存在及退出码。打包失败不能继续输出旧 ZIP 或旧 checksum。
+**发布规范要求检查 Cargo、tar 和 SHA-256 工具的退出码，失败不得发布。** 脚本检查三者是否存在，并直接检查 Cargo、tar 的退出码；但 `:compute_sha256` 从 `certutil` 管道取纯十六进制行，只检查结果非空，不直接检查 `certutil` 的退出码，也不检查是否恰有 64 个十六进制字符。脚本返回成功不等于两项摘要已经独立验证：发布前用 `Get-FileHash -Algorithm SHA256` 分别复算 ZIP 和从该 ZIP 解压的 exe，与清单各自对应的行核对；缺项或不符就停止发布。
 
 ## 6. GitHub Actions 发布
 
-`.github/workflows/release.yml` 在 Windows runner 上触发：
+[`release.yml`](../../.github/workflows/release.yml) 在 Windows runner 上运行，有两个入口：
 
-- 推送 `vMAJOR.MINOR.PATCH` tag。
+- 推送匹配 `v*` 的 tag 即触发；格式验证在作业内执行，不是触发条件。
 - 手动 workflow dispatch，输入 tag/draft/prerelease。
 
 门禁顺序：
 
 1. checkout 全历史。
 2. 安装 stable Rust。
-3. `cargo fmt --check`。
-4. 校验 tag 格式并与 Cargo 版本一致。
+3. `cargo fmt --all -- --check`。
+4. 校验 tag 为 `vMAJOR.MINOR.PATCH`（允许 `-rc.1` 等预发布后缀）。手动发布若发现同名 tag，先检出该 tag；再要求 tag 等于检出代码的 `v` 加 `Cargo.toml` 版本，否则停止，不修改版本或补建 tag。
 5. `cargo test --locked --no-default-features --lib`。
 6. Windows GUI bridge 测试。
 7. `cargo clippy --locked --all-targets -- -D warnings`。
 8. `scripts\release.cmd -SkipTests -Jobs 2`（脚本会再次在构建前检查格式，避免绕过工作流直接调用时延迟暴露）。
-9. 验证 zip 只有一个 exe、checksum 与 zip 匹配。
+9. 验证 ZIP 内唯一文件是 `<package>/valstretch.exe`，并复算 **ZIP** 的 SHA-256 与清单比对；CI 不单独复算包内 exe 的摘要。
 10. 上传 artifact 并创建/更新 GitHub Release。
 
-tag 版本不匹配时 workflow 应失败，不应在发布阶段修改 Cargo 版本或自动创建新 tag。
+手动发布不要求事先打 tag：若版本匹配但 tag 不存在，创建 Release 时会以本次工作流的提交 SHA 为 `--target` 创建 tag；已有 tag 则使用 `--verify-tag`。带预发布后缀的 tag 或手动勾选 `prerelease` 都会将 Release 标为预发布。
 
-## 7. VMProtect 发布
-
-`-Pack` 只在保护流程已将文件写入：
-
-```text
-target\dist\valstretch.vmp.exe
-```
-
-之后执行：
-
-```cmd
-scripts\release.cmd -Pack
-```
-
-保护 exe 不由 Cargo 生成，也不是普通调试流程的产物。发布记录应同时保留未保护 dist 构建和受保护包的 hash 证据。VMProtect 处理失败或文件缺失时，脚本应停止而不是打包上一次留下的 exe。
-
-## 8. 交叉检查限制
+## 7. 交叉检查限制
 
 非 Windows 核心检查能验证：
 
@@ -190,7 +174,7 @@ scripts\release.cmd -Pack
 - Windows 性能优化的真实注册表、电源计划和失败后刷新重试。
 - 管理员权限和崩溃 watchdog。
 
-## 9. 发布前检查表
+## 8. 发布前检查表
 
 - [ ] Cargo 版本与 release tag 一致。
 - [ ] `cargo fmt --all -- --check` 通过。
@@ -198,9 +182,9 @@ scripts\release.cmd -Pack
 - [ ] Windows GUI/Clippy 通过。
 - [ ] i18n key、placeholder 校验通过。
 - [ ] 目标硬件实测 Monitor 恢复和显示模式恢复。
+- [ ] 升级说明提醒用户：若有未恢复的旧版 Monitor 自动事务，先用生成记录的版本恢复，再升级；不要删除或改写 journal。见[排障手册](09-troubleshooting.md#12-出现遗留-monitor-journal)。
 - [ ] `display-probe` 输出的主显示映射符合预期。
 - [ ] zip 只有 `valstretch.exe`。
 - [ ] exe 和 zip checksum 已生成并复核。
-- [ ] 如使用 VMProtect，确认 `target\dist\valstretch.vmp.exe` 是本次构建版本。
 - [ ] dist 目录没有误带旧 staging、测试文件或源码。
 - [ ] 发布说明注明 NVIDIA/AMD、虚拟显示器和权限限制。

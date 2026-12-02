@@ -85,14 +85,12 @@
 - `config_dir()` / `config_dirs()`
 - `discover_install_roots()` / `discover_cn_install_root()` / `discover_intl_install_root()`
 - `find_ini_files(root, region)`
-- `inspect_monitor_auto_config()`
-- `monitor_auto_content_issues()`
-- `repair_monitor_auto_content()`
-- `repair_monitor_auto_config_files()`
+- `inspect_monitor_auto_config_with_targets()` / `monitor_auto_content_issues_with_targets()`：按所选窗口模式、填充目标检查。
+- `repair_monitor_auto_content_with_targets()` / `repair_monitor_auto_config_files_with_targets()`：内容修正与多文件写入；无 `_with_targets` 的对应入口使用默认组合 `1, true`。
 - `backup_path()` / `create_backup()` / `restore_backup()`
 - `apply_to_file()` / `apply_with_backup()` / `apply_stretched()`
 
-关键约束：传统改写和 Monitor 自动配置协作是两套 API；国服顶层同步文件不能替代缺失的账户快照，且配置协作失败不阻断显示事务。
+传统改写使用 `.valbak`，目前会改全文件首个同名键，并无按节隔离保证。Monitor 自动改写则定位 ShooterGame 节，清理 Engine 节的三个历史键；国服顶层同步文件不能替代缺失的账户快照。自动状态机关闭「允许修改 cfg」时不调用修正，开启时失败也不阻断显示事务。
 
 ### `src/process.rs`
 
@@ -100,21 +98,21 @@
 
 - 枚举 `VALORANT-Win64-Shipping.exe`。
 - 保留复用的 `sysinfo::System` 减少轮询开销。
-- 从可执行文件路径解析 `live_root` 和 `GameRegion`。
+- 从支持的进程路径提取 `live_root`，结合路径、父进程、签名和活动连接反向 DNS 等证据判定 `GameRegion`；未知或冲突不猜测。
 - 针对精确 PID 等待游戏窗口 ready 或指定客户区尺寸。
 - 尝试调用 `DwmFlush` 同步桌面合成；`DWM_E_COMPOSITIONDISABLED (0x80263001)` 只记录警告，其他错误保留为失败。
 
 主要类型与入口：
 
 - `GameRegion::{Cn, Intl}`
-- `ValorantProcess { pid, exe, live_root, region }`
+- `ValorantProcess`：PID、可用的进程路径、`live_root`、可选区服及 `region_detection` 证据。
 - `ProcessWatcher`
 - `ProcessWindowState`
 - `wait_for_process_window_ready()`
 - `wait_for_process_window_mode()`
 - `flush_desktop_composition()`
 
-关键约束：未知发行方路径保持未知；窗口稳定要求连续样本，而不是单次命中。
+关键约束：不能单凭未知路径推断区服，但其他有效证据可参与判定；窗口稳定要求连续样本，而不是单次命中。
 
 ## 4. 显示模式与身份
 
@@ -165,7 +163,7 @@ CCD adapter LUID/source/target
 - 保存第一次手动模式切换前的完整桌面快照。
 - 后续切换保持同一恢复基准。
 - 校验手动 Monitor journal 与当前活动 transaction ID。
-- 用户显式恢复后清理状态文件。
+- 切换失败时尝试回滚；回滚或显式恢复成功后清理状态文件。
 
 入口：
 
@@ -173,7 +171,7 @@ CCD adapter LUID/source/target
 - `switch_primary_mode()`
 - `restore_saved_original()`
 
-关键约束：应用退出和 Monitor 恢复不会自动恢复该状态。
+关键约束：成功切换后，无倒计时或肉眼可见性确认；应用退出和 Monitor 恢复也不自动恢复手动桌面快照。
 
 ## 5. 自动流程与 Monitor 事务
 
@@ -196,7 +194,7 @@ CCD adapter LUID/source/target
 - `legacy_route_recovery.rs`：持久化旧 cfg/ini 自动事务的目标文件、已尝试文件、原始桌面分辨率与阶段；启动和 watchdog 恢复只处理精确记录对象。
 - `recovery.rs`：三种系统事务共用的严格 journal 读写、事务 ID、条件重试原子替换和 watchdog 冷启动握手。
 
-旧 cfg/ini 的正常退出、即时补偿和崩溃恢复复用同一个组件恢复聚合器；任何文件失败都不能阻止其他文件和桌面恢复。Journal 仅在全部外部状态恢复成功后删除。
+旧 cfg/ini 的正常退出、即时补偿和崩溃恢复复用同一个组件恢复聚合器；任何文件报错都不能阻止其他文件和桌面恢复。各步骤均未报错才清理 journal。注意 `restore_backup()` 在备份不存在时返回 `Ok(false)`；自动调用方没有把它作为错误，因此清理记录不证明每份 INI 都实际从备份写回。
 
 ### `src/monitor_device.rs`
 
@@ -224,11 +222,11 @@ CCD adapter LUID/source/target
 - `ActiveMonitorDisableRoute`
 - `journal_path()`
 - `load_pending_journal()`
-- `disable_all_monitors()`
+- `disable_all_monitors()` / `set_monitor_enabled()`
 - `restore_pending_transaction()`
 - `run_recovery_watchdog()`
 
-Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`。`ActiveMonitorDisableRoute::restore()`、`Drop` 和 watchdog 使用相同恢复语义。
+Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`。批量禁用前记录全部 present 设备，只禁用 started 设备。手动逐台切换时，`ActiveMonitorDisableRoute::set_monitor_enabled()` 先将用户选择写为该设备的恢复目标。`restore()`、`Drop` 和 watchdog 都按记录核对设备，不恢复桌面模式。
 
 ### `src/monitor_disable_auto.rs`
 
@@ -252,14 +250,15 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 
 内部关键边界：
 
-- `prepare_session()`：开启前同步预检。
-- `run_loop()`：按 PID 运行状态机。
+- `prepare_session()`：开启前检查权限、冲突事务和模式，捕获目标显示器的物理身份；不检查游戏 INI。
+- `run_loop()`：按 PID 运行状态机；仅允许改 cfg 时才检查或修正，模式与物理显示源复检失败则停止监控。
 - `begin_cycle()`：创建单局 journal 并应用外部状态。
 - `apply_external_state()`：阶段化 Monitor/引导/目标切换。
 - `restore_external_state()`：设备和桌面尽力恢复。
-- `reassert_monitor_auto_config_after_exit()`：确认退出后的永久 INI 固化。
+- `set_monitor_enabled_during_auto()`：仅在 `Active` 阶段切换快照内仍 present 的设备，不修改恢复目标。
+- `reassert_monitor_auto_config_after_exit_with_targets()`：确认本局退出、显示恢复成功且无其他游戏 PID 时，按本局区服、目录和配置目标尽力重写；默认组合有同名无后缀入口。
 
-Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.json`。
+`monitor-disable-auto-transaction.json` 为 schema `2`。`monitor_disable_auto/source.rs` 的 `DisplaySource` 捕获接口路径及实例 ID，恢复时按两者唯一解析当前 GDI 名，不依赖模式 registry。旧记录不补齐、不迁移；应保留记录，让生成它的版本先完成恢复。
 
 ## 6. 驱动模式
 
@@ -293,12 +292,12 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 - `custom-mode-registry.json`
 - `driver-mode-order.json`
 
-关键约束：registry 归属键使用 GPU vendor + GDI display source；Monitor device path 仅是诊断元数据，因为禁用 devnode 后它可能暂时为空。
+`RegistryTarget::same_display_source()` 先比 GPU 厂商，再优先比双方非空的物理 Monitor 路径；任一侧无路径才比 GDI 名。这条匹配规则不是创建凭据：新增或登记必须取得非空物理路径。`stable_mode_id()` 则对 `ModeIdentity` 计算哈希，不含 GDI 名或物理路径。
 
 私有子模块按职责分层：
 
-- `driver_modes/catalog.rs`：主显示器会话和稳定模式目录组装。
-- `driver_modes/store.rs`：registry / 排序的严格校验与原子保存。
+- `driver_modes/catalog.rs`：枚举入口，转给父模块 `enumerate_primary_modes_impl()` 打开会话、组装目录。
+- `driver_modes/store.rs`：调用父模块的 `validate_registry()` / `validate_mode_order()`，通过 `atomic_file` 原子保存。
 - `driver_modes/provisioning.rs`：创建、发布和删除工作流入口；后端补偿仍由父模块统一维护。
 
 ### `src/custom_resolution.rs`
@@ -316,17 +315,17 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 - `publish_existing_custom_mode()`
 - `delete_custom_mode()` / `delete_custom_mode_if_present()`
 
-实现优先使用控制面板 API（`nvcpl.dll`，定位见 `nvcpl.rs`）的 CT 接口计算/保存 timing，并使用 unsupported-resolution cache 发布 Windows 模式，再通过 NVAPI 和 Windows 枚举双重验证。若 CT 组件缺失、接口不完整或初始化失败，则改用公开 NVAPI 的 `GetTiming` / `TryCustomDisplay` / `SaveCustomDisplay` 保存 custom catalog。保存后校验失败会按实际 backend 清理；Windows 模式目录暂不可见时保留 catalog、registry 和 backend，并引导用户在 NVIDIA Control Panel 测试/保存。历史 registry 来源未知时，发布只尝试无破坏的 cache 写入；删除只对 NVAPI 精确 fingerprint 操作，并提示旧 CT cache 可能残留。
+创建优先使用控制面板 CT 接口计算、测试并保存 timing，通过 unsupported-resolution cache 发布 Windows 模式。当前 `prepare_backend()` 对 **CT 会话打开失败**记录警告后改走公开 NVAPI；已打开 CT 后的 timing 计算失败则直接返回错误。这是现有分支，不应扩展为吞掉驱动错误的通用 fallback。Windows 未验证发布时，CT 分支尝试清理本次保存项并报错；公开 NVAPI 分支可保留 catalog 和登记，明确标记未发布，引导用户在 NVIDIA 控制面板测试、保存后刷新。
 
 ### `src/amd_adl.rs`
 
-职责：AMD ADL2 timing override：显示映射、枚举、完整 timing 生成、创建、删除和重新建 context 验证。
+职责：AMD ADL2 timing override：显示映射、枚举、完整 timing 生成、创建、删除和写后复查。
 
-这是 Windows crate 内部模块，上层应通过 `driver_modes` 使用。不要添加 `ADL2_Flush_Driver_Data` 成功 fallback；当前 timing override 路径按重新枚举验证持久化。
+这是 Windows 下的 crate 内部模块。生产代码写后在同一 ADL context 中重新枚举；跨 context 的持久化检查属于默认忽略的硬件测试。`driver_modes` 在 ADL 创建复查成功后即设置 `windows_published=true`，没有在该分支另做 Windows 模式验证。入列表不是 Windows 一定能切换的证明。不要添加 `ADL2_Flush_Driver_Data` 成功 fallback。
 
 ### `src/nvapi.rs`
 
-职责：动态加载 `nvapi64.dll`、初始化 NVAPI、查询 interface 并在 `Drop` 中卸载。保持最小 ABI 包装，不承载业务流程。
+职责：动态加载 `nvapi64.dll`、初始化 NVAPI、查询 interface 并在 `Drop` 中卸载 NVAPI。此模块和 `scaling.rs` 的全屏缩放入口都按 DLL 名调用 `LoadLibraryA`，不是固定 System32 绝对路径。
 
 ### `src/nvcpl.rs`
 
@@ -341,7 +340,7 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 4. %SystemRoot%\System32\nvcpl.dll                                 (Windows 系统目录)
 ```
 
-第 3 项是 NVIDIA 控制面板 API 官方文档记录的定位方式；键缺失属于正常情况，只表示继续探测下一处。加载必须使用 `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`。
+生产入口是 `NvCplLibrary::load_first_usable()`。缩放、CT timing 和缓存发布各自声明所需导出，候选需经 `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`、绑定和 `NvCplApiInit` 全部成功才会被选中。注册表键缺失只表示继续探测。`NvCplLibrary::load()` 仅在 `#[cfg(test)]` 下编译，只验证能加载 DLL，不能证明任何生产能力可用。
 
 错误合同：
 
@@ -456,7 +455,7 @@ Journal schema 当前为 `1`，文件名为 `monitor-disable-auto-transaction.js
 
 ### `src/i18n.rs`
 
-职责：编译期嵌入七个 TOML，解析为扁平 dotted-path map，并提供严格查询。
+职责：使用 `build.rs` 从七份 TOML 生成的静态排序表，按 dotted-path key 二分查询；生产运行时不解析 TOML、不构造 map。
 
 主要类型与入口：
 

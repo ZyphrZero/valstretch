@@ -18,7 +18,7 @@ flowchart TB
     CORE --> PERF[performance]
     MODE --> WIN[Win32 GDI / CCD / SetupAPI]
     DEV --> WIN
-    SCALE --> DRIVER[NVAPI / nvcpl CT / AMD ADL/ADLX]
+    SCALE --> DRIVER[NVAPI / nvcpl 控制面板 API / AMD ADL2 与 ADLX]
     MODE --> DRIVER
     MAIN --> TRAY[tray_win / winit / rfd]
 ```
@@ -43,6 +43,7 @@ atomic_file
 autostart
 config
 custom_resolution
+diagnostics
 display
 display_target
 driver_mode_hotkeys
@@ -68,7 +69,7 @@ settings
 `lib.rs` 还包含大量 UI 契约测试。它们以 `include_str!` 检查 Slint 和 Rust 桥接源码中的结构性不变量，例如：
 
 - Tips 只使用一个窗口级 overlay。
-- Monitor 自动开启时所有可能修改模式/路径的操作都被锁定。
+- Monitor 自动开关开启期间不能编辑模式列表；仅在本局事务进入 `Active` 后，设备面板才允许临时切换快照中的 present Monitor，不改退出恢复目标。
 - 主题过渡只复用一张截图。
 - 驱动模式应用、删除、排序、跨滚动区域拖拽和当前状态按钮符合约定。
 - 灵敏度换算三种模式、固定控件宽度和 callback 桥接保持可用。
@@ -97,16 +98,13 @@ settings
 ### 配置子系统
 
 ```text
-process::GameRegion
-        ↓
-config::find_ini_files
-        ↓
-传统路线                 Monitor 自动路线
-apply_with_backup        inspect_monitor_auto_config
-restore_backup           repair_monitor_auto_config_files
+传统（手动选区服 / 自动识别） → find_ini_files → apply_with_backup → restore_backup
+Monitor 自动（允许改 cfg，且区服和目录明确） → find_monitor_auto_ini_files
+    → 按窗口模式和填充目标检查，必要时修正；不备份、不恢复旧 INI
+Monitor 手动 → 不使用 INI 写入路径
 ```
 
-两条写入路径不能复用同一个改写函数，因为字段目标和恢复语义不同。
+传统自动把本局文件列表和原桌面宽高记入 journal；传统手动根据当前所选区服恢复，原桌面宽高只在内存中。Monitor 自动的 cfg 修正不是显示事务的前置条件。字段、写入范围和异常处理见[数据与配置](05-data-and-configuration.md)。
 
 ### 灵敏度换算子系统
 
@@ -136,6 +134,8 @@ flowchart LR
 ```
 
 `driver_modes` 是上层唯一应依赖的模式目录抽象。它负责供应商选择、稳定 ID、所有权 registry、模式顺序、创建回滚、精确解析和删除策略。
+
+三类身份各有用途：稳定 ID 来自 `ModeIdentity`，只标识模式；registry 按显卡厂商和物理路径判定条目归属，任一侧无路径才比较 GDI 名；自动事务另存接口路径和实例 ID，用于恢复时重新解析 GDI 名。不能用任何一项代替其余两项。
 
 ### Monitor 设备子系统
 
@@ -220,11 +220,11 @@ Monitor 自动通过 `MonitorDisableAutoEvent` 报告模式目录、阶段、应
 
 | 状态域 | 拥有者 | 写入时机 | 恢复责任 |
 |---|---|---|---|
-| 传统 INI 原文 | `.valbak` | 传统路线首次应用 | 传统路线退出/停止 |
-| Monitor 自动 INI 配置协作 | `config` 尽力修复 | 开启、处理 PID、确认退出后 | 不恢复旧值；失败只告警 |
-| 手动 Monitor 状态 | `monitor-disable-transaction.json` | 用户禁用前 | 用户启用、退出、Drop、watchdog |
+| 传统 INI 原文 | `.valbak` | 传统路线首次应用 | 自动随游戏退出/监控停止恢复；手动需显式恢复 |
+| Monitor 自动 INI 配置协作 | `config` 尽力修复 | 允许改 cfg 时处理 PID；确认退出、显示已恢复且无其他游戏 PID 后可再写 | 不恢复旧值；失败只告警 |
+| 手动 Monitor 状态 | `monitor-disable-transaction.json` | 批量操作前记录；手动单台操作更新该设备的恢复目标 | 用户显式恢复、退出、Drop、watchdog |
 | 自动 Monitor + 显示状态 | `monitor-disable-auto-transaction.json` | 每局改变外部状态前 | 游戏退出、停止、失败、watchdog |
-| 手动桌面原模式 | `manual-display-state.json` | 第一次手动切换前 | 仅用户显式恢复 |
+| Monitor 手动桌面原模式 | `manual-display-state.json` | 第一次实际切换前 | 切换失败时尝试回滚；切换成功后由用户显式恢复，无倒计时 |
 | 自定义模式所有权 | `custom-mode-registry.json` | 创建或登记模式时 | 仅用户显式删除/注销 |
 | 模式排序 | `driver-mode-order.json` | 拖动排序时 | 不自动恢复 |
 | 模式快捷键 | `driver-mode-hotkeys.json` | 保存绑定时 | 删除模式时清除；退出只注销运行时注册 |
@@ -246,15 +246,15 @@ Monitor 自动恢复顺序固定为：
 ```text
 把 journal 标记为 Restoring
     ↓
-逆序启用所有本事务禁用的 Monitor
+逆序对照快照与当前 present 列表，只启用原先 started 而现已停止的设备
     ↓
-无论设备恢复是否失败，都尝试恢复完整 DisplayModeSnapshot
+无论设备恢复是否失败，都用 display_source 的接口路径和实例 ID 唯一解析当前 GDI 名，尝试恢复完整 DisplayModeSnapshot
     ↓
 全部成功：删除 journal
 存在错误：保留 journal，聚合上报
 ```
 
-传统 cfg 恢复同样不会因第一个 INI 失败而跳过后续 INI 或桌面分辨率恢复。
+上述 `display_source` 是自动 journal schema `2` 的必填字段。旧记录不能从当前模式 registry 补全；请保留记录，用生成它的版本正常恢复后再升级。传统 cfg **自动**恢复也不会因第一个 INI 失败而跳过后续 INI 或桌面宽高恢复，但它不使用完整显示快照。
 
 ## 7. 错误传播
 
@@ -297,10 +297,10 @@ mod imp {
 1. 读取七个 i18n TOML。
 2. 扁平化所有字符串 key。
 3. 强制每个语言的 key 集合与 `zh-CN.toml` 完全一致。
-4. 编译 `ui/app-window.slint`。
-5. 仅在 Windows MSVC target 上嵌入 `icon.rc`。
+4. 生成按 key 排序的静态翻译表，并编译 `ui/app-window.slint`。运行时二分查询，不解析 TOML。
+5. 尝试嵌入 `icon.rc`。工程要求只对 Windows MSVC **目标**执行；当前分支用构建脚本自身的 `cfg!`，实际判断的是 **host**。原生 MSVC 构建不能验证交叉目标会跳过此调用。
 
-因此 i18n key 不一致和 Slint 语法错误会在编译期失败，而不是运行时 fallback。
+因此 i18n key 不一致和 Slint 语法错误会在编译期失败；占位符一致性由单元测试检查，不是普通构建的门禁。
 
 ## 10. 架构改动判断
 
