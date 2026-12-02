@@ -90,17 +90,24 @@ if errorlevel 1 (
 )
 
 if "%SKIP_TESTS%"=="0" (
-    echo Running tests...
-    if "%JOBS%"=="0" (cargo test) else (cargo test --jobs %JOBS%)
+    echo Running core library tests...
+    if "%JOBS%"=="0" (cargo test --locked --no-default-features --lib) else (cargo test --locked --no-default-features --lib --jobs %JOBS%)
     if errorlevel 1 (
         set "EXIT_CODE=!ERRORLEVEL!"
-        echo cargo test failed with exit code !EXIT_CODE!.
+        echo cargo test --lib failed with exit code !EXIT_CODE!.
+        goto cleanup
+    )
+    echo Running binary tests...
+    if "%JOBS%"=="0" (cargo test --locked --bin valstretch -- --test-threads=1) else (cargo test --locked --bin valstretch --jobs %JOBS% -- --test-threads=1)
+    if errorlevel 1 (
+        set "EXIT_CODE=!ERRORLEVEL!"
+        echo cargo test --bin valstretch failed with exit code !EXIT_CODE!.
         goto cleanup
     )
 )
 
 echo Building dist profile...
-if "%JOBS%"=="0" (cargo build --profile dist) else (cargo build --profile dist --jobs %JOBS%)
+if "%JOBS%"=="0" (cargo build --locked --profile dist --bin valstretch) else (cargo build --locked --profile dist --bin valstretch --jobs %JOBS%)
 if errorlevel 1 (
     set "EXIT_CODE=!ERRORLEVEL!"
     echo cargo build --profile dist failed with exit code !EXIT_CODE!.
