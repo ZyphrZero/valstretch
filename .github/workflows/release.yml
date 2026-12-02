@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag, for example v0.5.7"
+        description: "Release tag: v followed by the package version from Cargo.toml"
         required: true
         type: string
       draft:
@@ -112,7 +112,7 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Build and package unprotected dist profile
+      - name: Build and package dist profile
         run: cmd /c scripts\release.cmd -SkipTests -Jobs 2
 
       - name: Verify release package
