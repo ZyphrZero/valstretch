@@ -1,124 +1,146 @@
+<div align="center">
+
+<img src="assets/logo/valorant.svg" width="88" alt="ValStretch icon">
+
 # ValStretch
 
-[简体中文](README.md) | English
+**True stretched resolution for VALORANT · 16:9 → 4:3**
 
-A true stretched resolution tool for VALORANT.
+Switches to a stretched 4:3 resolution when the game starts and restores your desktop when it exits.<br>Prefer to do it yourself? Manual mode switches with a button or a global hotkey.
 
-It automatically applies and restores stretched-resolution settings when the game launches and exits, saving you the hassle of manually switching resolutions and repeatedly editing config files.
+<img src="https://img.shields.io/badge/OS-Windows%2010%20%2F%2011%20x64-0078d4?style=flat-square" alt="OS: Windows 10 / 11 x64">
+<img src="https://img.shields.io/badge/GPU-NVIDIA%20%2F%20AMD-76b900?style=flat-square" alt="GPU: NVIDIA / AMD">
+<img src="https://img.shields.io/badge/Servers-Global%20%2F%20CN-ff4655?style=flat-square" alt="Servers: Global / CN">
+<img src="https://img.shields.io/badge/Free-local%20only%20%C2%B7%20no%20telemetry-2ea44f?style=flat-square" alt="Free: local only, no telemetry">
 
-> This software is completely free. Beware of paid knock-offs that just repackage it.
+**[Download](https://github.com/ZyphrZero/ValStretch/releases)** · [Quick start](#quick-start) · [User guide (Chinese)](docs/knowledge_user/README.md) · [Video (Chinese)](https://www.bilibili.com/video/BV1r4Ks6pEn5) · [简体中文](README.md)
 
-## Features
+</div>
 
-- Apply / restore a true stretched resolution in one click.
-- The default disable-monitor route supports auto stretch: it identifies the actual CN or Global game process and restores the Monitor devices and original desktop mode after the game exits.
-- NVIDIA / AMD driver-mode management, common 4:3 presets, and custom resolutions.
-- Enabling auto stretch automatically checks and repairs every detected game config; there is no separate config-fix step.
-- Per-resolution global hotkeys in the Manual view of the disable-monitor route.
-- 16:9-to-4:3 conversion and bidirectional CS2 / VALORANT mouse-sensitivity conversion.
-- On-screen notifications, system tray, start-on-boot, and minimize-to-tray.
-- Separate config paths for CN (Tencent) and Global (Riot) servers.
-- A Windows performance page for Game Mode, controller-launched Game Bar, background capture, and the High Performance power plan.
+<p align="center">
+  <img src="docs/images/readme-stretch.svg" width="860" alt="Left: a perfect circle on a native 1920×1080 16:9 screen. Right: a 1440×1080 4:3 image stretched horizontally by the GPU to fill the same 16:9 screen, turning the circle into a wide ellipse with no black bars">
+</p>
 
-## Download & Run
+> [!NOTE]
+> ValStretch is free. It needs no account, has no cloud service or telemetry, and does everything on your PC. Beware of paid repackaged copies.
 
-1. Download `valstretch-<version>-windows-x64.zip` from the official release channel.
-2. Extract it and run `valstretch.exe`.
-3. On first launch, read and accept the notice.
-4. Follow the on-screen prompts to pick your VALORANT install or config directory, or use "Auto-detect".
+## What is 4:3 stretched?
 
-Releases also ship a `SHA256SUMS.txt`. To verify file integrity in PowerShell:
+A 16:9 monitor usually runs at `1920×1080`. With 4:3 stretched, the game renders at a 4:3 resolution such as `1440×1080`, and the GPU **stretches it horizontally** to fill the whole screen: no black bars, and players and objects look wider. The trade-off is a narrower horizontal field of view and a distorted aspect ratio.
 
-```powershell
-Get-FileHash .\valstretch.exe -Algorithm SHA256
+Doing this by hand means creating a resolution in the GPU driver, editing the game config, switching the desktop resolution, and undoing all of it afterwards. ValStretch turns that into a single switch:
+
+| Step | What ValStretch does |
+| --- | --- |
+| Resolution | Creates the 4:3 mode in the NVIDIA / AMD driver, or reuses an identical mode the driver already has |
+| Game config | Finds the `GameUserSettings.ini` that Global or CN VALORANT actually uses and sets the display options from the Auto page (default: **Borderless fullscreen** + **Fill**). Turn off **Allow cfg modification** to skip this |
+| Game starts | Once the game window is ready, temporarily disables the Monitor devices and switches through the `1280×882` guide mode to your chosen 4:3 target |
+| Game exits | Re-enables the Monitor devices from this session and restores the desktop resolution and refresh rate you had before |
+| GPU scaling | Reads and writes the driver directly from Advanced settings: NVIDIA **Full-screen + GPU**, AMD **Full panel + GPU scaling** |
+
+```text
+Start VALORANT → wait for game window → disable Monitor → 1280×882 guide → 4:3 target → stretched
+Quit VALORANT  → re-enable Monitor → restore desktop resolution → wait for next game
 ```
 
-## How to Use
+## Interface
 
-### Recommended: Disable-monitor Route (Default)
+<p align="center">
+  <a href="docs/images/readme-auto-en.png"><img src="docs/images/readme-auto-en.png" height="360" alt="Auto mode in dark theme: waiting for VALORANT with a 1440×1080 target"></a>
+  &nbsp;
+  <a href="docs/images/readme-manual-en.png"><img src="docs/images/readme-manual-en.png" height="360" alt="Manual mode in light theme: 1440×1080 active with Ctrl+F1 assigned"></a>
+</p>
+<p align="center"><sub>Auto (dark) and Manual (light) · rendered offscreen with sample data · select an image for the full-size view</sub></p>
 
-1. Keep the default "Disable-monitor route" under Advanced Settings. Click "Auto-detect", or configure the CN and Global install/config directories separately. Auto mode does not require you to select the server for each game session.
-2. Add the final mode under "Pre-create resolutions" in the Auto view. `1440x1080` or `1920x1440` is recommended. If an exact matching driver mode already exists, ValStretch registers and reuses it.
-3. Click "Set target" beside the desired entry under "Available resolutions". `1280x882` is the guide mode used by the automatic sequence and cannot be selected as the final target.
-4. Adjust the guide-resolution delay when needed. `3000-5000ms` is recommended so the game window has time to finish adopting the guide mode.
-5. Turn on "Auto stretch". ValStretch first repairs the detected configs, then identifies CN or Global from the launched process path, applies the guide and target modes, and restores the Monitor devices and original desktop mode when the game exits.
+## Quick start
 
-If a config file is read-only, auto stretch stops and reports the exact path and cause. Close the game, clear the file's "Read-only" attribute in Windows Properties, and enable auto stretch again. There is no separate config-fix button to click.
+Before you begin: you need Windows 10 / 11 x64, and **your primary display must be driven directly by an NVIDIA or AMD GPU**. On a laptop, running the game on the discrete GPU is not enough; the built-in panel must be wired to it (MUX / dGPU-only mode).
 
-If ValStretch reports that the `[/Script/ShooterGame.ShooterGameUserSettings]` section is missing, do not add the section manually. Fully exit VALORANT and Riot Client, then rename the reported `GameUserSettings.ini` to `GameUserSettings.ini.broken` as a backup. Start VALORANT for the affected region once, enter the main menu, save any game setting, and exit normally. After the game regenerates the complete config, enable auto stretch again.
+1. **Download and run.** Get `valstretch-<version>-windows-x64.zip` from [Releases](https://github.com/ZyphrZero/ValStretch/releases), extract the whole archive, run `valstretch.exe`, and accept the first-launch notice. No installer; don't run it from inside the archive viewer.
+2. **Set GPU scaling.** In **Advanced settings**, choose **Full-screen** + **GPU** for NVIDIA, or **Full panel** with **GPU scaling** on for AMD (leave **Integer scaling** off). This is what makes the 4:3 image fill the screen without black bars.
+3. **Create and pick a target.** On the **Auto** page, tick a preset under **Preset modes** that suits your display (see below) and click **Create resolutions**. Then click **Set target** on that entry in the mode list; it will show **Auto target**.
+4. **Turn on auto stretch.** Enable **Monitor auto stretch**. Once the status says it is waiting for the game, launch VALORANT. This method needs administrator rights: if Windows shows a UAC prompt, choose **Yes**, then turn the switch on again after ValStretch restarts elevated.
 
-### Manual Use
+After you quit the game, wait until the status returns to waiting; your monitors and desktop are then restored. See the [auto mode guide (Chinese)](docs/knowledge_user/02-auto-mode-quick-start.md) for every step and status message.
 
-In the Manual view, you can disable or enable the Monitor devices, apply a registered resolution, and explicitly restore the original resolution. If you enable auto stretch while a manual disable-monitor transaction is still active, ValStretch first tries to restore it. If recovery fails, return to Manual, click "Enable Monitor", confirm recovery succeeds, and try again.
+### Recommended resolutions
 
-The legacy config-file route remains available under Advanced Settings, but the disable-monitor route is the default and recommended workflow. The two routes have independent transaction and recovery behavior.
+| Native resolution | Recommended 4:3 target | Notes |
+| --- | --- | --- |
+| `1920×1080` | `1440×1080` | Same height, width 1920 → 1440 |
+| `2560×1440` | `1920×1440` | Same height, width 2560 → 1920 |
+| Lower 4:3 | `1280×960` | Softer image, lighter GPU load |
 
-The main window always uses the same application-drawn borderless title bar on Windows 10 and Windows 11. Drag the blank title-bar area to move the window; minimize and close remain available, and close still follows the "Minimize panel to tray on close" setting.
+New modes use your primary display's current refresh rate. `1280×882` is the guide mode used during auto switching and cannot be the final target.
 
-### Performance Optimization
+## More features
 
-Open the performance page from the title bar to read four current Windows states. Toggling a switch immediately synchronizes the corresponding Windows setting in a background task and verifies it. ValStretch changes only the current user's Game Mode settings, the controller entry for Game Bar, Game DVR/background capture, and the active power plan. "Disable controller-launched Game Bar" does not uninstall Game Bar or block `Win+G`.
+| Use case | How |
+| --- | --- |
+| Switch on your own schedule | [Manual mode](docs/knowledge_user/03-manual-mode.md): disable monitors → apply `1280×882` and enter the game → set borderless + Fill → apply your target. When done, click **Restore original** and enable the monitors |
+| Switch from inside the game | Bind a global hotkey to any mode on the Manual page; it works while the game has focus and is unregistered when you return to Auto. [Resolutions and hotkeys](docs/knowledge_user/04-resolutions-and-hotkeys.md) |
+| Resolutions beyond the presets | Tick **Custom**, enter width, height, and refresh rate, then create it |
+| Play on both CN and Global | Each region keeps its own directory. Auto mode identifies the region from the running game; if the evidence is unclear, it skips the config edit instead of guessing |
+| Convert mouse sensitivity | [Advanced settings](docs/knowledge_user/05-advanced-settings.md#4-鼠标灵敏度换算) converts 16:9 → 4:3 (× 0.75) and CS2 ↔ VALORANT both ways. It only calculates; nothing is written to the game |
+| Run in the background | Tray icon, launch at startup, close to tray, and configurable on-screen notifications |
+| Windows game settings | The [performance page](docs/knowledge_user/11-performance-optimization.md) toggles Game Mode, the controller Game Bar shortcut, background recording, and the High performance power plan; each change is written immediately and read back |
+| Languages | 简体中文, 繁體中文 (Taiwan / Hong Kong), English, 日本語, 한국어, Русский |
 
-Each switch is the target state for its Windows feature. ValStretch writes and verifies that target immediately; it does not save or restore original performance settings and does not create `performance-optimization.json`. If a write or verification partially fails, already written items are not rolled back. Resolve the reported registry, policy, security-software, or power-plan issue, refresh the page, and toggle the affected switch again. Turning off the high-performance switch selects Windows' built-in Balanced plan.
+## Before you use it
 
-### Disable-monitor Route Hotkeys
+> [!WARNING]
+> - Stretching widens the image and narrows your horizontal field of view; UI and crosshair areas look different too. If you're happy with native 16:9, you don't need this.
+> - No third-party tool can guarantee your account is risk-free. Decide for yourself whether to use it.
+> - The default method temporarily disables Windows Monitor devices and needs administrator rights. On laptops, brightness control may stop working while they are disabled.
+> - NVIDIA requires the driver's Control Panel component or the NVIDIA App (either one); AMD requires AMD Software. Virtual displays, streaming display drivers, or panels driven by integrated graphics may prevent ValStretch from identifying the primary display.
+>
+> See [before you start (Chinese)](docs/knowledge_user/01-before-you-start.md).
 
-Click the keyboard icon beside a resolution under "Available resolutions", press the desired shortcut, and save it. Supported primary keys include `A-Z`, `0-9`, `F1-F24`, and common punctuation, with optional `Ctrl`, `Alt`, `Shift`, or `Win` modifiers. Letters follow the current keyboard layout; digits, function keys, and punctuation follow their physical main-keyboard positions. An unmodified single key becomes a system-wide hotkey and may prevent other applications from receiving it.
+## Recovery and troubleshooting
 
-Hotkeys are active only while ValStretch is running, the disable-monitor route is selected, and the Manual view is open. Switching to Auto unregisters them. They still work while the window is minimized, hidden in the tray, or VALORANT is in the foreground. A hotkey changes only the primary display's resolution, color depth, and refresh rate, while retaining the snapshot needed by "Restore original resolution". It does not edit VALORANT config files or change NVIDIA scaling settings.
+> [!IMPORTANT]
+> **Before upgrading, quit the game and confirm your monitors and desktop are back to normal, then replace the program.** Manual mode does not restore automatically: click **Restore original** and enable the monitors you disabled before you finish. If recovery fails, keep the recovery files; don't delete anything in `%APPDATA%\valstretch` to dismiss the warning. [Recovery guide (Chinese)](docs/knowledge_user/06-recovery-and-safety.md)
 
-## Notice
+<details>
+<summary><strong>Still seeing black bars?</strong></summary>
 
-### Background
+1. In VALORANT, use **Borderless fullscreen** with **Fill** enabled.
+2. In Advanced settings, use **Full-screen** + **GPU** for NVIDIA, or **Full panel** + **GPU scaling** for AMD.
+3. If NVIDIA still shows bars, turn on **Override NVIDIA scaling while gaming**; if that doesn't help, check the aspect-ratio setting in your monitor's OSD.
 
-The 16:9 vs 4:3 debate has been done to death in community videos and threads. Stretched comes with UI crosshair misalignment, cropped visuals, and so on — not going to rehash it here. Players who didn't come from CS generally shouldn't bother.
+AMD users should read the [AMD guide (Chinese)](docs/knowledge_user/10-amd-guide.md). More symptoms are covered in [troubleshooting (Chinese)](docs/knowledge_user/07-troubleshooting.md#12-已经切换分辨率但仍然有黑边).
 
-If you're used to native 16:9 and care about account safety, just stick with native. Nobody's forcing you to switch, and nobody's begging you to use this tool. Save the broken-record takes — "isn't this just editing a file? people got 10-year bans for less", "practice your aim instead of changing ratios" — the kind of zero-thought filler. Use it or don't.
+</details>
 
-### Risk
+<details>
+<summary><strong>Auto mode isn't doing anything?</strong></summary>
 
-On the risk of editing config files: if you're scared, don't use it; if you use it, don't be scared. If you get banned, don't come to me — treat it as a false positive and move on.
+Check that your target shows **Auto target**, that the switch is waiting for the game, and that the game window has actually opened. A missing config directory or a read-only config file only affects the config edit; it does not stop the monitor switch. A failed game session isn't retried, so fix the reported cause and restart the game. [Troubleshooting (Chinese)](docs/knowledge_user/07-troubleshooting.md#5-自动拉伸无法开启)
 
-Every operation is local to your PC. Depending on the selected route, ValStretch performs the same categories of action you would do manually: edit game configuration, manage GPU display modes, and switch Windows display modes. Understand the selected route and its recovery behavior before using it.
+</details>
 
-### About the Project
+<details>
+<summary><strong>How do I verify a download or report a problem?</strong></summary>
 
-This project exists purely for personal need. I like the 4:3 ratio, so I built the tool. If the logic looks simple to you, just write your own — no need to use this little project.
+From the extracted folder, run `Get-FileHash .\valstretch.exe -Algorithm SHA256` and compare the result with the exe entry in the release's `SHA256SUMS.txt`.
 
-### Commitments
+To report a problem, click **Export diagnostics** below the run log in Advanced settings, and include when it happened and the steps you took. Reports are never uploaded automatically, but they contain hardware identifiers and application paths, so review them before sharing publicly. [Reporting checklist (Chinese)](docs/knowledge_user/07-troubleshooting.md#33-提交问题反馈时提供什么)
 
-The tool is free, cloud-free, account-free, and telemetry-free — fully local.
+</details>
 
-The project is closed-source for now; whether it goes open-source later is to be determined.
+## Build from source
 
-## FAQ
+On Windows x64 with stable Rust (MSVC toolchain) and the Windows SDK, run this from the repository root:
 
-### Still seeing black bars?
+```powershell
+cargo build --locked --release --bin valstretch
+```
 
-First make sure the target resolution is a mode your monitor and GPU support, e.g. `1440x1080`, `1280x960`, or `1920x1440`.
+The executable is written to `target\release\valstretch.exe`.
 
-If black bars still appear, enable the NVIDIA scaling override option under "Advanced settings" in ValStretch. This option reads and writes the NVIDIA driver setting directly, so it stays in sync with NVIDIA Control Panel / NVIDIA App, and remains unchanged when the game or ValStretch exits.
+## Documentation
 
-If black bars remain after enabling the override, check that the scaling mode in NVIDIA Control Panel or NVIDIA App is set to "Full", and also check your monitor's OSD scaling settings.
-
-### Auto mode not responding?
-
-Check these:
-
-- At least one server directory is shown as detected. The Auto view has no manual server selector; the launched process path determines the server.
-- A target resolution was created and explicitly selected with "Set target". `1280x882` cannot be the target.
-- The game process and its window actually launched, and antivirus/security software is not blocking ValStretch.
-- The config file is not marked read-only. The error notification and log include the exact failing path.
-- No manual Monitor or original-resolution transaction is still waiting to be restored.
-
-After an application failure for a specific game PID, ValStretch does not retry that PID because repeated mode switches would cause flicker. Follow the reported error, fully exit VALORANT, and launch it again.
-
-### Why does it report a read-only config file?
-
-The Windows "Read-only" attribute prevents the atomic config update. Close the game, locate `GameUserSettings.ini` using the full path in the error, clear "Read-only" in the file's Properties, and enable auto stretch again. ValStretch does not silently skip the file or misreport the write failure as a directory-detection failure.
-
-### Do I need to manually restore before closing the tool?
-
-Auto mode attempts to restore the Monitor devices disabled by the current cycle and the complete original desktop mode when the game exits, auto stretch is disabled, or ValStretch closes.
-
-Manual mode is different: closing the app attempts to re-enable the Monitor devices disabled by the manual transaction, but it does not automatically clear or restore the manual desktop-mode snapshot. Before finishing, click "Restore original resolution" and, if needed, "Enable Monitor".
+- [User guide (Chinese)](docs/knowledge_user/README.md): setup, auto and manual modes, advanced settings, recovery, troubleshooting, and FAQ
+- [Developer guide (Chinese)](docs/knowledge_base/README.md): architecture, modules, build, test, and release
+- [Contributing guide (Chinese)](CONTRIBUTING.md): bug reports, development setup, coding rules, commit messages, and pull requests
+- Videos (Chinese): [walkthrough](https://www.bilibili.com/video/BV1r4Ks6pEn5) · [how stretching works](https://www.bilibili.com/video/BV1d6NR6wECk)
