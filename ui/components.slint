@@ -99,7 +99,7 @@ export component Tips inherits Rectangle {
     in property <length> popup-x: 0px;
     in property <length> popup-width: 320px;
     in property <length> anchor-height: 20px;
-    // 提示卡固定高度（软渲染下不依赖自适应）；文字较长的使用点可调高，默认 64px。
+    // 提示卡最小高度，默认 64px。正文按 popup-width 换行后放不下时，TipsOverlay 会按正文实际高度增高。
     in property <length> popup-height: 64px;
     property <bool> hovered: touch.has-hover;
 
@@ -163,10 +163,15 @@ export component Tips inherits Rectangle {
 }
 
 export component TipsOverlay inherits Rectangle {
+    // 正文换行后完整显示所需的卡片高度：上下 padding(16) + 标题行(16) + 间距(2) = 34px。
+    // 与 Toast 一样先给正文明确宽度，再用其 preferred-height 计算，避免按单行宽度测量。
+    out property <length> required-height: body-text.preferred-height + 34px;
+
     x: TipsOverlayState.popup-x;
     y: TipsOverlayState.popup-y;
     width: TipsOverlayState.popup-width;
-    height: TipsOverlayState.popup-height;
+    // popup-height 只是下限：长文本、窄窗口或其他语言换行更多时自动增高，不截断。
+    height: max(TipsOverlayState.popup-height, root.required-height);
     visible: TipsOverlayState.visible;
     opacity: TipsOverlayState.visible ? 1.0 : 0.0;
     z: 100000;
@@ -194,6 +199,8 @@ export component TipsOverlay inherits Rectangle {
         }
 
         VerticalLayout {
+            // 卡片宽度减去左右 padding(16)、图标(20) 和间距(8)，与实际排版宽度一致。
+            width: max(0px, root.width - 44px);
             spacing: 2px;
             horizontal-stretch: 1;
 
@@ -206,9 +213,8 @@ export component TipsOverlay inherits Rectangle {
                 font-family: Theme.font-family;
                 vertical-alignment: center;
             }
-            Text {
-                // 34px = 上下 padding(16) + 标题行(16) + 间距(2)
-                height: TipsOverlayState.popup-height - 34px;
+            // 不设固定高度：由布局填满标题下方剩余空间，preferred-height 只取决于正文和宽度。
+            body-text := Text {
                 text: TipsOverlayState.text;
                 color: Theme.text-muted;
                 font-size: Theme.fs-tiny;

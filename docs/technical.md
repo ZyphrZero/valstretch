@@ -117,7 +117,7 @@ valstretch/
 
 `ui/components.slint::Tips` 只绘制问号触发器，并在悬浮时通过 `absolute-position` 把窗口坐标、标题、正文和卡片尺寸发布到 `TipsOverlayState`。提示卡不在各个页面、布局行或重复列表中就地绘制，因为 Slint 的 `z` 只在当前父级的 stacking context 内生效，局部提高 `z` 仍可能被后声明的兄弟区域覆盖。
 
-`ui/app-window.slint::AppWindow` 在所有页面和 `Dialog` 之后只声明一个 `TipsOverlay`。该组件是 Tips 卡片的唯一绘制面，使用窗口坐标和根级最高层级，因此所有使用点具有一致的覆盖行为。新增 Tips 时只配置触发器的文案、`popup-x`、`popup-width` 和必要的 `popup-height`；禁止复制提示卡、添加页面级局部 `z` 修补或改用原生 `PopupWindow`。不要给 `absolute-position` 添加 `changed` 监听：当前已验证的 Slint 路径会在 change tracker 读取窗口位置与解析 item geometry 之间形成属性递归；触发器应在 hover 开始时读取当前窗口坐标。`src/lib.rs::ui_contract_tests::tips_use_one_window_level_overlay_above_every_sibling` 锁定唯一 overlay、窗口坐标、层级关系和这项运行时约束。
+`ui/app-window.slint::AppWindow` 在所有页面和 `Dialog` 之后只声明一个 `TipsOverlay`。该组件是 Tips 卡片的唯一绘制面，使用窗口坐标和根级最高层级，因此所有使用点具有一致的覆盖行为。新增 Tips 时只配置触发器的文案、`popup-x`、`popup-width` 和必要的最小 `popup-height`（卡片会按正文实际换行高度自动增高）；禁止复制提示卡、添加页面级局部 `z` 修补或改用原生 `PopupWindow`。不要给 `absolute-position` 添加 `changed` 监听：当前已验证的 Slint 路径会在 change tracker 读取窗口位置与解析 item geometry 之间形成属性递归；触发器应在 hover 开始时读取当前窗口坐标。`src/lib.rs::ui_contract_tests::tips_use_one_window_level_overlay_above_every_sibling` 锁定唯一 overlay、窗口坐标、层级关系和这项运行时约束。
 
 Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回后由 Rust 安装，但部分依赖隐式文本尺寸的绑定会在构造期间先求值。`t()` / `ta()` 因此必须依赖初始为 `false` 的 `translations-ready`；`src/main.rs` 安装 `on_translate` handler 后立即把它设为 `true`，统一使全部翻译绑定重新求值。不能删除这道初始化屏障，否则高级设置中的 `AdvancedSectionLabel` / `AdvancedHintText` 等组件可能缓存空文本，只剩控件和分隔线。
 

@@ -2162,6 +2162,22 @@ mod ui_contract_tests {
         assert!(overlay_component.contains("visible: TipsOverlayState.visible;"));
         assert!(overlay_component.contains("text: TipsOverlayState.title;"));
         assert!(overlay_component.contains("text: TipsOverlayState.text;"));
+        // popup-height 只是下限：正文按实际宽度换行后高度不够时卡片必须增高，不能截断。
+        assert!(overlay_component
+            .contains("out property <length> required-height: body-text.preferred-height + 34px;"));
+        assert!(overlay_component
+            .contains("height: max(TipsOverlayState.popup-height, root.required-height);"));
+        assert!(overlay_component.contains("width: max(0px, root.width - 44px);"));
+        let body = overlay_component
+            .split_once("body-text := Text {")
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0;
+        assert!(body.contains("wrap: word-wrap;"));
+        assert!(!body.contains("height:"));
+        assert!(!body.contains("overflow: elide;"));
 
         assert_eq!(APP_WINDOW.matches("TipsOverlay {").count(), 1);
         let last_dialog = APP_WINDOW.rfind(": Dialog {").unwrap();

@@ -172,7 +172,7 @@ flowchart LR
 - 所有页面和 Dialog 之后只声明一个 `TipsOverlay`。
 - 新增使用点只配置内容和 popup 几何。
 - 灵敏度解释等长文案必须给出足够的 popup 高度，并在目标语言下检查完整显示。
-- `popup-x` 以触发器的绝对位置计算，`popup-width` 覆盖可读正文所需的设置行或统一容器宽度；固定高度按标题和正文的实际行数收紧，不用过大的高度在标题和正文之间留白。长文本通过换行和足够宽度完整显示，不依赖截断。
+- `popup-x` 以触发器的绝对位置计算，`popup-width` 覆盖可读正文所需的设置行或统一容器宽度。`popup-height` 只是最小高度：`TipsOverlay` 按正文在实际宽度下换行后的 `preferred-height` 计算 `required-height`，取两者较大值，因此长文本、窄窗口和其他语言换行更多时卡片自动增高，不会截断。不要用过大的 `popup-height` 在标题和正文之间留白。
 - 问号图标紧邻它说明的标签或控件。标签使用 `horizontal-stretch` 时，不能把 Tips 推到列末或两个控件之间；需要占满剩余空间时，让标签和 Tips 先按内容宽度排列，再用独立的弹性空白项填充。
 - 禁止复制提示卡、添加页面级局部 z 修补或改回原生 `PopupWindow`。
 - 不要监听 `absolute-position.changed`；当前已验证的 Slint 路径会在 change tracker 读取窗口位置与解析 item geometry 之间形成属性递归。
