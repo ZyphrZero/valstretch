@@ -152,3 +152,7 @@ cargo build --locked --release --bin valstretch
 
 - 允许自由使用、修改和再分发；分发二进制程序或修改版本时，必须遵守 GPL-3.0-only，保留原作者版权声明与协议文本，并以相同协议公开对应完整源码。
 - 界面嵌入字体 `Plus Jakarta Sans` 与 `JetBrains Mono` 分别遵循各自的 SIL Open Font License 1.1（OFL-1.1）。
+
+## 友情链接
+
+- [**LINUX DO**](https://linux.do/) — 新的理想型社区，真诚、友善、团结、专业，欢迎一起交流 Linux、开源项目与开发技术。
