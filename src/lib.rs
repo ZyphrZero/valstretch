@@ -438,12 +438,27 @@ mod ui_contract_tests {
     }
 
     #[test]
-    fn about_page_exposes_project_repository_link() {
-        assert!(APP_WINDOW.contains("root.t(\"about.project_url\")"));
-        assert!(APP_WINDOW.contains("github.com/ZyphrZero/ValStretch"));
-        assert!(APP_WINDOW.contains(
-            "clicked => { root.open-url(\"https://github.com/ZyphrZero/ValStretch\"); }"
-        ));
+    fn settings_support_row_and_about_page_link_to_the_project_repository() {
+        assert!(APP_WINDOW.contains("repository-url: \"https://github.com/ZyphrZero/ValStretch\";"));
+        let support_row = APP_WINDOW
+            .split_once("support-actions := HorizontalLayout {")
+            .unwrap()
+            .1
+            .split_once("AdvancedHintText {")
+            .unwrap()
+            .0;
+        let (before_donate, donate) = support_row.split_once("AdvancedDonateButton {").unwrap();
+        let open_repository = "clicked => { root.open-url(root.repository-url); }";
+        assert!(before_donate.contains("text: root.t(\"advanced.source_repository\");"));
+        assert!(before_donate.contains(open_repository));
+        assert!(!support_row.contains("text: root.repository-url;"));
+        assert!(donate.contains("root.donation-visible = true;"));
+        let about = APP_WINDOW
+            .split_once("if root.about-visible: Dialog")
+            .unwrap()
+            .1;
+        assert!(about.contains("root.t(\"about.project_url\")"));
+        assert!(about.contains(open_repository));
         assert!(ZH_CN.contains("project_url = \"项目地址\""));
         assert!(EN.contains("project_url = \"Project URL\""));
     }

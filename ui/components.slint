@@ -265,6 +265,7 @@ export component Dialog inherits Rectangle {
 // 主操作按钮：支持 primary / default 两种风格 + 悬停 / 按下 / 禁用态。
 export component ActionButton inherits Rectangle {
     in property <string> text;
+    out property <length> label-preferred-width: button-label.preferred-width;
     in property <string> icon;                 // 可选：Segoe Fluent Icons 字形
     in property <string> kind: "default";      // "primary" | "default"
     in property <bool> enabled: true;
@@ -311,7 +312,7 @@ export component ActionButton inherits Rectangle {
                 : (root.is-primary ? Theme.accent-text : Theme.text-secondary);
             vertical-alignment: center;
         }
-        Text {
+        button-label := Text {
             text: root.text;
             color: !root.enabled ? Theme.text-muted
                 : (root.is-primary ? Theme.accent-text : Theme.text-primary);

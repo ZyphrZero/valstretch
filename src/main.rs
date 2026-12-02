@@ -5210,6 +5210,60 @@ mod icon_button_software_renderer_tests {
     }
 
     #[test]
+    fn settings_repository_button_is_clickable_left_of_donate() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::{LogicalPosition, LogicalSize, Model};
+        use std::cell::RefCell;
+        use vs::i18n::{self, Language};
+
+        slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        let ui = super::AppWindow::new().unwrap();
+        ui.on_translate(|language, key, args| {
+            let values = args.iter().collect::<Vec<_>>();
+            i18n::tr(Language::from_index(language), &key, &values).into()
+        });
+        ui.set_translations_ready(true);
+        let requested = Rc::new(RefCell::new(None));
+        let received = requested.clone();
+        ui.on_open_url(move |url| *received.borrow_mut() = Some(url));
+        ui.show().unwrap();
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
+        window.set_size(LogicalSize::new(424., 500.));
+        let click = |left, top| {
+            let position = LogicalPosition::new(left, top);
+            let button = PointerEventButton::Left;
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        window.take_snapshot().unwrap();
+        click(315., 17.);
+        slint::platform::update_timers_and_animations();
+        window.take_snapshot().unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        slint::platform::update_timers_and_animations();
+        for (index, language) in Language::ALL.iter().enumerate() {
+            ui.set_language(index as i32);
+            for scale_factor in [1.0, 1.25, 2.0] {
+                window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+                for width in [400., 424.] {
+                    window.set_size(LogicalSize::new(width, 500.));
+                    window.take_snapshot().unwrap();
+                    click(width - 180., 75.);
+                    assert_eq!(
+                        requested.borrow_mut().take().as_deref(),
+                        Some("https://github.com/ZyphrZero/ValStretch"),
+                        "repository button was not clickable in {language:?} at {width}px and {scale_factor}x scale"
+                    );
+                    click(width - 80., 75.);
+                    assert!(ui.get_donation_visible());
+                    ui.set_donation_visible(false);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn software_renderer_animates_spinner_and_preserves_transparent_snapshot_alpha() {
         slint::platform::set_platform(Box::new(TestPlatform))
             .expect("software renderer test platform must be installed exactly once");
