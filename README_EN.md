@@ -1,3 +1,5 @@
+<p align="right"><a href="README.md">简体中文</a> / <strong>English</strong></p>
+
 <div align="center">
 
 <img src="assets/logo/valorant.svg" width="88" alt="ValStretch icon">
@@ -14,7 +16,7 @@ Switches to a stretched 4:3 resolution when the game starts and restores your de
 <img src="https://img.shields.io/badge/Free-local%20only%20%C2%B7%20no%20telemetry-2ea44f?style=flat-square" alt="Free: local only, no telemetry">
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-8250df?style=flat-square" alt="License: GPL-3.0-only"></a>
 
-**[Download](https://github.com/ZyphrZero/ValStretch/releases)** · [Quick start](#quick-start) · [User guide (Chinese)](docs/knowledge_user/README.md) · [Video (Chinese)](https://www.bilibili.com/video/BV1r4Ks6pEn5) · [简体中文](README.md)
+**[Download](https://github.com/ZyphrZero/ValStretch/releases)** · [Quick start](#quick-start) · [User guide (Chinese)](docs/knowledge_user/README.md) · [Video (Chinese)](https://www.bilibili.com/video/BV1r4Ks6pEn5) · QQ Group (Chinese) `941984012`
 
 </div>
 

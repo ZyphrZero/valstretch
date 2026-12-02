@@ -1,3 +1,5 @@
+<p align="right"><strong>简体中文</strong> / <a href="README_EN.md">English</a></p>
+
 <div align="center">
 
 <img src="assets/logo/valorant.svg" width="88" alt="ValStretch 图标">
@@ -14,7 +16,7 @@
 <img src="https://img.shields.io/badge/%E5%85%8D%E8%B4%B9-%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C%20%C2%B7%20%E6%97%A0%E9%81%A5%E6%B5%8B-2ea44f?style=flat-square" alt="免费：本地运行 · 无遥测">
 <a href="LICENSE"><img src="https://img.shields.io/badge/%E5%8D%8F%E8%AE%AE-GPL--3.0-8250df?style=flat-square" alt="协议：GPL-3.0-only"></a>
 
-**[下载](https://github.com/ZyphrZero/ValStretch/releases)** · [快速上手](#快速上手) · [用户手册](docs/knowledge_user/README.md) · [视频教程](https://www.bilibili.com/video/BV1r4Ks6pEn5) · [English](README_EN.md)
+**[下载](https://github.com/ZyphrZero/ValStretch/releases)** · [快速上手](#快速上手) · [用户手册](docs/knowledge_user/README.md) · [视频教程](https://www.bilibili.com/video/BV1r4Ks6pEn5) · QQ 群 `941984012`
 
 </div>
 
