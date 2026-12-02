@@ -2,7 +2,7 @@
 
 > 实现模块：`src/performance.rs`
 >
-> UI 桥接：`src/main.rs`、`ui/app-window.slint`
+> UI 桥接：`src/app/settings_panel.rs`、`ui/app-window.slint`
 
 本页记录性能优化页的系统边界、即时写入状态模型和失败处理规则。该功能只管理四组可读取、可复检的 Windows 设置，不代表通用的“游戏加速器”。性能优化不保存原始设置，不创建或读取 `performance-optimization.json`，也没有恢复事务。
 
@@ -84,7 +84,7 @@ Windows 本身已经处于目标状态时，状态文字如实显示该状态；
 5. 失败提示是否包含根因、对象和刷新后再次拨动开关的指引。
 6. Slint 的 `selected`、`active` 是否仍分离且不被当成持久状态。
 7. 所有系统操作是否仍在后台线程。
-8. `src/lib.rs` 的 UI 契约测试是否同步。
+8. `src/ui_contract_tests.rs` 的 UI 契约测试是否同步。
 9. 用户文档是否准确描述 Game Bar 和 `Win+G` 的边界。
 
 ## 7. 测试矩阵

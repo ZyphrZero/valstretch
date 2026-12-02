@@ -9,9 +9,9 @@ ValStretch 的 GUI 不是在 Rust 中手写控件树。真相来源是：
 | [`ui/app-window.slint`](../../ui/app-window.slint) | `AppWindow`、页面、对话框、ToastWindow 和根级 overlay |
 | [`ui/components.slint`](../../ui/components.slint) | 共享按钮、输入、选择器、开关、Tips 等组件 |
 | [`ui/theme.slint`](../../ui/theme.slint) | 明暗主题颜色和共享视觉常量 |
-| [`src/main.rs`](../../src/main.rs) | 属性初始化、callback 实现、异步任务和窗口系统集成 |
+| [`src/app/`](../../src/app/) | 属性初始化、callback 实现、异步任务和窗口系统集成 |
 
-`build.rs` 调用 `slint_build::compile("ui/app-window.slint")`。生成的 Rust 类型由 `slint::include_modules!()` 引入，不能手工编辑生成文件。
+`build.rs` 调用 `slint_build::compile_with_config("ui/app-window.slint", CompilerConfiguration::new().with_edition((1, 19)))`。生成的 Rust 类型由 `slint::include_modules!()` 引入，不能手工编辑生成文件。
 
 ### 更新 README 预览图
 
@@ -21,12 +21,10 @@ ValStretch 的 GUI 不是在 Rust 中手写控件树。真相来源是：
 
 `AppWindow` 暴露的属性可按所有权分组理解。
 
-### 配置与路线
+### 配置与视图
 
 - `config-root`、`config-root-cn`、`config-root-intl`
-- `config-region`、`manual-config-region`
-- `target-width`、`target-height`
-- `resolution-route`
+- `config-region`
 - `mode`、`auto-mode`
 
 ### Monitor 自动
@@ -61,8 +59,6 @@ ValStretch 的 GUI 不是在 Rust 中手写控件树。真相来源是：
 
 Slint callback 只表达用户意图，例如：
 
-- `apply-config()` / `restore-config()`
-- `resolution-route-changed(int)`
 - `create-driver-modes(...)`
 - `switch-driver-mode(string)`
 - `delete-driver-mode(string, bool)`
@@ -92,7 +88,7 @@ Rust callback 实现应：
 - 内容容器高度等于 `content-height`。
 - `mouse-drag-pan-enabled = false`，避免排序手柄的拖拽被 ScrollView 平移手势抢走。
 
-排序指针要转换到滚动内容坐标，并在靠近上下边缘时由 16ms Timer 调整 `content-y`、同步重算目标行。只用源行局部 `mouse-y` 会在滚动后把目标算错，也无法把一行拖到当前可视区之外。相关契约由 `driver_mode_drag_can_cross_scroll_view_regions` 等 `lib.rs` 测试锁定。
+排序指针要转换到滚动内容坐标，并在靠近上下边缘时由 16ms Timer 调整 `content-y`、同步重算目标行。只用源行局部 `mouse-y` 会在滚动后把目标算错，也无法把一行拖到当前可视区之外。相关契约由 `driver_mode_drag_can_cross_scroll_view_regions` 等 `ui_contract_tests.rs` 测试锁定。
 
 ### 灵敏度换算控件合同
 
@@ -118,7 +114,7 @@ features = [
 
 `build.rs` 以 `CompilerConfiguration::with_edition((1, 19))` 编译 `.slint`，`slint!` 测试宏也声明 `#[edition = "1.19"]`。升级 Slint 时先阅读新版本的 edition 行为变化，再决定是否提升 edition。
 
-禁止启用 femtovg、Skia、wgpu 或其他 GPU renderer。`i-slint-backend-winit` 的 Windows 直接依赖不是重复依赖：`main.rs` 需要 backend builder 的 window attributes hook，在 Toast HWND 创建时设置不激活和跳过任务栏。
+禁止启用 femtovg、Skia、wgpu 或其他 GPU renderer。`i-slint-backend-winit` 的 Windows 直接依赖不是重复依赖：`app/window.rs` 需要 backend builder 的 window attributes hook，在 Toast HWND 创建时设置不激活和跳过任务栏。
 
 软件 renderer 下需要特别关注：
 
@@ -177,7 +173,7 @@ flowchart LR
 - 禁止复制提示卡、添加页面级局部 z 修补或改回原生 `PopupWindow`。
 - 不要监听 `absolute-position.changed`；当前已验证的 Slint 路径会在 change tracker 读取窗口位置与解析 item geometry 之间形成属性递归。
 
-`lib.rs::ui_contract_tests::tips_use_one_window_level_overlay_above_every_sibling` 锁定该结构。
+`ui_contract_tests::tips_use_one_window_level_overlay_above_every_sibling` 锁定该结构。
 
 ## 8. 主题切换
 
@@ -193,7 +189,7 @@ flowchart LR
 
 Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`。Slint 精确锁定版本（当前 `1.19.1`），透明窗口 `take_snapshot()` 丢失 alpha 的问题自 `1.17.1` 起修复；不要降级到 `1.17.1` 以下，也不要重新用 `make_opaque()` 覆盖快照 alpha，否则会分别导致动画不可见或无边框圆角变成矩形。不要把交叉淡化改回逐帧 CPU alpha 蒙版。
 
-相关测试：[核心库契约](../../src/lib.rs) `theme_crossfade_is_brief_and_reuses_one_snapshot_at_120_fps` 锁定时长、Timer 间隔与单截图复用；[主程序测试](../../src/main.rs) `software_renderer_animates_spinner_and_preserves_transparent_snapshot_alpha` 用软件渲染器验证透明角和已绘制客户区的快照 alpha。
+相关测试：[UI 契约测试](../../src/ui_contract_tests.rs) `theme_crossfade_is_brief_and_reuses_one_snapshot_at_120_fps` 锁定时长、Timer 间隔与单截图复用；[主程序测试](../../src/app/tests.rs) `software_renderer_animates_spinner_and_preserves_transparent_snapshot_alpha` 用软件渲染器验证透明角和已绘制客户区的快照 alpha。
 
 ## 9. 性能优化页状态分层
 
@@ -202,7 +198,7 @@ Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`�
 - `selected`：用户刚拨动的即时写入目标值。
 - `active`：Windows 注册表或电源 API 的当前回读结果。
 
-开关只双向绑定 `selected`，拨动后通过 `set-performance-option` 在后台即时写入单个目标值。`main.rs::set_performance_status()` 按 Windows 回读结果同步 `active` 和 `selected`；绿色强调只表示当前目标已生效，不表示 ValStretch 管理了可恢复事务。写入失败不得自动回滚，必须刷新显示实际状态。
+开关只双向绑定 `selected`，拨动后通过 `set-performance-option` 在后台即时写入单个目标值。`app/settings_panel.rs::set_performance_status()` 按 Windows 回读结果同步 `active` 和 `selected`；绿色强调只表示当前目标已生效，不表示 ValStretch 管理了可恢复事务。写入失败不得自动回滚，必须刷新显示实际状态。
 
 页面不提供“应用所选”、快照状态或恢复按钮；每个开关就是独立写入入口。页面保持一个外层卡片和四个无框分隔行，不得在卡片内再嵌套卡片。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
 
@@ -210,7 +206,7 @@ Timer 内只能更新进度，禁止逐帧生成、复制或 `set` 新 `Image`�
 
 ### 主窗口
 
-主窗口永久使用应用内无边框标题栏：Slint 固定 `no-frame: true`，winit 创建 `ValStretch` HWND 时固定 `with_decorations(false)`，运行期不允许调用 `Window::set_decorations()`。应用内顶部栏始终显示标题、空白拖动区、最小化和关闭，同时保留返回、刷新、主题、性能优化、高级设置和关于等应用操作。旧开发版的 `borderless_window` 不属于当前设置 schema；包含它的旧文件会被严格拒绝，不会在加载时迁移或改写。
+主窗口永久使用应用内无边框标题栏：Slint 固定 `no-frame: true`，winit 创建 `ValStretch` HWND 时固定 `with_decorations(false)`，运行期不允许调用 `Window::set_decorations()`。应用内顶部栏始终显示标题、空白拖动区、最小化和关闭，同时保留返回、刷新、主题、性能优化、高级设置和关于等应用操作。旧开发版的 `borderless_window` 不属于当前设置 schema；加载旧文件时会被 `#[serde(default)]` 直接忽略，不会恢复原生标题栏，并在下次保存设置时自然移除。
 
 窗口装饰不受页面切换、窗口高度动画、DPI 变化或设置持久化影响。托盘恢复仍通过 `take_snapshot()` / `request_redraw()` 清理 software renderer 的局部重绘缓存，但不得借此修改窗口装饰。
 
@@ -260,15 +256,15 @@ Toast 的原生窗口标题固定为 `VS-Toast`，主程序轮询 `FindWindowW` 
 
 ```text
 [runtime]
-apply_failed = "..."
+driver_mode_switch_failed = "..."
 
-=> runtime.apply_failed
+=> runtime.driver_mode_switch_failed
 ```
 
 查询：
 
 ```rust
-i18n::t(lang, "status.idle")
+i18n::t(lang, "mode.auto")
 i18n::tr(lang, "runtime.monitor_auto_applied", &[pid, width, height, hz])
 ```
 
@@ -336,7 +332,7 @@ i18n::tr(lang, "runtime.monitor_auto_applied", &[pid, width, height, hz])
 
 - 是否保持 software renderer feature 不变。
 - 是否在 `.slint` 修改真相来源，而非生成代码。
-- 新 callback 是否在 `main.rs` 注册且有状态二次校验。
+- 新 callback 是否在 `src/app/` 对应子模块注册且有状态二次校验。
 - 后台操作是否避免阻塞 Slint event loop。
 - 文本是否在中文、英文、俄文等长字符串下不溢出。
 - Tips 是否仍通过唯一根级 overlay。
@@ -347,5 +343,5 @@ i18n::tr(lang, "runtime.monitor_auto_applied", &[pid, width, height, hz])
 - 主题的明/暗、hover、pressed、disabled 状态是否都可辨识。
 - Toast 是否保持 DPI、NOACTIVATE、TOOLWINDOW 和无任务栏按钮合同。
 - 新增或修改的文案是否已同步更新七个语言文件。
-- 是否补充或更新 `lib.rs` 中相关 UI 契约测试。
+- 是否补充或更新 `src/ui_contract_tests.rs` 中相关 UI 契约测试。
 - 是否在 Windows 桌面 DPI 100%、125%、150% 下检查关键页面。

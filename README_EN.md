@@ -33,7 +33,7 @@ Doing this by hand means creating a resolution in the GPU driver, editing the ga
 | Step | What ValStretch does |
 | --- | --- |
 | Resolution | Creates the 4:3 mode in the NVIDIA / AMD driver, or reuses an identical mode the driver already has |
-| Game config | Finds the `GameUserSettings.ini` that Global or CN VALORANT actually uses and sets the display options from the Auto page (default: **Borderless fullscreen** + **Fill**). Turn off **Allow cfg modification** to skip this |
+| Game config | Finds the `GameUserSettings.ini` that Global or CN VALORANT actually uses and sets the display options from the Auto page (both **Fullscreen** and **Borderless fullscreen** support stretching with **Fill**; default: **Borderless fullscreen** + **Fill**). Turn off **Allow cfg modification** to skip this |
 | Game starts | Once the game window is ready, temporarily disables the Monitor devices and switches through the `1280×882` guide mode to your chosen 4:3 target |
 | Game exits | Re-enables the Monitor devices from this session and restores the desktop resolution and refresh rate you had before |
 | GPU scaling | Reads and writes the driver directly from Advanced settings: NVIDIA **Full-screen + GPU**, AMD **Full panel + GPU scaling** |
@@ -59,7 +59,7 @@ Before you begin: you need Windows 10 / 11 x64, and **your primary display must 
 1. **Download and run.** Get `valstretch-<version>-windows-x64.zip` from [Releases](https://github.com/ZyphrZero/ValStretch/releases), extract the whole archive, run `valstretch.exe`, and accept the first-launch notice. No installer; don't run it from inside the archive viewer.
 2. **Set GPU scaling.** In **Advanced settings**, choose **Full-screen** + **GPU** for NVIDIA, or **Full panel** with **GPU scaling** on for AMD (leave **Integer scaling** off). This is what makes the 4:3 image fill the screen without black bars.
 3. **Create and pick a target.** On the **Auto** page, tick a preset under **Preset modes** that suits your display (see below) and click **Create resolutions**. Then click **Set target** on that entry in the mode list; it will show **Auto target**.
-4. **Turn on auto stretch.** Enable **Monitor auto stretch**. Once the status says it is waiting for the game, launch VALORANT. This method needs administrator rights: if Windows shows a UAC prompt, choose **Yes**, then turn the switch on again after ValStretch restarts elevated.
+4. **Turn on auto stretch.** Enable **Monitor auto stretch**. Once the status says it is waiting for the game, launch VALORANT. Auto stretch needs administrator rights: if Windows shows a UAC prompt, choose **Yes**, then turn the switch on again after ValStretch restarts elevated.
 
 After you quit the game, wait until the status returns to waiting; your monitors and desktop are then restored. See the [auto mode guide (Chinese)](docs/knowledge_user/02-auto-mode-quick-start.md) for every step and status message.
 
@@ -77,11 +77,11 @@ New modes use your primary display's current refresh rate. `1280×882` is the gu
 
 | Use case | How |
 | --- | --- |
-| Switch on your own schedule | [Manual mode](docs/knowledge_user/03-manual-mode.md): disable monitors → apply `1280×882` and enter the game → set borderless + Fill → apply your target. When done, click **Restore original** and enable the monitors |
+| Switch on your own schedule | [Manual mode](docs/knowledge_user/03-manual-mode.md): disable monitors → apply `1280×882` and enter the game → set **Fullscreen** or **Borderless fullscreen** + **Fill** → apply your target. When done, click **Restore original** and enable the monitors |
 | Switch from inside the game | Bind a global hotkey to any mode on the Manual page; it works while the game has focus and is unregistered when you return to Auto. [Resolutions and hotkeys](docs/knowledge_user/04-resolutions-and-hotkeys.md) |
 | Resolutions beyond the presets | Tick **Custom**, enter width, height, and refresh rate, then create it |
 | Play on both CN and Global | Each region keeps its own directory. Auto mode identifies the region from the running game; if the evidence is unclear, it skips the config edit instead of guessing |
-| Convert mouse sensitivity | [Advanced settings](docs/knowledge_user/05-advanced-settings.md#4-鼠标灵敏度换算) converts 16:9 → 4:3 (× 0.75) and CS2 ↔ VALORANT both ways. It only calculates; nothing is written to the game |
+| Convert mouse sensitivity | [Advanced settings](docs/knowledge_user/05-advanced-settings.md#3-鼠标灵敏度换算) converts 16:9 → 4:3 (× 0.75) and CS2 ↔ VALORANT both ways. It only calculates; nothing is written to the game |
 | Run in the background | Tray icon, launch at startup, close to tray, and configurable on-screen notifications |
 | Windows game settings | The [performance page](docs/knowledge_user/11-performance-optimization.md) toggles Game Mode, the controller Game Bar shortcut, background recording, and the High performance power plan; each change is written immediately and read back |
 | Languages | 简体中文, 繁體中文 (Taiwan / Hong Kong), English, 日本語, 한국어, Русский |
@@ -91,7 +91,7 @@ New modes use your primary display's current refresh rate. `1280×882` is the gu
 > [!WARNING]
 > - Stretching widens the image and narrows your horizontal field of view; UI and crosshair areas look different too. If you're happy with native 16:9, you don't need this.
 > - No third-party tool can guarantee your account is risk-free. Decide for yourself whether to use it.
-> - The default method temporarily disables Windows Monitor devices and needs administrator rights. On laptops, brightness control may stop working while they are disabled.
+> - Stretching temporarily disables Windows Monitor devices and needs administrator rights. On laptops, brightness control may stop working while they are disabled.
 > - NVIDIA requires the driver's Control Panel component or the NVIDIA App (either one); AMD requires AMD Software. Virtual displays, streaming display drivers, or panels driven by integrated graphics may prevent ValStretch from identifying the primary display.
 >
 > See [before you start (Chinese)](docs/knowledge_user/01-before-you-start.md).
@@ -104,7 +104,7 @@ New modes use your primary display's current refresh rate. `1280×882` is the gu
 <details>
 <summary><strong>Still seeing black bars?</strong></summary>
 
-1. In VALORANT, use **Borderless fullscreen** with **Fill** enabled.
+1. In VALORANT, use **Fullscreen** or **Borderless fullscreen** (both support stretching) with **Fill** enabled.
 2. In Advanced settings, use **Full-screen** + **GPU** for NVIDIA, or **Full panel** + **GPU scaling** for AMD.
 3. If NVIDIA still shows bars, turn on **Override NVIDIA scaling while gaming**; if that doesn't help, check the aspect-ratio setting in your monitor's OSD.
 

@@ -14,7 +14,7 @@
 | 快捷键 | 持久化绑定 + Win32 runtime registration |
 | UI 显示异常 | Slint binding / software renderer / DPI |
 
-不要跨状态域掩盖错误。例如 Monitor 启用失败仍要报告，不能因为桌面分辨率已恢复就清除 journal。Monitor 自动路线的可选 cfg 修正失败只告警，这是设计边界，不代表 INI 修正成功。
+不要跨状态域掩盖错误。例如 Monitor 启用失败仍要报告，不能因为桌面分辨率已恢复就清除 journal。自动模式的可选 cfg 修正失败只告警，这是设计边界，不代表 INI 修正成功。
 
 ### 使用 CodeGraph
 
@@ -48,30 +48,15 @@ git status --short
 
 ## 3. 修改配置处理
 
-### 传统路线字段
-
-**现状不等于目标。** `config::apply_stretched()` 目前会改写全文件首个精确同名键，忽略节边界；普通缺失键插入 Engine 节头后，无该节则追加到末尾。缺少 `FullscreenMode` 时优先用全文件首个 `HDRDisplayOutputNits` 作锚。若别的节先出现同名键或锚点，会写错节；现有幂等测试不能证明节隔离。
-
-修改这一行为时应保留以下工程目标，并用包含跨节同名键、重复锚点和缺节的样本验证，不要通过降低目标来使测试通过：
-
-- 只修改目标 ShooterGame 节的精确键。
-- 注释、相似键名和其他节不误命中。
-- 缺失键插入位置稳定。
-- 目标节内新增 `FullscreenMode` 时遵守 `HDRDisplayOutputNits` 锚点规则，其他节的锚点不能授权写入。
-- CRLF/LF 保留。
-- 重复调用幂等。
-- `.valbak` 只创建一次。
-- 区分传统手动恢复与自动 journal 恢复；覆盖备份存在、从未生成和已被移走，不能仅用“恢复调用未报错”证明原文已写回。
-
 ### Monitor 自动配置协作
 
 修改 `inspect_monitor_auto_config()` 或 repair API 时检查：
 
 - `monitor_auto_modify_cfg=false` 时不做本局 INI 检查、修正或退出重写。开启时只对已选 PID 的明确区服和目录协作；不在打开自动开关时修改游戏文件。
-- 覆盖窗口模式 `0`/`1` 与填充开/关的组合：两项 letterbox 都取 `fill` 的反值，`FullscreenMode` 取窗口模式。`False/False/1` 只是默认值；配置问题不阻断显示事务。
+- 覆盖窗口模式 `0`（全屏）/`1`（全屏窗口，两者搭配填充均支持拉伸）与填充开/关的组合：两项 letterbox 都取 `fill` 的反值，`FullscreenMode` 取窗口模式。`False/False/1` 只是默认值；配置问题不阻断显示事务。
 - 不修改分辨率、窗口位置、动态分辨率和 preferred/confirmed mode。
 - ShooterGame 节缺失明确报告，不创建伪完整节；该报告不能阻断 Monitor/桌面事务。
-- Engine 节只删除三个历史错误键。
+- Engine 节仅在存在同名冲突键时删除 `bShouldLetterbox`、`bLastConfirmedShouldLetterbox`、`FullscreenMode` 三个历史错误键。
 - 国服账户快照和已存在顶层同步文件一起处理。
 - 顶层文件不成为账户快照 fallback。
 - 多文件写入失败有内存回滚和错误聚合。
@@ -85,7 +70,7 @@ git status --short
 - WeGame 固定应用 ID 布局，覆盖 `无畏契约(2001715)` 与 `VALORANT(2001715)` 两种目录名。
 - Riot 国际服布局。
 - 路径大小写和合法后缀。
-- 区服证据未知或冲突时，传统自动拒绝改 INI；Monitor 自动跳过可选 cfg 处理，不因未知区服阻止显示事务。
+- 区服证据未知或冲突时，自动模式跳过可选 cfg 处理并告警，不猜测区服，也不因未知区服阻止显示事务。
 - 国服/国际服生效文件互不 fallback。
 - 扫描跳过 symlink 和 reparse point，仍满足五层和性能预算。
 
@@ -166,9 +151,9 @@ git status --short
 - 导出缺失按“组件版本过旧”报告，并带上实际加载来源与路径。
 - Custom timing 使用 CT AUTO policy；拒绝时失败，不手算 fallback。
 - 发布 cache 后同时验证 NVAPI catalog 和 Windows mode directory。
-- 删除按已知 backend 清理；来源未知的 NVIDIA 项只精确删除 NVAPI catalog 中的模式，须提示可能残留 CT cache，不能承诺完整清除。
+- 删除按已知 backend 清理；缺少 `nvidia_backend` 元数据时，按所有权区分旧版 ValStretch 记录（`LegacyNvidiaCatalogDeleted`）与外部未知来源项（`UnknownNvidiaCatalogDeleted`），均精确删除 NVAPI catalog 中的模式并提示可能残留 CT cache，不能承诺完整清除。
 - advanced scaling `0x66` 和 override `0x67` 永远独立。
-- 控制面板缩放设置写入后 commit，失败回滚 UI；读取时 `0x66` 与 `0x67` 都成功才同步整组。传统拉伸的 NVAPI 核心成功但 `0x66` 同步失败时，单独报告警告。
+- 控制面板缩放设置写入后 commit，失败回滚 UI；读取时 `0x66` 与 `0x67` 都成功才同步整组。拉伸与模式切换流程不修改缩放设置。
 
 FFI struct、calling convention、函数序号或 query interface ID 的改动必须有驱动版本依据和 Windows 实机验证，不能仅凭反编译猜测提交生产路径。
 
@@ -382,7 +367,7 @@ fix(config): ...
 
 一项改动完成应满足：
 
-- 行为符合当前路线和状态域所有权。
+- 行为符合各状态域所有权与事务边界。
 - 失败显式、可诊断、可行动。
 - 不吞掉错误，不伪造成功。
 - 持久化 schema、UI、i18n 和文档同步。

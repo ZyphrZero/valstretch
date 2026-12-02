@@ -1,14 +1,15 @@
 # ValStretch 技术文档
 
-本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`；Monitor 自动模式的固定流程、事务合同与待完成实机验收见 [`knowledge_base/11-monitor-auto-contract.md`](knowledge_base/11-monitor-auto-contract.md)，性能优化即时写入的专题说明见 [`knowledge_base/12-performance-optimization.md`](knowledge_base/12-performance-optimization.md)。
+本文档记录开发、构建、发布和实现细节。面向普通用户的说明请看项目根目录的 `README.md`；系统分层与架构图见 [`knowledge_base/02-architecture.md`](knowledge_base/02-architecture.md)；Monitor 自动模式的固定流程与事务合同见 [`knowledge_base/11-monitor-auto-contract.md`](knowledge_base/11-monitor-auto-contract.md)；性能优化即时写入的专题说明见 [`knowledge_base/12-performance-optimization.md`](knowledge_base/12-performance-optimization.md)；自动诊断与报告导出的事件格式、采集范围和排障步骤见 [`knowledge_base/13-diagnostics.md`](knowledge_base/13-diagnostics.md)。
 
 ## 项目定位
 
-自动诊断与报告导出的事件格式、采集范围和排障步骤见 [`knowledge_base/13-diagnostics.md`](knowledge_base/13-diagnostics.md)。
+ValStretch 是一个 Windows 桌面工具，用于把 VALORANT 设置为真实拉伸分辨率（16:9 → 4:3）。它统一采用“禁用 Monitor + NVIDIA/AMD 驱动自定义模式”机制，同时提供：
 
-ValStretch 是一个 Windows 小工具，用于把 VALORANT 设置为真实拉伸分辨率。原有路线可在游戏启动 / 退出时自动切换桌面分辨率与游戏配置；禁用 Monitor 路线同时提供手动设备/驱动模式管理，以及由进程证据自动识别区服、配置协作为可选提示的独立自动 Monitor/显示事务。
+- **自动视图**：基于进程路径、父进程、Authenticode 签名与活动连接反向 DNS 自动识别区服，执行完整的 Monitor 禁用、引导模式、目标模式切换与退出恢复事务，并提供可选的游戏配置协作检查与修正。
+- **手动视图**：独立管理 Monitor 设备状态、驱动自定义分辨率、手动桌面模式切换与全局快捷键。
 
-当前实现使用 Rust + Slint。核心逻辑和界面解耦，便于单独测试配置处理、进程检测、分辨率切换和设置持久化。
+实现基于 Rust + Slint 软件渲染，核心业务与界面解耦，可在无 GUI 环境下独立测试配置、进程、模式目录、事务恢复与 UI 契约。
 
 ## 目录结构
 
@@ -26,288 +27,155 @@ valstretch/
 ├── docs/
 │   ├── technical.md
 │   ├── knowledge_base/
-│   │   ├── README.md
-│   │   ├── 11-monitor-auto-contract.md
-│   │   └── 12-performance-optimization.md
 │   └── knowledge_user/
-│       ├── README.md
-│       └── 11-performance-optimization.md
+├── examples/
+│   └── render-readme.rs
 ├── scripts/
 │   └── release.cmd
 ├── ui/
-│   └── app-window.slint
+│   ├── app-window.slint
+│   ├── components.slint
+│   └── theme.slint
 └── src/
     ├── lib.rs
+    ├── ui_contract_tests.rs
     ├── main.rs
-    ├── app_controller.rs
-    ├── app_runtime.rs
-    ├── slint_adapter.rs
-    ├── app_paths.rs
-    ├── atomic_file.rs
-    ├── autostart.rs
-    ├── elevation.rs
+    ├── tray_win.rs
+    ├── app/
+    │   ├── mod.rs
+    │   ├── startup.rs
+    │   ├── window.rs
+    │   ├── toast.rs
+    │   ├── tray.rs
+    │   ├── driver_panel.rs
+    │   ├── hotkeys.rs
+    │   ├── auto_bridge.rs
+    │   ├── settings_panel.rs
+    │   └── tests.rs
     ├── bin/
     │   └── display-probe.rs
-    ├── config.rs
-    ├── display.rs
-    ├── display_target.rs
-    ├── process.rs
-    ├── monitor.rs
-    ├── legacy_route_recovery.rs
-    ├── recovery.rs
+    ├── diagnostics/
+    ├── driver_modes.rs
+    ├── driver_modes/
+    │   ├── types.rs
+    │   ├── store.rs
+    │   ├── catalog.rs
+    │   ├── provisioning.rs
+    │   └── tests.rs
     ├── monitor_disable_auto.rs
+    ├── monitor_disable_auto/
+    │   ├── cfg_sync.rs
+    │   ├── observation.rs
+    │   ├── source.rs
+    │   ├── transaction.rs
+    │   └── tests.rs
     ├── monitor_disable_route.rs
     ├── monitor_device.rs
+    ├── manual_display_state.rs
+    ├── display.rs
+    ├── display_target.rs
     ├── custom_resolution.rs
     ├── amd_adl.rs
     ├── amd_adlx.rs
-    ├── driver_modes.rs
-    ├── driver_modes/
-    │   ├── catalog.rs
-    │   ├── store.rs
-    │   └── provisioning.rs
-    ├── driver_mode_hotkeys.rs
-    ├── manual_display_state.rs
     ├── nvapi.rs
     ├── nvcpl.rs
-    ├── runtime_log.rs
     ├── scaling.rs
+    ├── driver_mode_hotkeys.rs
+    ├── config.rs
+    ├── process.rs
     ├── performance.rs
     ├── sensitivity.rs
     ├── settings.rs
     ├── i18n.rs
-    └── tray_win.rs
+    ├── recovery.rs
+    ├── elevation.rs
+    ├── autostart.rs
+    ├── app_paths.rs
+    ├── atomic_file.rs
+    └── runtime_log.rs
 ```
 
 ## 核心模块
 
-- `src/config.rs`：查找、备份、恢复和改写 `GameUserSettings.ini`。
-- `src/display.rs`：读取和切换桌面分辨率。
-- `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备、主显示 GDI 名称与 NVIDIA display ID。
-- `src/process.rs`：检测 VALORANT 进程，并综合进程路径、父进程、Authenticode 签名和活动 TCP 连接反向 DNS 证据判定区服；进程名本身不作为区服证据。
-- `src/monitor.rs`：自动模式监控线程，负责游戏启动 / 退出时的应用和恢复流程。
-- `src/legacy_route_recovery.rs`：旧 cfg/ini 自动路线的持久化 journal、启动恢复与崩溃 watchdog。
-- `src/monitor_disable_auto.rs`：禁用 Monitor 路线的独立自动状态机、精确引导/目标模式切换、Monitor 与桌面恢复 journal，以及崩溃 watchdog。
-- `src/monitor_disable_route.rs`：禁用全部 present 且 started 的 Monitor devnode，持久化原设备状态，并通过正常退出、`Drop` 与独立 watchdog 尽力恢复本次禁用的设备。
-- `src/monitor_device.rs` / `src/custom_resolution.rs`：管理 Monitor devnode，并通过 NVAPI 枚举和保存 NVIDIA custom catalog；有完整 `nvcpl.dll` CT 能力时额外发布 Windows unsupported-resolution cache，否则保留 NVAPI catalog 并明确引导用户在控制面板测试/保存。
-- `src/amd_adl.rs`：通过官方 ADL2 timing override API 枚举、创建和删除 AMD 自定义模式。
-- `src/driver_modes.rs`：保留统一的 crate 级驱动模式 API、稳定 ID/模式描述和跨后端验证规则；具体职责通过下列私有子模块分层，公共函数签名和持久化 schema 不变。
-- `src/driver_modes/catalog.rs`：目录查询入口；会话获取和目录组装的实现位于父模块 `enumerate_primary_modes_impl()`。
-- `src/driver_modes/store.rs`：调用父模块的 registry / 排序校验函数，再原子保存到磁盘。
-- `src/driver_modes/provisioning.rs`：创建、发布、删除驱动模式的工作流边界；批量失败仍由父模块的后端 cleanup guard 逆序补偿，外部模式确认语义保持不变。
-- `src/driver_mode_hotkeys.rs`：校验并持久化驱动模式全局快捷键，以稳定模式 ID 关联快捷键和模式目录。
-- `src/manual_display_state.rs`：保存首次手动切换前的完整桌面模式，并仅在用户显式操作时恢复。
-- `src/nvcpl.rs`：`nvcpl.dll`（NVIDIA 控制面板 API）的唯一定位、加载与符号绑定入口，被 `scaling.rs` 与 `custom_resolution.rs` 共用，并负责按候选位置分类加载失败原因。
-- `src/runtime_log.rs`：保留 `env_logger` 终端输出，把启用的日志追加到 `%APPDATA%\valstretch\valstretch.log`（最多保留 `.1`、`.2`、`.3` 轮转副本），并把本项目日志同步到应用内运行日志。
-- `src/scaling.rs`：通过 NVAPI 尝试应用每个显示目标的 GPU 全屏缩放；核心成功后尽力同步 NVIDIA 控制面板 API 的 `0x66`，失败只报告可操作警告，并通过同一 API 读写高级缩放模式、缩放设备与 `0x67` 覆盖状态。
-- `src/performance.rs`：查询和即时调整 Windows 游戏模式、控制器启动 Game Bar、Game DVR / 后台捕获和活动电源计划；只写入选中目标并回读验证，不管理原值快照或内部回滚。
-- `src/sensitivity.rs`：提供 16:9 → 4:3 参考换算，以及同 DPI、同 `cm/360` 口径下基于视角旋转系数的 CS2 / VALORANT 双向灵敏度换算与结果格式化。
-- `src/app_paths.rs` / `src/atomic_file.rs`：统一 `%APPDATA%\valstretch` 数据路径，以及同目录临时文件、刷新和写穿透原子替换。
-- `src/recovery.rs`：系统事务共用的严格 journal 读写、事务 ID、Windows 原子替换条件重试和父进程 watchdog 握手。
-- `src/autostart.rs`：唯一的 Windows 登录计划任务实现，按当前进程权限设置运行级别，以交互式用户令牌启动并在创建后回读确认；迁移时清理旧 HKCU Run 项。
-- `src/settings.rs`：设置文件加载（缺失字段取默认值、未知字段忽略）、版本检查、校验和原子保存。
-- `src/i18n.rs`：编译期嵌入并加载简体中文、英文、繁体中文（台湾/香港）、日语、韩语和俄语文案资源，按稳定语言索引提供查找与插值。
-- `src/app_controller.rs`：启动阶段载入的 `Settings` 所有者。Slint 回调仍生成并校验下一份完整设置后保存；控制器不持有 UI 或 Monitor 线程，避免跨线程共享可变设置。
-- `src/app_runtime.rs`：后台 Monitor 运行时所有者，集中维护 cfg/ini 与 Monitor-disabled 两条自动句柄及手动 Monitor 槽位；停止和完成状态通过同一 handle API 管理。
-- `src/slint_adapter.rs`：仅负责字体、版本、Toast 主题等 Rust 运行时对象到 Slint 的初始化绑定，不承载业务状态、设置持久化或 Monitor 调度。
-- `src/main.rs`：Slint 事件适配、托盘、通知和 UI 层业务编排；设置状态由 `AppController` 持有，后台生命周期由 `AppRuntime` 持有，窗口绑定由 `SlintAdapter` 收口。
-- `src/tray_win.rs`：Windows 托盘图标和右键菜单；登录早期 Explorer 未就绪时执行有限条件重试。
+### 二进制应用层（`valstretch`）
+
+- `src/main.rs`：程序入口，声明 Slint 生成模块与 `app`/`tray_win` 子模块，调用 `app::run()` 并上报启动失败。
+- `src/app/mod.rs`：编排应用启动与退出生命周期，持有 `AppRuntime`（自动/手动 Monitor 槽位与托盘句柄，含显式 `shutdown()` 与 `Drop` 兜底清理）、`PendingValueUpdate<T>`、Toast 状态通知和运行日志镜像定时器。
+- `src/app/startup.rs`：内部 CLI helper / 看门狗 / 诊断导出参数分发、单实例互斥量与唤醒监听、启动数据隔离恢复、按需 UAC 提权确认，以及启动期自动/手动待恢复事务检查。
+- `src/app/window.rs`：Slint `software` 渲染后端与 winit 窗口属性配置、`UiAnimationPreferenceHandler::about_to_wait`、内嵌字体与 CJK 回落链、无边框拖拽与 `WM_NCHITTEST` 边缘缩放、单截图主题交叉淡化，以及目录选择/打开。
+- `src/app/toast.rs`：独立 `VS-Toast` 通知窗口生命周期、按实际窗口 DPI 换算与定位、`NOACTIVATE + TOOLWINDOW` 样式和悬停暂停倒计时。
+- `src/app/tray.rs` / `src/tray_win.rs`：原生 Win32 托盘图标、右键菜单、全局快捷键消息路由、窗口显隐切换和统一关闭/退出流程。
+- `src/app/driver_panel.rs`：驱动模式目录刷新、预设与自定义模式批量创建、拖拽排序、删除、手动模式切换、原桌面恢复，以及 Monitor 设备面板 1200ms 轮询与逐设备启停。
+- `src/app/hotkeys.rs`：热键录入弹窗的按键映射、冲突校验、事务性注册与持久化回滚。
+- `src/app/auto_bridge.rs`：自动模式开关预检、手动 Monitor 事务衔接、`MonitorDisableAutoEvent` 映射、自动页联合刷新以及区服路径列表刷新。
+- `src/app/settings_panel.rs`：启动设置同步与 `current_settings()` 组装、NVIDIA/AMD 缩放读写回调、Windows 性能优化后台回调、目录检测、诊断导出、自启动同步、外链打开与灵敏度换算。
+- `src/app/tests.rs`：集中维护 `valstretch` 二进制单元测试。
+
+### 核心库层（`vs`）
+
+- `src/config.rs`：国服/国际服安装目录发现、生效 `GameUserSettings.ini` 定位以及自动模式配置合规检查与永久修复。
+- `src/display.rs`：读取当前桌面分辨率、枚举 Windows 可用显示模式、切换和精确恢复完整 `DisplayModeSnapshot`。
+- `src/display_target.rs`：只读映射 Windows CCD 显示路径、Monitor PnP 设备、主显示 GDI 名称与 NVIDIA display ID / AMD 显示源。
+- `src/process.rs`：检测 VALORANT 进程，验证游戏窗口与客户区稳定，并综合路径、父进程、Authenticode 签名和活动 TCP 连接反向 DNS 判定区服。
+- `src/monitor_disable_auto.rs` + `src/monitor_disable_auto/{cfg_sync,observation,source,transaction,tests}.rs`：自动模式状态机、物理显示源绑定、可选 cfg 协作与退出重申、Active 期每秒只读观测、schema 2 journal 事务与崩溃 watchdog。
+- `src/monitor_disable_route.rs`：手动禁用/启用 present Monitor devnode，持久化恢复目标并通过正常退出、`Drop` 与独立 watchdog 尽力恢复。
+- `src/monitor_device.rs`：SetupAPI / cfgmgr32 Monitor PnP 设备枚举、禁用与启用（绝不操作 Display Adapter）。
+- `src/driver_modes.rs` + `src/driver_modes/{types,store,catalog,provisioning,tests}.rs`：统一的驱动模式目录抽象、稳定 ID、所有权 registry 与排序持久化、批量创建补偿回滚与删除策略。
+- `src/custom_resolution.rs` / `src/nvapi.rs` / `src/nvcpl.rs`：NVIDIA custom display 枚举、CT / NVAPI 创建发布与删除；`nvcpl.dll` 唯一定位、加载与按根因分类报错。
+- `src/amd_adl.rs` / `src/amd_adlx.rs`：AMD ADL2 timing override 管理与 ADLX 缩放设置接口。
+- `src/scaling.rs`：通过 `nvcpl.dll`（NVIDIA）与 `amd_adlx`（AMD）为高级设置提供主显示器缩放配置读写。
+- `src/driver_mode_hotkeys.rs`：驱动模式全局快捷键校验与 schema v2 持久化。
+- `src/manual_display_state.rs`：保存首次手动切换前的完整桌面快照，仅在用户显式恢复时还原。
+- `src/performance.rs`：即时查询与调整 Windows 游戏模式、控制器启动 Game Bar、后台录制和活动电源计划。
+- `src/sensitivity.rs`：`16:9 → 4:3` 参考换算与同 DPI、同 `cm/360` 口径的 CS2 / VALORANT 双向灵敏度换算。
+- `src/app_paths.rs` / `src/atomic_file.rs` / `src/recovery.rs`：`%APPDATA%\valstretch` 路径约束、原子文件替换与隔离，以及事务 journal / watchdog 基础设施。
+- `src/autostart.rs`：Windows 登录计划任务管理，按当前进程权限选择 `LeastPrivilege` 或 `HighestAvailable`，创建后回读确认，并在同步时清理旧版 `HKCU\...\Run\ValStretch` 注册表启动项。
+- `src/elevation.rs`：按需 UAC 提权确认与 `runas` 管理员重启。
+- `src/settings.rs`：`settings.json` 容错加载、旧版遗留字段安全规范化（旧 `resolution_route: 0` 关闭 `auto_mode`、旧单一 `config_root` 迁入空区服槽）、版本检查、合法性校验与原子保存。
+- `src/i18n.rs`：7 语言编译期静态表查询与参数插值。
+- `src/runtime_log.rs` / `src/diagnostics/`：统一日志分发（终端、8MB×3 轮转文件、UI 镜像）与结构化诊断报告导出。
+- `src/ui_contract_tests.rs`：以源码契约锁定关键 UI 与桥接不变量。
 
 ### Tips 顶层浮层
 
-`ui/components.slint::Tips` 只绘制问号触发器，并在悬浮时通过 `absolute-position` 把窗口坐标、标题、正文和卡片尺寸发布到 `TipsOverlayState`。提示卡不在各个页面、布局行或重复列表中就地绘制，因为 Slint 的 `z` 只在当前父级的 stacking context 内生效，局部提高 `z` 仍可能被后声明的兄弟区域覆盖。
+`ui/components.slint::Tips` 只绘制问号触发器，并在悬浮时通过 `absolute-position` 把窗口坐标、标题、正文和卡片尺寸发布到 `TipsOverlayState`。`ui/app-window.slint::AppWindow` 在所有页面和 `Dialog` 之后只声明一个 `TipsOverlay` 作为唯一绘制面。禁止复制提示卡、添加页面级局部 `z` 修补、改用原生 `PopupWindow` 或监听 `absolute-position` 的 `changed` 事件。
 
-`ui/app-window.slint::AppWindow` 在所有页面和 `Dialog` 之后只声明一个 `TipsOverlay`。该组件是 Tips 卡片的唯一绘制面，使用窗口坐标和根级最高层级，因此所有使用点具有一致的覆盖行为。新增 Tips 时只配置触发器的文案、`popup-x`、`popup-width` 和必要的最小 `popup-height`（卡片会按正文实际换行高度自动增高）；禁止复制提示卡、添加页面级局部 `z` 修补或改用原生 `PopupWindow`。不要给 `absolute-position` 添加 `changed` 监听：当前已验证的 Slint 路径会在 change tracker 读取窗口位置与解析 item geometry 之间形成属性递归；触发器应在 hover 开始时读取当前窗口坐标。`src/lib.rs::ui_contract_tests::tips_use_one_window_level_overlay_above_every_sibling` 锁定唯一 overlay、窗口坐标、层级关系和这项运行时约束。
-
-Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回后由 Rust 安装，但部分依赖隐式文本尺寸的绑定会在构造期间先求值。`t()` / `ta()` 因此必须依赖初始为 `false` 的 `translations-ready`；`src/main.rs` 安装 `on_translate` handler 后立即把它设为 `true`，统一使全部翻译绑定重新求值。不能删除这道初始化屏障，否则高级设置中的 `AdvancedSectionLabel` / `AdvancedHintText` 等组件可能缓存空文本，只剩控件和分隔线。
+Slint 的 `pure callback translate` handler 在 `AppWindow::new()` 返回后由 Rust 安装，因此 `t()` / `ta()` 依赖初始为 `false` 的 `translations-ready` 屏障；`src/app/mod.rs` 安装 `on_translate` 后立即设为 `true` 触发全部翻译重新求值。
 
 ### 灵敏度换算
 
-`src/sensitivity.rs` 是不依赖 Slint/Windows 的纯逻辑模块。`SensitivityConversion` 的 UI 索引固定为 `0=16:9 -> 4:3`、`1=CS2 -> VALORANT`、`2=VALORANT -> CS2`；非法索引不执行换算。宽高比换算使用 `0.75`：VALORANT 16:9 水平 FOV 约 `103°`，保持垂直 FOV 的 4:3 水平 FOV 约 `86.63°`，两者半视野正切比约为 `0.75`。CS2/VALORANT 双向换算按同 DPI、同 `cm/360`，分别使用 `0.022/0.07` 与 `0.07/0.022`。
-
-输入只保留 ASCII 数字和第一个小数点；内部使用 `f64` 精确比例计算，结果四舍五入到最多三位小数并去掉末尾零，非有限值不显示。Slint 中 `x 0.75`、`x 0.314286`、`x 3.181818` 只是说明标签，不能成为公式真相来源。输入变化或切换 segmented tabs 都必须调用 Rust `convert-sens(input, index)`。说明 Tips 继续使用唯一窗口级 overlay，并为长文案显式设置足够高度。
+`src/sensitivity.rs` 固定 UI 索引为 `0=16:9 -> 4:3`、`1=CS2 -> VALORANT`、`2=VALORANT -> CS2`。宽高比换算系数为 `0.75`，CS2/VALORANT 双向换算按同 DPI、同 `cm/360` 使用 `0.022 / 0.07` 及其倒数。内部使用 `f64` 精确计算，输出最多保留三位小数并去除末尾零；UI 中的简写系数仅作展示说明。
 
 ### 驱动模式列表滚动
 
-模式行在 `ScrollView` 内绝对定位，因此必须显式设置 `content-width`、按行数计算的 `content-height` 和同高内容容器；否则 Slint 不会推导可滚动范围，`content-y` 会被钳制。排序手柄关闭 ScrollView 自带拖拽平移，将局部鼠标坐标转换为滚动内容坐标，并用 16ms Timer 在上下边缘自动滚动、同步重算目标行。`src/lib.rs` 的 UI 契约测试锁定滚轮可用、跨可视区拖拽和坐标换算。
+模式行在 `ScrollView` 内绝对定位，必须显式设置 `content-width`、按行数计算的 `content-height` 和同高内容容器。排序手柄禁用 `ScrollView` 拖拽平移，将局部鼠标坐标转换为滚动内容坐标，并用 16ms Timer 在上下边缘自动滚动。
 
 ### 明暗主题过渡
 
-主题切换只截取一次旧窗口的 RGBA 快照，保留无边框四角的透明度，再立即应用新主题。Rust 每 `8ms` 更新进度，Slint 用 smoothstep 在 `160ms` 内淡出旧截图；期间不接受重复切换，结束后释放截图。
-
-定时器不能逐帧生成、复制或替换 `Image`，也不能用 `make_opaque()` 覆盖快照 alpha。软件渲染器、固定 Slint 版本及相应契约测试见[UI 与 i18n](knowledge_base/06-ui-and-i18n.md)。
+主题切换截取一次旧窗口 RGBA 快照（Slint `1.17.1+` 保留无边框四角 alpha），立即应用新主题，随后 Rust 每 `8ms` 推进进度在 `160ms` 内用 smoothstep 淡出旧截图，结束后释放快照。定时器不得逐帧重新生成 `Image`，也不得用 `make_opaque()` 覆盖 alpha。
 
 ### 主窗口无边框与 Win10/Win11 兼容
 
-主窗口永久使用无边框模式。Slint 固定 `no-frame: true`，winit 在创建标题为 `ValStretch` 的 HWND 时固定应用 `WindowAttributes::with_decorations(false)` 和 `with_resizable(true)`；设置、UI 和运行时均不存在原生标题栏模式或装饰切换入口。禁止调用 `Window::set_decorations()`、`SetWindowRgn`、DWM 圆角或手工改写 `WS_*`，避免 Win10/Win11 非客户区重算差异破坏 software renderer 的局部重绘缓存。窗口大小支持用户拖拽自定义（宽度无上限、高度以「页面所需高度」为下限，`window_width` / `window_height` 持久化于设置）：无标题栏窗口的系统默认 `WM_NCHITTEST` 不会产生可拖拽边缘，`main.rs::install_window_resize` 通过 WndProc 子类在边缘约 6 逻辑像素内返回 HT* 命中码、其余区域返回 HTCLIENT，并在 `WM_EXITSIZEMOVE` 时经事件循环回写窗口尺寸并保存设置；该子类不改写窗口样式，`WS_*` 仍完全由 winit 管理。页面切换的自动高度调整以用户记忆高度为下限（`resize_panel` 目标为 `max(页面所需高度, window-height)`），宽度始终保留用户当前宽度。
+主窗口永久无边框：Slint 固定 `no-frame: true`，winit 固定 `with_decorations(false)` 和 `with_resizable(true)`。禁止调用 `Window::set_decorations()`、`SetWindowRgn`、DWM 圆角或手工改写 `WS_*`。
 
-应用内顶部栏始终显示标题、空白拖动区、最小化和关闭。空白区调用 winit `drag_window()`，最小化使用 Slint 窗口 API，自绘关闭与系统 `CloseRequested` 都复用 `request_close()`，因此关闭到托盘和退出恢复只有一套语义。旧开发版写入的 `borderless_window` 不属于新 schema，加载时会明确拒绝整个旧文件，不会删除字段并重写。
-
-四个圆角完全由 Slint 客户区绘制：Window 底色透明，根客户区用 `Theme.radius-window` 绘制四角，工具栏以圆角帽加矩形下半段只保留顶部两角，页面与 Dialog 之后再覆盖一圈 1px 圆角描边。工具栏与客户区统一使用 `Theme.background` 且不绘制底部分隔线，不能形成独立灰色标题带。该路径不对整窗子项使用圆角 `clip`，也不修改 HWND region，因此不会把 Win10 的按钮重绘问题重新带回。
+`src/app/window.rs::install_window_resize` 通过 WndProc 子类在窗口边缘约 6 逻辑像素内返回 `HT*` 命中码支持自由拖拽缩放，并在 `WM_EXITSIZEMOVE` 时经事件循环回写 `window_width` / `window_height` 并保存设置。页面切换时以用户记忆高度为下限（`max(页面所需高度, window-height)`），保留当前宽度。自绘关闭按钮和系统 `CloseRequested` 均走 `app/tray.rs::request_close()`。
 
 ### Windows 性能优化
 
-`src/performance.rs` 只管理四组可明确查询和安全调整的 Windows 用户设置：
+`src/performance.rs` 管理四项 Windows 用户设置（游戏模式、关闭控制器启动 Game Bar、关闭后台录制、高性能电源计划）。所有操作均为后台线程执行的即时写入 + 精确回读，不保存原值快照、不创建快照文件、不提供恢复原始值入口；部分写入或复检失败时不回滚已成功写入的项目。详见 [`knowledge_base/12-performance-optimization.md`](knowledge_base/12-performance-optimization.md)。
 
-- 游戏模式：`HKCU\Software\Microsoft\GameBar` 下的 `AllowAutoGameMode=1` 与 `AutoGameModeEnabled=1`。
-- 关闭控制器启动 Game Bar：UI 开关表示是否选择关闭优化；注册表值为 `0` 时视为已关闭，值缺失或非 `0` 时视为未关闭。用户开启优化开关并应用后写入 `HKCU\Software\Microsoft\GameBar\UseNexusForGameBarEnabled=0`；不卸载 Game Bar，也不屏蔽 `Win+G`。
-- 后台录制：`HKCU\System\GameConfigStore\GameDVR_Enabled=0` 与 `HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR\AppCaptureEnabled=0`。
-- 电源计划：用 `PowerGetActiveScheme` 读取原计划，并用 `PowerSetActiveScheme` 切换到 Windows 内置高性能计划 `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c`。
+## 配置处理与区服判定
 
-性能优化不保存所选项目的原值，不创建 `%APPDATA%\valstretch\performance-optimization.json`。每个开关直接代表对应 Windows 功能的目标状态：拨动后只写入该项目的目标值并精确复检，再查询完整状态同步 UI；不提供恢复原始设置的入口。关闭高性能电源计划开关时写入 Windows 内置平衡计划。页面重新打开或程序重启后，状态始终以 Windows 实际查询为准。
+国服安装目录自动发现支持 `Tencent Games\VALORANT\live`、WeGame `WeGameApps\rail_apps` 布局，以及独立目录名 `无畏契约`、`无畏契约(2001715)`、`VALORANT(2001715)` 下的 `live`。不带应用 ID 后缀的 `VALORANT\live` 必须位于 `Tencent Games` 或 `WeGameApps\rail_apps` 下，避免与国际服歧义。
 
-即时应用流程为“写入单个开关目标 → 精确复检 → 返回完整状态”。写入或复检失败时不逆序恢复，已经成功写入的项目保持当前状态；UI 会刷新实际状态，并提示用户处理根因后再次拨动对应开关重试。查询和开关写入必须在 `std::thread::spawn` 中执行，禁止阻塞 Slint 事件线程。
+国服与国际服实际生效的 `GameUserSettings.ini` 位置不同：
 
-性能页是与高级设置互斥的独立二级页面。外层只有一个页面卡片，四个项目必须使用无背景、无边框的分隔行，禁止嵌套卡片；不提供“应用所选”或独立恢复按钮。四个开关拨动后分别触发后台 `set_option(option, enabled)`，`active` 只表示最近一次 Windows 实际查询结果。系统写入期间锁定所有性能开关；成功复检后同步状态，失败时不回滚已经成功写入的项目，必须显示具体根因并引导刷新和再次拨动对应开关。该页面不在启动时修改系统，也不停止服务、不设置进程 affinity、不注入游戏进程。
+- **国服**：读取账户快照 `Config\<LastKnownUser*>\WindowsClient\GameUserSettings.ini`（`<LastKnownUser>` 来自 `Config\WindowsClient\RiotLocalMachine.ini` 的 `[UserInfo]` 节）；自动模式配置协作在账户快照存在时还会同步维护已存在的顶层 `Config\WindowsClient\GameUserSettings.ini`。
+- **国际服**：读取顶层 `Config\WindowsClient\GameUserSettings.ini`，不修改账户快照目录中的文件。
 
-## 配置处理
+### 自动模式的配置协作边界
 
-原有 cfg/ini 路线会定位目标区服下的 `GameUserSettings.ini`，首次应用前在原文件旁创建 `GameUserSettings.ini.valbak` 作为原始备份。禁用 Monitor 自动路线不使用这套备份/恢复语义，只做永久配置合规检查与修复。
-
-国服安装目录自动发现支持官方启动器布局 `Tencent Games\VALORANT\live`，以及 WeGame 布局 `WeGameApps\rail_apps\无畏契约(2001715)\live`、`WeGameApps\rail_apps\VALORANT(2001715)\live` 或 `WeGameApps\rail_apps\VALORANT\live`。与进程区服识别对齐，目录名为 `无畏契约`、`无畏契约(2001715)` 或 `VALORANT(2001715)` 的 `\live` 不依赖固定父级——网吧管理系统常把游戏目录重排到自有分类目录下（如 `D:\网络游戏\无畏契约\live`）。不带应用 ID 后缀的 `VALORANT\live` 与国际服官方布局歧义，仍必须位于 `Tencent Games` 或 `WeGameApps\rail_apps` 父链之下。这些布局都直接把 `live` 作为后续配置定位的根目录。
-
-运行时按多源证据区分区服，不依赖绝对安装位置。典型路径证据包括国服 `Tencent Games\VALORANT\live`、WeGame 渠道或带应用 ID 的目录，以及国际服 `Riot Games\VALORANT\live`。仅有不带发行方的 `VALORANT\live` 不能单独定区服；其他证据仍不能确认时，传统路线报错，Monitor 路线跳过 cfg。
-
-原有路线应用拉伸时会将相关分辨率、窗口位置、黑边、动态分辨率和全屏模式字段改为目标状态。处理过程保持幂等，并保留原文件换行风格。
-
-原有路线恢复时优先使用 `.valbak` 文件还原。没有备份的文件会跳过；禁用 Monitor 自动路线从不在退出时恢复 INI。
-
-### `GameUserSettings.ini` 生效文件定位
-
-国服与国际服实际加载的 `GameUserSettings.ini` 位置相反，不能把两个位置同时当作有效目标：
-
-- 国服读取账户快照：`Config\<账户目录>\WindowsClient\GameUserSettings.ini`。`<账户目录>` 通过 `Config\WindowsClient\RiotLocalMachine.ini` 的 `[UserInfo]` 节读取 `LastKnownUser`，再匹配以该 UUID 开头的目录，因此同时覆盖纯 UUID、`-ap`、`-alpha1` 等后缀。通用 `find_ini_files()` 不把国服顶层 `Config\WindowsClient\GameUserSettings.ini` 当作生效文件；Monitor 自动配置协作会额外管理这个已存在的顶层同步文件，防止它在游戏周期中把宽屏状态重新传播到账户快照。
-- 国际服读取 UE4 标准顶层位置：`Config\WindowsClient\GameUserSettings.ini`，不会改写账户快照目录中的同名文件。
-
-典型国服结构如下：
-
-```text
-Config
-├── WindowsClient
-│   ├── RiotLocalMachine.ini
-│   └── GameUserSettings.ini          # 国服同步文件，Monitor 自动配置协作同时维护
-└── <LastKnownUser>-alpha1
-    └── WindowsClient
-        └── GameUserSettings.ini      # 国服实际加载的账户快照
-```
-
-`RiotLocalMachine.ini` 示例：
-
-```ini
-[UserInfo]
-LastKnownUser=0609fd24-2dad-5c63-8da5-22c4854ef1f8
-```
-
-此时 `0609fd24-2dad-5c63-8da5-22c4854ef1f8-alpha1` 会命中，其他账户目录不会被改写。读不到 `LastKnownUser`、匹配不到账户目录或目标文件不存在时，国服定位明确失败，不会把顶层文件作为 fallback；账户快照存在时，Monitor 自动修复才会同时维护已存在的顶层同步文件。
-
-### 显示、拉伸与常见字段
-
-`[/Script/ShooterGame.ShooterGameUserSettings]` 保存 VALORANT 自己的显示、窗口、音频和硬件检测状态；`[ScalabilityGroups]` 保存 UE 画质等级；`[/Script/Engine.GameUserSettings]` 保存 UE 通用设置。游戏可在启动、退出或用户确认设置时重新写入这些值，因此排查时应读取游戏当前账户的生效文件。
-
-显示模式和分辨率相关字段：
-
-| 字段 | 含义 | 与拉伸的关系 |
-|---|---|---|
-| `ResolutionSizeX/Y` | 当前游戏渲染或窗口分辨率 | 核心目标宽高，例如 `1440x1080` |
-| `LastUserConfirmedResolutionSizeX/Y` | 用户最后确认成功的分辨率，供游戏确认和回滚 | 必须与目标宽高一致，避免游戏恢复旧值 |
-| `FullscreenMode` | 当前 UE 窗口模式 | 传统 cfg 路线为 `2`；Monitor 自动允许修改 cfg 时按选择写 `1`（默认）或 `0` |
-| `LastConfirmedFullscreenMode` | 最后确认成功的窗口模式 | 原有 cfg 路线固定为 `2`；Monitor 自动路线不检查、不修改 |
-| `PreferredFullscreenMode` | 游戏偏好的窗口模式 | 原有 cfg 路线固定为 `2`；Monitor 自动路线明确不检查、不修改 |
-| `WindowPosX/Y` | 窗口左上角坐标 | 传统 cfg 路线写 `0,0`；Monitor 自动不修改 |
-| `bShouldLetterbox` | 是否维持原始宽高比并补黑边 | `False` 是游戏侧允许画面填满输出的关键条件 |
-| `bLastConfirmedShouldLetterbox` | 最后确认的黑边状态 | 和 `bShouldLetterbox` 一致；Monitor 自动选择「不填充」时两者都是 `True` |
-| `bUseDynamicResolution` | 是否允许动态改变内部渲染分辨率 | 传统 cfg 路线写 `False`；Monitor 自动不修改 |
-
-`FullscreenMode`、`LastConfirmedFullscreenMode` 与 `PreferredFullscreenMode` 使用 UE `EWindowMode` 数值：
-
-| 值 | UE 模式 |
-|---:|---|
-| `0` | `Fullscreen`，全屏 |
-| `1` | `WindowedFullscreen`，全屏窗口模式（无边框全屏） |
-| `2` | `Windowed`，窗口模式 |
-
-传统 cfg/ini 路线把三个窗口模式字段都写为 `2`。Monitor 自动路线允许修改 cfg 时，只按用户选择维护 `FullscreenMode`，不改 `LastConfirmedFullscreenMode` 和 `PreferredFullscreenMode`。
-
-其他常见字段：
-
-| 字段 | 含义 |
-|---|---|
-| `DefaultMonitorDeviceID` / `DefaultMonitorIndex` | 游戏当前选择的 Windows Monitor 设备与序号 |
-| `LastConfirmedDefaultMonitorDeviceID` / `LastConfirmedDefaultMonitorIndex` | 最后确认成功的 Monitor 设备与序号 |
-| `bUseVSync` | 垂直同步开关 |
-| `FrameRateLimit` | 游戏帧率上限；`0.000000` 通常表示此字段不限制帧率 |
-| `DesiredScreenWidth/Height` | UE 自动配置使用的期望尺寸，不等同于当前实际分辨率 |
-| `LastUserConfirmedDesiredScreenWidth/Height` | 最后确认的期望尺寸 |
-| `bUseDesiredScreenHeight` | 是否根据 `DesiredScreenHeight` 推导分辨率；为 `False` 时判断当前分辨率必须看 `ResolutionSizeX/Y` |
-| `LastRecommendedScreenWidth/Height` | 硬件检测推荐尺寸；`-1` 表示没有有效结果 |
-| `LastCPUBenchmarkResult` / `LastGPUBenchmarkResult` | UE CPU/GPU 硬件基准结果；`-1` 表示没有有效结果 |
-| `LastGPUBenchmarkMultiplier` | GPU 基准结果倍率 |
-| `bUseHDRDisplayOutput` | HDR 输出开关 |
-| `HDRDisplayOutputNits` | HDR 目标亮度，仅在 HDR 输出开启时相关 |
-| `AudioQualityLevel` / `LastConfirmedAudioQualityLevel` | 当前与最后确认的音频质量等级 |
-
-`DesiredScreenWidth=1280`、`DesiredScreenHeight=720` 不表示游戏当前一定运行在 `1280x720`。当 `bUseDesiredScreenHeight=False` 时，实际配置仍以 `ResolutionSizeX/Y` 为准。
-
-`[ScalabilityGroups]` 中的 `sg.ViewDistanceQuality`、`sg.AntiAliasingQuality`、`sg.ShadowQuality`、`sg.GlobalIlluminationQuality`、`sg.ReflectionQuality`、`sg.PostProcessQuality`、`sg.TextureQuality`、`sg.EffectsQuality`、`sg.FoliageQuality` 与 `sg.ShadingQuality` 是 UE 画质等级，通常使用 `0..=3` 表示从低到高。它们不控制窗口模式或拉伸，ValStretch 不修改这些字段。
-
-### 真实拉伸不是单一 INI 开关
-
-配置中不存在单独的 `StretchMode` 字段。`bShouldLetterbox=False` 是 ValStretch 主动使用的 UE 黑边控制字段，只负责禁止游戏通过黑边保持宽高比；不能把它直接认定为当前国服客户端游戏 UI 中“拉伸模式”选项的持久化字段。
-
-实机按单变量验证时，仅切换游戏内“拉伸模式”、不改分辨率和窗口模式，两份候选 `GameUserSettings.ini` 的内容、文件长度、最后写入时间和 SHA-256 均保持不变；账户目录内也没有发现另一个明确的 `stretch`、`aspect`、`fill` 或 `letterbox` 持久化键。此前同时观察到 `bShouldLetterbox`、`FullscreenMode`、分辨率、窗口位置和 Monitor 绑定变化，是应用窗口模式/分辨率时的一组联动写入，不能归因于“拉伸模式”单独触发。当前证据只能确认该 UI 选项未在游戏运行期间写入这两份 INI，不能排除游戏退出、账户云同步或其他内部状态在不同阶段处理该选项。
-
-ValStretch 的完整真实拉伸仍需要三个状态域同时成立：
-
-```text
-游戏渲染分辨率
-ResolutionSizeX/Y = 1440x1080
-        ↓
-游戏不补黑边
-bShouldLetterbox=False
-        ↓
-Windows 桌面切换到同一个 1440x1080 模式
-        ↓
-NVIDIA/AMD 驱动使用全屏 GPU 缩放
-        ↓
-4:3 画面横向填满 16:9 显示器
-```
-
-因此各字段和外部状态的职责是：
-
-- `ResolutionSizeX/Y` 决定游戏渲染多少像素。
-- `bShouldLetterbox` 决定游戏是否主动保留宽高比并补黑边。
-- `FullscreenMode` 及其确认/偏好字段决定 UE 窗口模式。
-- Windows 显示模式决定桌面输出分辨率。
-- NVIDIA/AMD 驱动缩放决定非原生宽高比最终是全屏拉伸、保持比例还是不缩放；该状态不保存在 `GameUserSettings.ini` 中。
-
-仅修改 INI 而不切换桌面模式和 GPU 全屏缩放，不能保证得到真实拉伸；仅切换桌面分辨率而保留 `bShouldLetterbox=True`，游戏仍可能显示黑边。
-
-### ValStretch 的精确改写边界
-
-以目标 `1440x1080` 为例，`config::apply_stretched()` 会把以下键修改或补齐为：
-
-```ini
-ResolutionSizeX=1440
-ResolutionSizeY=1080
-LastUserConfirmedResolutionSizeX=1440
-LastUserConfirmedResolutionSizeY=1080
-WindowPosX=0
-WindowPosY=0
-bShouldLetterbox=False
-bLastConfirmedShouldLetterbox=False
-bUseDynamicResolution=False
-LastConfirmedFullscreenMode=2
-PreferredFullscreenMode=2
-FullscreenMode=2
-```
-
-传统路线对已有键更新全文件首个精确同名赋值，并不限定 ShooterGame 节。普通缺失键插在 `[/Script/Engine.GameUserSettings]` 标头后（没有该节则追加）；`FullscreenMode` 优先插在 `HDRDisplayOutputNits` 后。保留原换行风格，重复应用不继续增加同名键。
-
-ValStretch 不修改显示器设备 ID、`DesiredScreenWidth/Height`、VSync、帧率上限、HDR 开关、音频质量、硬件基准结果或 `[ScalabilityGroups]` 画质等级。原有 cfg/ini 路线会先创建 `.valbak` 再改写；禁用 Monitor 手动路线与驱动模式管理不会读取或修改 `GameUserSettings.ini`。
-
-### 禁用 Monitor 自动路线的配置协作提示
-
-禁用 Monitor 自动路线不调用 `apply_stretched()`。用户可关闭「允许修改 cfg」以跳过检查、写入和退出后的重写。开启时，`inspect_monitor_auto_config_with_targets()` 和相应修复函数按选择处理三个键。以下仅为默认组合（全屏窗口、填充）：
+用户可关闭自动页的「允许修改 cfg」跳过全部 INI 检查与写入。开启时，仅在识别出区服并定位到生效文件后，于 `[/Script/ShooterGame.ShooterGameUserSettings]` 节中维护三个键（「全屏」与「全屏窗口（无边框）」搭配「填充」均支持拉伸，默认为全屏窗口 + 填充）：
 
 ```ini
 bShouldLetterbox=False
@@ -315,272 +183,85 @@ bLastConfirmedShouldLetterbox=False
 FullscreenMode=1
 ```
 
-选择「全屏」时 `FullscreenMode=0`；选择「不填充」时两个 Letterbox 键均为 `True`。只有识别出区服并找到该区服的生效文件才检查 ShooterGame 节；配置缺失或修复失败只告警，不阻止显示事务。
-
-早期开发版本曾把这三个字段错误写入 Engine 节。当前修复函数会删除 Engine 节中的三个精确协作键，只保留 ShooterGame 节中的合规值；Engine 节其他字段不变。分辨率、确认分辨率、窗口位置、动态分辨率、`LastConfirmedFullscreenMode`、`PreferredFullscreenMode` 及其他字段全部不检查、不修改。修复保留 CRLF/LF 并保持幂等。
-
-国服 Monitor 自动路线在能够定位配置时同时检查并修复 `LastKnownUser` 账户快照和已存在的顶层 `WindowsClient\GameUserSettings.ini` 同步文件；国际服仍只处理标准顶层文件。两份文件不合规时报告具体路径和原因，但不影响 Monitor/桌面事务。
-
-配置修复仍是永久操作：不创建 `.valbak`、不写持久化 INI 快照、不进入 Monitor 自动 journal，也不在游戏退出、关闭自动模式或退出程序时恢复。多文件修复先把全部原文保存在内存中；写入前同时检查配置文件及其所在目录的只读属性，并按“文件”“目录”或“两者”明确报告阻塞路径；任一原子写入失败时回写此前已修改文件并聚合错误。修复失败只通过警告、日志和 Toast 引导用户处理对应路径，随后可在游戏内手动设置“全屏无边框窗口”和“填充”；处理后可关闭并重新开启自动模式重试。
+选择「全屏」时 `FullscreenMode=0`；选择「不填充」时两个 Letterbox 键为 `True`。同时若 `[/Script/Engine.GameUserSettings]` 中存在历史遗留或外部写入的同名冲突键（`bShouldLetterbox`、`bLastConfirmedShouldLetterbox`、`FullscreenMode`），修复时会自动清除。分辨率、窗口位置、画质等级、`LastConfirmedFullscreenMode`、`PreferredFullscreenMode` 等其他字段一律不改动。写入前检查文件及目录只读属性；多文件修复先把全部原文保存在内存中，任一原子写入失败时逆序回写已修改文件并聚合错误。配置修复不创建独立备份文件，也不阻塞显示事务。
 
 ## 自动模式流程
 
-两条路线使用独立状态机，共享 `ValorantProcess` 的多源区服判定。`VALORANT-Win64-Shipping.exe` 进程名只用于找到候选 PID，不能单独确定区服。传统路线无法确认区服时拒绝写入；Monitor 路线可以跳过 cfg 继续显示事务。
-
-原有 cfg 自动路线由 `src/monitor.rs` 管理：
+自动模式由 `src/monitor_disable_auto/` 管理，不要求用户手动选择区服：
 
 ```text
-等待游戏启动
-  -> 检测区服和配置路径
-  -> 稳定排序并保存本次目标配置文件列表
-  -> 读取并校验当前桌面分辨率
-  -> 持久化精确 ini/原分辨率 journal 并启动 watchdog
-  -> 备份并改写配置文件
-  -> 切换到目标分辨率
-  -> 等待游戏退出
-  -> 按本次保存的精确文件列表恢复配置文件
-  -> 恢复桌面分辨率
-```
-
-原有 cfg 自动路线把 ini 与桌面模式作为一次持久化事务处理。目标 ini 为空时不读取或修改显示状态；读取原始桌面分辨率失败或返回无效尺寸时不修改任何 ini。分辨率快照有效后，程序先把稳定排序后的精确 ini 列表、原始桌面分辨率、事务 ID 和阶段写入 `legacy-route-transaction.json`，完成独立 watchdog 冷启动握手后才允许首次改写。逐个改写 ini 前会先把路径加入本次“已尝试”列表，因此即使备份或写入过程中失败，即时补偿也会尝试从保留最早原文的 `.valbak` 恢复该文件。任一 ini 改写、目标桌面模式切换或 active 阶段持久化失败后，补偿会继续恢复全部已尝试文件，并在所有文件处理结束后始终尝试恢复原始桌面分辨率；单项失败不会中断后续恢复，最终错误会同时包含应用根因、每个恢复失败的文件路径和桌面恢复错误。补偿不删除 `.valbak`，也不改走其他分辨率路线。
-
-事务成功后，活动状态和持久化 journal 都保存本次实际目标的精确 ini 路径和原始桌面分辨率。游戏退出、关闭自动模式和程序退出均使用这份快照恢复，不重新扫描配置目录，避免账户切换、文件增删或目录变化导致恢复对象漂移；全部 ini 和桌面恢复成功后才删除 journal，任何恢复失败都会保留它。ValStretch 被强制终止时，watchdog 在父进程退出后按 journal 尽力恢复全部记录文件并始终恢复桌面分辨率；应用启动时也会在创建 UI 前处理遗留 journal，失败时保留准确对象、原因和重试步骤。区服识别、进程退出句柄创建、ini 应用或桌面切换任一阶段失败时，状态机会锁定该游戏 PID，只发送一次错误并保持游戏运行状态；该 PID 存续期间不再修改 ini、桌面模式或 GPU 缩放。PID 退出后失败锁解除，新 PID 可以应用；关闭再重新开启自动模式会创建新的监控实例，因此也可以主动重试仍在运行的游戏。
-
-禁用 Monitor 自动路线由 `src/monitor_disable_auto.rs` 管理。自动页不要求用户选择区服；状态机发现 VALORANT PID 后，从该进程路径、父进程、有效 Authenticode 签名以及活动 TCP 连接的反向 DNS 名称综合识别区服。数字签名和网络探测在后台执行；cfg 协作最多等待 300ms 获取签名和网络补充证据。证据冲突或仍未知时跳过本 PID 的 cfg 检查与修改并发出警告，显示器事务照常继续：
-
-```text
-等待游戏进程并综合识别区服
-  -> 仅在允许修改 cfg 且区服明确时选择配置根并尽力检查
-  -> 复检 1280x882 和稳定目标 mode_id
-  -> 保存完整原始 DisplayModeSnapshot
-  -> 要求全部 present Monitor 均处于 started 状态；检测到手动禁用时明确报错并停止本局
-  -> 持久化 Monitor/显示 journal 并启动 watchdog
-  -> 等待本局游戏窗口可见且客户区稳定
+等待游戏进程并综合识别区服（路径 / 父进程 / Authenticode 签名 / 活动 TCP 反向 DNS）
+  -> 允许改 cfg 且区服明确时尽力检查并修复生效配置（失败只告警，不阻断）
+  -> 复检 1280x882 引导模式与所选稳定目标 mode_id
+  -> 保存完整原始 DisplayModeSnapshot，校验全部 present Monitor 为 started 且可禁用
+  -> 持久化 schema 2 journal 并完成独立 watchdog 握手
+  -> 等待游戏窗口可见且客户区稳定（上限 60s）
   -> 禁用全部目标 Monitor
   -> 精确应用并验证 1280x882 引导模式
-  -> 等待游戏窗口稳定采用 1280x882，尝试同步桌面合成并重新验证
-  -> 按用户设置的引导停留时间等待
-  -> 精确应用并验证所选目标模式
-  -> 只读采样实际桌面模式、游戏窗口与前台 PID，等待同一 PID 退出
-  -> 逆序启用 Monitor
-  -> 恢复完整原始桌面模式
+  -> 等待游戏窗口稳定采用 1280x882（上限 15s），尝试 DwmFlush 并复查桌面模式
+  -> 等待用户设定的引导停留时间（默认 3000ms，可随时响应中止）
+  -> 精确应用并验证所选目标 4:3 模式
+  -> Active 阶段每秒只读观测桌面模式、游戏窗口客户区与前台 PID，等待同一 PID 退出
+  -> 逆序启用 Monitor，并按物理显示源身份恢复完整原始桌面快照
+  -> 确认退出且无其他游戏 PID 时按选项可选重申 cfg
 ```
 
-开启开关不写游戏配置。配置协作发生在选定游戏 PID 后；只有确认 PID 退出、没有其他游戏 PID 且显示恢复成功，才按本局选项再次写入。显示恢复提交完整桌面快照；回读允许驱动规范化 `dmDisplayFixedOutput` 和 Windows 对同一刷新率的相邻整数表示，不会为用户的目标另选一种模式。
+`monitor-disable-auto-transaction.json` 使用严格 schema 2：`display_source` 保存物理接口路径与实例 ID，`monitors` 为不可变初始快照。预检、每局重检与恢复均按物理身份唯一重新解析 GDI 名称，不受禁用/启用后 Windows 重排 `\\.\DISPLAYn` 影响，也不依赖 `custom-mode-registry.json`。旧 schema 1 记录不猜测补齐，原样保留并引导处理。
 
-Monitor 自动 journal 的每个阶段通过同目录临时文件、flush 和 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子更新。Windows 安全软件或只读扫描句柄短暂占用目标文件时，仅对 `ACCESS_DENIED`、`SHARING_VIOLATION` 和 `LOCK_VIOLATION` 做最长 2 秒的条件重试；文件可替换后立即继续，其他错误立即进入恢复。
+## 手动模式与驱动自定义模式
 
-自动 journal 使用严格 schema 2：`display_source` 保存禁用前核验的 Monitor 接口路径和 instance ID，`monitors` 永远是事务前已启动设备的不可变快照。预检、每局重检和恢复按该物理身份唯一匹配当前活动路径，再更新 GDI 编号；恢复不读取 `custom-mode-registry.json`，模式列表的增删不再影响恢复身份。复制显示产生多个目标、缺失身份或设备实例改变均明确拒绝，禁止按显示器型号或 GDI 编号猜测。旧 schema 1 不迁移、不删除；升级前应让旧版完成恢复，旧版无法恢复的记录必须保留并由开发者结合用户实机核对。自动运行期间的面板操作只改变即时状态，退出自动事务仍恢复原始快照。
+手动视图将四个状态域完全隔离：
 
-Active 期间每秒只读采样桌面模式、可见且非最小化游戏窗口的客户区及前台 PID；首次观察、变化及每 30 秒心跳写入 `auto_active_observation`。目标失配时额外记录 Monitor 状态，UI 显示状态变化及实际桌面尺寸，恢复匹配后更新状态。该观察不会自动重试模式切换，也不把切换焦点本身视为失败；读取失败保留错误。`findings.json` 的 `active_display_changes` 汇总变化和恢复，日志均标记非原子采样，不推断驱动或游戏是原因。
+1. **Monitor 设备状态**：批量禁用前记录全部 present Monitor 并仅停用原先 `started` 的设备；手动逐设备切换会同步更新手动事务恢复目标。正常退出、`Drop` 和 watchdog 均尽力恢复本次禁用的设备。
+2. **驱动自定义模式**：支持批量创建 `1440×1080`、`1280×960`、`1920×1440` 预设与自定义宽高/刷新率（`1..=1000Hz`），批内任一失败逆序回滚本批已创建项。若 Windows 已存在同参数模式，则验证精确 `DEVMODEW` 后登记为复用项，不重复写入驱动。模式列表支持拖拽排序，“使用中”模式禁用应用与删除按钮，删除外部模式需二次确认。
+3. **手动桌面模式**：首次手动切换前保存完整原始快照到 `manual-display-state.json`，后续切换不覆盖；仅由用户显式点击“恢复原始分辨率”还原并清理。存在手动 Monitor journal 时，仅允许本进程持有的 `Active` 事务与之共存。
+4. **全局快捷键**：仅在手动视图且自动模式关闭时注册。支持逻辑字母 `A-Z`、主键盘数字、`F1-F24`、常用 OEM 标点与修饰键组合，经托盘窗口 `MOD_NOREPEAT` 注册；录入时临时注销，新集合全部注册成功才持久化，否则回滚旧注册。
 
-看门狗诊断记录父/子 PID、可执行文件、握手路径、等待上限、握手内容长度和事务 ID 是否匹配，以及提前退出码、超时耗时与终止结果。子进程单独记录已就绪并等待父进程、父进程退出及 journal 被正常移除，便于区分仍在等待与启动/恢复失败；未配对的操作开始事件不等于崩溃或成功。
+### NVIDIA / AMD 驱动集成要点
 
-开启前检查管理员权限、既有事务、目标与引导模式及物理显示源。未提权时先由应用征求同意，再请求系统 `runas`；仅管理员实例成功发起后旧实例才退出。预检、单局失败与停止监控的区别，以及恢复失败后的处理，见[Monitor 自动模式合同](knowledge_base/11-monitor-auto-contract.md)。
+- **NVIDIA 自定义分辨率**：始终通过公开 NVAPI 枚举驱动 catalog。创建时优先通过 `nvcpl.dll` CT（`NvCplApiCTCalc` AUTO timing + `NvCplApiCTTest` + Windows unsupported-resolution cache 发布）；`CtCalcRejected` 通过类型化错误映射七语言引导。无完整 CT 能力时回退到公开 NVAPI（`GetTiming` / `TryCustomDisplay` / `SaveCustomDisplay`），若 Windows 暂未发布则保留驱动项并引导在 NVIDIA 控制面板测试保存。
+- **`nvcpl.dll` 加载**：缩放与 CT 共用 `src/nvcpl.rs::NvCplLibrary::load_first_usable()`，按固定顺序探测 NVIDIA App → NVIDIA 控制面板 → 驱动注册表登记路径 → `System32`，保留每个候选的失败细节并按真实根因分类引导。
+- **AMD 自定义分辨率**：使用 ADL2（`ADL2_Display_ModeTimingOverrideX3_Get` → `ADL2_Display_ModeTimingOverrideX2_Set`），完成后重建 context 重新枚举验证持久化。
+- **显卡缩放设置**：高级设置中的 NVIDIA（`0x66` 模式/设备、`0x67` 覆盖）与 AMD（ADLX 模式、GPU 缩放、整倍缩放、HDCP）均直接与驱动同步，写入失败回滚控件；拉伸与模式切换流程均不自动改写缩放设置。
 
-单局开始前要求全部 present Monitor 已启动且可禁用，不要预先在设备管理器中停用。引导切换要等游戏客户区连续三次达到 `1280x882`，并复查当前桌面模式；`DWM_E_COMPOSITIONDISABLED` 只告警，其他 `DwmFlush` 错误会触发恢复。60 秒窗口就绪超时和 15 秒引导采用超时都是上限，不是固定等待时间。
-
-Authenticode 签名和活动 TCP 连接反向 DNS 在后台探测；自动路线最多等待 300ms 获取签名和网络补充证据。反向 DNS 只从远端 IP 尝试获得 PTR 名称，无法证明该连接的原始域名，也可能受共享 CDN、IPv6、缺少 PTR 或 DNS 延迟影响，因此只作中等可信度提示。证据冲突或等待超时均保持区服未知，不把某个已配置目录或进程名当作默认答案。
-
-游戏退出、关闭自动模式、切换路线和退出程序复用同一停止/恢复入口。任一 Monitor 启用失败时仍继续启用其他设备并始终尝试恢复桌面模式，最后聚合错误；恢复失败时保留 journal。
-
-## 禁用 Monitor 路线
-
-`resolution_route = 1` 同时支持自动和手动视图。两者复用驱动模式目录、预设/自定义创建、稳定模式 ID、排序和状态列表，但拥有不同事务边界：手动视图由用户分别控制 Monitor 与桌面模式；自动视图由本地游戏 PID 和多源区服判定驱动完整游戏周期，配置检查只提供非阻断协作。
-
-自动页不选区服，提供「允许修改 cfg」、窗口模式和填充选项。目录不是开启条件。用户须从可应用模式中明确选择最终目标，不能把 `1280x882` 引导模式当作目标。自动开关打开期间锁定模式编辑、路径和视图；逐设备面板在事务 `Active` 阶段（包含显示状态失配）允许临时切换，不改变退出恢复目标。
-
-手动视图把四类状态作为相互独立的操作域：
-
-1. **Monitor 设备状态**：批量禁用前记录全部 present Monitor，只停用原先已启动的设备。手动面板逐台切换时会更新手动事务的恢复目标；不要将它与自动事务的临时切换混淆。
-2. **驱动自定义模式**：用户可同时选择 1440×1080、1280×960、1920×1440 三个预设，并可勾选一组自定义宽、高和整数刷新率，再批量写入当前主显示对应的 NVIDIA/AMD 驱动。预设沿用当前主显示器刷新率，自定义项使用输入的 `1..=1000Hz`；只有宽、高和刷新率都相同才视为重复，同一分辨率的不同刷新率可分别创建。批量中任一项失败会逆序删除本批已创建项。
-3. **桌面模式**：切换驱动模式前只在第一次保存完整原模式；后续切换不覆盖。Monitor 开启、APP 正常退出或崩溃恢复都不会自动改回桌面分辨率。用户只能点击“恢复原始分辨率”按完整快照恢复并清理记录；应用不提供将当前模式重设为原始模式或直接清除快照的入口。恢复失败必须明确报错，不按分辨率大小或所谓原生模式猜测新的恢复基准。
-4. **全局快捷键**：每个已创建或登记的可应用模式最多绑定一个快捷键，绑定通过稳定模式 ID 跟随模式，不受拖动排序、刷新目录或重启影响。快捷键触发与列表“应用”按钮复用 `manual_display_state::switch_primary_mode(mode_id, active_transaction_id)`，只切换主显示器的分辨率、色深和刷新率并维护原模式快照，不改写 VALORANT ini，也不提交 NVIDIA 缩放设置。存在手动 Monitor journal 时，只有当前进程持有的活动 handle 与 journal 事务 ID 一致且阶段为 `Active` 才允许切换；遗留、错配和阶段异常全部明确拒绝。
-
-显式创建/复用分辨率要求当前显示源具有非空物理路径。重新添加时用当前已核验身份替换同一模式、同一 GDI 下的空路径登记，不能仅因空路径项能按 GDI 匹配就返回已登记；其他物理设备的完整登记不迁移。Monitor 已禁用且无法取得身份时提示先启用并刷新，不再持久化新的空路径归属。
-
-NVIDIA CT 诊断按 `NvCplApiCTCalc`、`NvCplApiCTTest(Set/Save/Revert)` 分阶段记录操作开始、原始返回码、实际 GPU/display 地址和调用前后完整 timing。创建请求关联 NVAPI display ID 和预期 fingerprint；保存失败额外采集环境。仅 Revert 返回成功才报告 Set 已撤销，Set 未确认成功和 Revert 失败分别保留真实状态。用户错误包含请求宽高、刷新率、色深及控制面板核验/导出诊断的步骤，不把状态码 1 猜成刷新率上限，也不会自动降频或切换 backend。
-
-`EnumDisplaySettingsW` 返回的 Windows/PC 模式只作为创建时的隐藏查重来源，不会在刷新时全量展示。用户在 ValStretch 中选择预设时，若 Windows 已有相同宽高、色深和刷新率的模式，则验证其精确 `DEVMODEW` 可应用并把这一项登记到驱动模式目录，不再向 NVAPI/ADL 重复提交驱动自定义 timing；未被用户选择的其他 PC 模式不进入目录。复用项应用时直接切换已验证的精确 Windows `DEVMODEW`，不进入只适用于 NVIDIA/AMD 厂商目录的发布流程；从 ValStretch 列表移除时只注销引用，不删除驱动中的实际模式。UI 将这些可操作项统一列在“可应用分辨率”下；默认按创建/登记顺序倒序排列，最新模式在顶部，用户拖拽后的顺序写入独立状态文件并跨刷新、重启保留，之后新增模式仍自动插到顶部。当前主显示器的宽高和刷新率与某项一致时，该项显示“使用中”标识，刷新率匹配允许 `0.05Hz` 的驱动上报误差。标记为“使用中”的项会同时禁用应用和删除按钮，删除 API 也会在刷新主显示器状态后拒绝删除或注销当前模式。
-
-模式登记的归属与自动事务的恢复身份是两回事：登记先比 GPU 厂商，两侧物理路径均非空时比路径，任一侧为空时才比 GDI 名；自动桌面恢复则必须使用 journal 内的接口路径和实例 ID，不会按 GDI 名猜测。见[数据与配置](knowledge_base/05-data-and-configuration.md)。
-
-手动 Monitor 事务在正常退出、`Drop` 和 watchdog 中都会尝试开启本次禁用的 Monitor；其桌面快照仍只由用户显式恢复。自动 Monitor 事务则在游戏退出、停止、退出和 watchdog 恢复中先逆序启用 Monitor，再恢复本周期的完整原始桌面模式。两种路线的驱动自定义模式都长期保留，退出时不删除；删除只能由用户显式触发。删除 ValStretch 未登记所有权的外部模式前，UI 必须再次确认。
-
-全局快捷键只在 Monitor 路线的手动视图、自动拉伸关闭时注册。支持逻辑字母 `A-Z`、主键盘数字、`F1-F24`、常用 OEM 标点和 `Ctrl`、`Alt`、`Shift`、`Win`（也允许无修饰键）。字母按当前键盘布局解析；数字、功能键和标点按主键盘物理位置识别。托盘窗口用 `MOD_NOREPEAT` 注册，收到 `WM_HOTKEY` 后按修饰键和 VK 匹配当前模式，不信任已排队的旧注册 ID。录入时临时注销本应用的绑定；新集合全部注册成功才持久化，否则恢复旧集合。
-
-注册集合只包含当前主显示器模式目录中仍存在的绑定。模式暂时不在目录时保留磁盘绑定且不注册；它再次出现后自动恢复注册。成功删除或注销模式时同时移除绑定并注销对应快捷键。
-
-NVIDIA 驱动 custom catalog 始终通过公开 NVAPI 枚举。创建时优先使用 `nvcpl.dll` CT：按 `NvCplApiCTCalc` 的 AUTO timing 保存并发布 unsupported-resolution cache，Windows 模式目录会得到逻辑分辨率；CT 发布的 Add/Flush/Refresh 任一步失败都会记录已完成阶段，并在清理后提示 cache 可能残留。`NvCplApiCTCalc` 拒绝时返回类型化错误 `custom_resolution::CtCalcRejected`：驱动按显示器 EDID 能力判定，分辨率超限（实测原生 1080p 屏对高度超过 1080 的自定义模式连 60Hz 也拒绝）与刷新率不可用都可能是根因，UI 层经 downcast 用 `runtime.driver_modes_create_failed_ctcalc`（七语言）给出与根因一致的引导，不得单一归因于刷新率。若控制面板组件缺失、接口不完整或初始化失败，则使用 NVAPI 的 `GetTiming` / `TryCustomDisplay` / `SaveCustomDisplay` 保存 custom catalog，并在保存后恢复 trial，再重新枚举确认新增项所有权。保存后的重新枚举或所有权确认失败时，cleanup guard 会按实际 backend 清理本次保存项；若 NVAPI catalog 已保存但 Windows 模式目录暂不可见，则保留 catalog、registry 和 backend，明确标记为待发布，并要求用户在 NVIDIA Control Panel 的“更改分辨率 -> 自定义”中测试、保存后刷新。cache 补发使用独立的最小能力会话，只要求 Init、Add/Flush/Refresh 和 Close，不要求 CTCalc/CTTest/CTDelete。registry 单独保存 backend；无法可靠推断来源的历史条目可无破坏地尝试 cache 发布，删除时只对 NVAPI 枚举出的精确 fingerprint 使用公开 NVAPI，并明确提示旧 CT cache 可能仍需在控制面板手动清理。
-
-缩放设置与 CT 链路共用 `src/nvcpl.rs` 的能力加载器：`nvcpl.dll` 不是 NVIDIA App 独有组件，加载器按固定顺序探测 `%ProgramFiles%\NVIDIA Corporation\NVIDIA App\NvCpl` → `%ProgramFiles%\NVIDIA Corporation\Control Panel Client`（传统 NVIDIA 控制面板）→ `HKLM\SOFTWARE\NVIDIA Corporation\Global\NvCplApi\Path` 登记目录 → `%SystemRoot%\System32` 四处，重复路径只探测一次，因此只安装了驱动 + 控制面板、没有 NVIDIA App 的机器同样可用。加载失败时每个候选的路径、存在性和 Windows 错误都会保留并合并上报；仅当全部候选都属于“文件不存在 / `0x8007007E` / `0x80070485`”才引导重新安装 NVIDIA 显卡驱动并保留控制面板组件，或从 NVIDIA 官网安装 NVIDIA App，其他错误（如 `0x80070005` 拒绝访问）引导修复/更新驱动与控制面板组件并检查安全软件，不得误报为未安装 NVIDIA App。连一个候选位置都无法探测（`ProgramFiles`、注册表项与 `SystemRoot` 都不可读）时，错误直接说明没有可探测的安装位置，并要求恢复 `ProgramFiles` 后重新登录 Windows。已加载的 `nvcpl.dll` 缺少导出时，错误点明实际加载来源与路径，判定为组件版本过旧并指向更新驱动/控制面板组件或安装最新版 NVIDIA App。AUTO policy 拒绝某个宽高/刷新率时立即报错，不能把显式公式计算成功误判为可保存。逻辑尺寸与后端扫描尺寸允许不同，例如 1980×1440 可对应 1984×1440 timing；cache 始终写逻辑尺寸。
-
-AMD 使用 ADL2：先调用 `ADL2_Display_ModeTimingOverrideX3_Get` 让驱动生成完整 timing，再把返回的 `ADLDisplayModeInfoX2` 原样交给 `ADL2_Display_ModeTimingOverrideX2_Set`。现代 AMD 驱动上的 Set/Delete 会立即持久化，而 `ADL2_Flush_Driver_Data` 在该 timing override 路径固定返回错误，因此实现不调用 flush；持久化结果通过销毁 context 后重新创建 context 并重新枚举来验证，不提供成功 fallback。
-
-## 构建
+## 构建、测试与发布
 
 Windows MSVC 工具链：
 
-```cmd
-cargo build --release
+```powershell
+cargo build --release --bin valstretch        # 日常优化构建 → target\release\valstretch.exe
+cargo build --profile dist --bin valstretch   # 发布构建（fat LTO）→ target\dist\valstretch.exe
+cargo run --locked --example render-readme    # 重新生成 README 界面截图
 ```
 
-日常 `release` 关闭 LTO、使用 8 个 codegen unit 并启用增量编译，用于快速验证优化构建。最终分发构建使用保留 fat LTO、单 codegen unit 并关闭增量编译的 `dist` profile：
+提交前质量门禁（与 `.github/workflows/release.yml` 一致）：
 
-```cmd
-cargo build --profile dist
-```
-
-需要降低编译并行压力时，可为两种 profile 显式限制 Cargo 作业数：
-
-```cmd
-cargo build --release --jobs 1
-cargo build --profile dist --jobs 1
-```
-
-普通 release 产物：
-
-```text
-target\release\valstretch.exe
-```
-
-最终分发产物：
-
-```text
-target\dist\valstretch.exe
-```
-
-核心逻辑测试（硬件探针默认忽略）：
-
-```cmd
-cargo test --no-default-features --lib
-```
-
-Windows GUI 桥接层测试与静态质量门禁：
-
-```cmd
-cargo test --bin valstretch -- --test-threads=1
-cargo clippy --all-targets -- -D warnings
+```powershell
 cargo fmt --all -- --check
+cargo test --locked --no-default-features --lib
+cargo test --locked --bin valstretch -- --test-threads=1
+cargo clippy --locked --all-targets -- -D warnings
+git diff --check
 ```
 
-完整 Windows 目标类型检查：
+发布脚本位于 `scripts\release.cmd`，产出 `dist\valstretch-<version>-windows-x64.zip`（仅含 `valstretch.exe`）与 `dist\SHA256SUMS.txt`。详见 [`knowledge_base/08-build-test-release.md`](knowledge_base/08-build-test-release.md)。
 
-```cmd
-rustup target add x86_64-pc-windows-gnu
-cargo check --target x86_64-pc-windows-gnu
-```
+## 持久化数据文件
 
-## 发布脚本
-
-在仓库根目录运行：
-
-```cmd
-scripts\release.cmd
-```
-
-脚本使用 `dist` profile。在需要降低构建并行压力的机器上，可显式限制 Cargo 作业数（`0` 或省略表示使用 Cargo 默认值）：
-
-```cmd
-scripts\release.cmd -Jobs 1
-```
-
-脚本进入仓库后会先运行 `cargo fmt --all -- --check`，格式不符合时在测试和 `dist` 构建前停止，并提示执行 `cargo fmt --all` 修复。
-
-发布包只收录本次构建的 `target\dist\valstretch.exe`，不包含 README 或 `display-probe.exe`。
-
-脚本会生成：
-
-```text
-dist\valstretch-<version>-windows-x64.zip
-dist\SHA256SUMS.txt
-```
-
-`SHA256SUMS.txt` 是与 ZIP 分开发布的附件，列出包内 exe 和 ZIP 的 SHA-256。脚本对 `certutil` 输出的检查与发布规范仍有差距；具体限制和独立复核步骤见[构建、测试与发布](knowledge_base/08-build-test-release.md)。
-
-## GitHub Actions 发布
-
-自动发布工作流位于：
-
-```text
-.github/workflows/release.yml
-```
-
-推送匹配 `v*` 的 Tag 会触发 Windows `windows-latest` 构建。工作流会先运行格式检查，再校验 Tag 必须与 `Cargo.toml` 的 package version 完全一致，然后运行核心测试、Windows GUI bridge 测试和 Clippy，最后调用 `scripts\release.cmd -SkipTests -Jobs 2` 构建 `dist` profile 并生成：
-
-```text
-dist\valstretch-<version>-windows-x64.zip
-dist\SHA256SUMS.txt
-```
-
-发布工作流校验 ZIP 中只有主程序 `valstretch.exe`。构建产物同时上传为 Actions artifact；工作流使用内置 `GITHUB_TOKEN` 创建或更新 GitHub Release，并上传 ZIP 与校验文件，不需要额外保存长期访问令牌。
-
-也可以在 Actions 页面手动运行 `Windows Release`，填写 `v<version>` 并选择 Draft / Prerelease。`<version>` 取自 `Cargo.toml` 的 `[package].version`；如果版本带有预发布后缀，Tag 须保留完整后缀，工作流会自动标记为 prerelease。若该 Tag 尚不存在，Release 步骤会把它创建在本次手动运行所选提交上；若 Tag 已存在，工作流会切换到该 Tag 的提交重新构建，并创建 Release 或覆盖已有 Release 的资产，避免发布内容与 Tag 指向的源码不一致。
-
-## 拉伸实现说明
-
-真实拉伸依赖两部分：
-
-1. 游戏配置进入目标 4:3 状态。
-2. 桌面和 GPU / 显示器缩放进入全屏拉伸状态。
-
-`1440x1080`、`1280x960`、`1920x1440` 可作为批量预创建项写入 NVIDIA/AMD 驱动。切换失败时会直接报告当前主显示映射或驱动拒绝原因，不会改走另一条路线。
-
-若仍有黑边，需要用户在显卡控制面板或显示器 OSD 中把缩放方式设为全屏。
-
-高级设置中的 NVIDIA 缩放模式、缩放设备和缩放模式覆盖通过控制面板 API（`nvcpl.dll`）直接读取并写入 NVIDIA 驱动的对应设置；该组件由 NVIDIA 控制面板或 NVIDIA App 提供，两者任一即可，不要求安装 NVIDIA App。模式使用驱动的原始枚举值（全屏幕 `1`、纵横比 `2`、无缩放 `3`、整数缩放 `4`），设备使用 GPU `1`、屏幕 `2`；UI 序号通过强类型映射转换，不能直接写入驱动。setting `0x66` 同时保存模式与设备，因此修改任一项都必须带上另一项整体提交。启动程序和进入高级设置页时会以驱动状态同步三项 UI；写入失败会回滚对应控件。
-
-缩放模式覆盖 setting `0x67` 始终由用户独立控制，游戏启动、游戏退出和 ValStretch 退出均不自动修改。原有 cfg/ini 路线手动或自动应用拉伸时，核心先通过 NVAPI 将每个显示目标设为 GPU 全屏；随后会尽力把 advanced scaling setting `0x66` 同步为“全屏幕 + GPU”。NVAPI 核心成功后，`0x66` 同步失败只作为可操作警告，不会把已完成的核心缩放报告为整体失败。高级设置中选择的其他模式或设备会立即同步到 NVIDIA 驱动，但该路线下一次应用拉伸仍会尝试重新同步为“全屏幕 + GPU”。
-
-禁用 Monitor 路线的手动与自动流程都不调用 NVIDIA scaling API，不读写 `0x66`，也不读写 `0x67`。Monitor 自动周期只拥有 Monitor devnode 和桌面显示模式，恢复时不提交 NVIDIA 设置。
-
-## 设置文件
-
-用户设置保存到：
+所有持久化文件统一位于 `%APPDATA%\valstretch\`，均采用同目录临时文件 + `sync_all` + 写穿透原子替换：
 
 ```text
 %APPDATA%\valstretch\settings.json
-```
-
-设置 schema 版本为 `1`。`Settings` 使用 `#[serde(default)]`：文件中缺失的字段取 `Default`，不认识的字段忽略，所以新增或删除字段都不需要迁移、也不升版本。缺少 `schema_version` 或版本比当前程序更新时拒绝加载，后者提示升级；损坏 JSON、字段类型错误和 `validate()` 失败同样拒绝，原文件不变。只有字段改名、改类型或改含义时才递增版本号，并在 `check_schema_version()` 中加入转换步骤。常规启动会在原生 Windows 对话框中显示文件路径和完整原因，只有用户明确确认后才把原文件隔离为同目录的 `.invalid-*` 诊断副本，并原子创建全新默认文件。
-
-`ui_animations` 控制界面过渡动画。Slint 1.19 在 `MotionPreference::Reduced` 时跳过所有 `animate`，winit 后端会在启动和窗口获得焦点时按 Windows「动画效果」写入该值；`main.rs::apply_ui_animation_preference()` 在启动和切换开关时把它改为用户设置（开启为 `NoPreference`，关闭为 `Reduced`），并通过 winit 后端的 `CustomApplicationHandler::about_to_wait` 在每轮事件处理结束后重新应用，从而覆盖获得焦点时的系统值。值未变化时不写入，不会引起额外重绘。该接口只在 `i-slint-core` 中公开，因此 `i-slint-core` 作为与 `slint` 同版本精确锁定的直接依赖。
-
-`resolution_route` 决定分辨率实现路线：`0` 为原有 cfg/ini + 已有桌面模式路线，`1` 为禁用设备管理器中全部 present Monitor + NVIDIA/AMD 驱动模式管理路线，并且是当前默认值。两条路线并列存在，不互相 fallback；路线 1 同时允许 `mode = 0` 自动视图和 `mode = 1` 手动视图。
-
-路线 1 自动模式还保存：
-
-```text
-monitor_auto_target_mode_id  # 用户明确选择的稳定驱动模式 ID
-monitor_auto_guide_delay_ms  # 1280x882 稳定后的停留时间，默认 3000ms，范围 100..=30000ms
-monitor_auto_modify_cfg      # 允许维护游戏 cfg，默认 true
-monitor_auto_window_mode     # 1 全屏窗口（默认），0 全屏
-monitor_auto_fill            # 填充画面，默认 true
-```
-
-旧版本写入的 `borderless_window`、`monitor_auto_region` 等已移除字段在加载时被忽略，下次保存设置时不再写出。目标 ID 不从旧宽高或现有同尺寸模式推断；缺失时取默认空值。路线 1 自动模式若缺少自动视图或目标 ID会直接报配置校验错误；不再要求存在区服配置路径，缺少路径、识别证据冲突或配置修复失败会给出警告并允许自动周期继续。
-
-开机自启动由 `launch_at_startup` 和 `startup_minimized_to_tray` 控制，唯一实现集中在 `src/autostart.rs`。它生成 `ValStretch` 或 `ValStretch (Admin)` 的登录触发计划任务，使用当前 Windows 用户的交互式令牌；普通进程创建 `LeastPrivilege` 任务，已提升进程创建 `HighestAvailable` 任务。静默启动通过任务参数 `/silent` 传递。任务以 UTF-16 XML 注册到任务计划程序，创建后查询确认存在；切换权限级别时删除旧任务。成功迁移后清理旧 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch` 值和对应 StartupApproved 标记。exe 位于临时目录时拒绝启用，用户必须先完整解压到固定目录。
-
-用户开关提交时先同步计划任务，成功后再保存 `settings.json`；任务操作失败会恢复 UI 开关并保留此前设置。启动时无论开关状态都会同步一次，以便清理旧 Run 项或移除关闭的任务；同步失败只影响下次登录，不会终止当前 ValStretch 会话。Windows 登录早期 Explorer 尚未接受托盘图标时，托盘线程会在有限窗口内重试；最终失败会显示原生启动错误，而不是静默退出。
-
-持久化恢复与路线 1 使用七个互不替代的状态文件：
-
-```text
-%APPDATA%\valstretch\legacy-route-transaction.json
-%APPDATA%\valstretch\monitor-disable-transaction.json
 %APPDATA%\valstretch\monitor-disable-auto-transaction.json
+%APPDATA%\valstretch\monitor-disable-transaction.json
 %APPDATA%\valstretch\custom-mode-registry.json
 %APPDATA%\valstretch\driver-mode-order.json
 %APPDATA%\valstretch\driver-mode-hotkeys.json
 %APPDATA%\valstretch\manual-display-state.json
+%APPDATA%\valstretch\valstretch.log
 ```
 
-三种事务记录互不替代：旧 cfg 自动事务保存精确 INI 路径与原桌面分辨率；手动 Monitor 事务保存设备恢复目标；Monitor 自动事务使用 schema 2，保存原始设备快照、物理显示源身份和桌面模式，不含游戏 INI。自动事务与手动显示快照互斥，只有本进程持有的 `Active` 手动 Monitor 事务可以与手动显示快照共存。watchdog 最多等待 15 秒完成启动握手；未就绪时不得开始操作。各文件格式与删除条件见[数据与配置](knowledge_base/05-data-and-configuration.md)。
-
-`custom-mode-registry.json` 登记 ValStretch 创建模式的精确身份，以及用户通过 ValStretch 添加并复用的 Windows/PC 已有模式引用；前者用于所有权和精确删除，后者只控制目录展示与精确模式切换。登记项的显示源匹配优先使用 Monitor 设备接口路径（物理显示器身份，跨禁用/启用循环稳定），任一侧路径为空时才回退 GDI 显示编号——Monitor 自动路线每局游戏都会禁用再启用显示器并使 Windows 重新分配 GDI 编号，只按 GDI 名匹配会让已登记模式在下一次启动后从列表中消失。`driver-mode-order.json` 只保存当前列表的稳定模式 ID 顺序，不参与所有权判断；新模式不在已保存顺序中，因此在默认创建顺序内自动置顶。`driver-mode-hotkeys.json` 使用严格 schema v2 保存稳定模式 ID 与规范化按键组合，拒绝未知字段、未知 schema、空或重复模式 ID 以及重复快捷键。对 Windows/PC 已有模式点击“从列表移除”只注销这条引用，不会删除显卡驱动或 Windows 中的实际模式，同时会清除该模式的快捷键。`manual-display-state.json` 只保存首次手动桌面模式切换前的完整快照；只有按完整快照显式恢复成功后才删除。长期 JSON 均经统一的同目录临时文件、`sync_all` 与写穿透原子替换保存；Monitor journal 保留各自的事务重试语义。应用不提供把当前桌面模式重设为恢复基准或直接清除快照的入口。
-
-## 注意事项
-
-- 本工具针对 Windows。
-- README 面向普通用户，技术细节统一放在 `docs/`。
+- `settings.json`（schema `1`）：`#[serde(default)]` 容错缺失/未知字段，加载时对旧版遗留 `resolution_route: 0` 自动置 `auto_mode = false`、对旧版单 `config_root` 自动迁入当前所选空区服槽，`validate()` 校验值域，保存 `config_root_cn/intl`、`monitor_auto_*`、主题/语言/通知/窗口尺寸及显卡缩放最后已知值。损坏或校验失败时经用户确认隔离为 `.invalid-*` 后重建默认文件。
+- `ui_animations` 通过 `src/app/window.rs::apply_ui_animation_preference()` 与 `UiAnimationPreferenceHandler::about_to_wait` 覆盖 Slint 1.19 在焦点变化时按系统「动画效果」写入的 `MotionPreference`。
+- 开机自启动由 `src/autostart.rs` 管理，使用 Windows 登录计划任务（`ValStretch` / `ValStretch (Admin)`），普通进程创建 `LeastPrivilege`，管理员进程创建 `HighestAvailable`，静默启动传 `/silent`，位于临时目录时拒绝启用。
+- 各状态文件的精确字段与删除条件详见 [`knowledge_base/05-data-and-configuration.md`](knowledge_base/05-data-and-configuration.md)。

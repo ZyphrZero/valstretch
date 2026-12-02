@@ -1,6 +1,6 @@
 # ValStretch 项目知识库
 
-> 核对基准：`0.5.7`（`e6071d5` 及本地工作树）
+> 核对基准：`0.5.7`（`8802910`）
 >
 > 最近核对：2026-12-02（对照源码、配置和测试；不代表已完成实机验收）
 >
@@ -12,7 +12,7 @@
 
 | 文档 | 主要内容 | 适合何时阅读 |
 |---|---|---|
-| [01. 项目全景](01-project-overview.md) | 产品能力、两条分辨率路线、目录、关键约束 | 第一次接触项目 |
+| [01. 项目全景](01-project-overview.md) | 产品能力、自动与手动视图、目录、关键约束 | 第一次接触项目 |
 | [02. 系统架构](02-architecture.md) | crate 分层、依赖方向、线程模型、错误与恢复边界 | 设计或评审改动前 |
 | [03. 核心流程](03-core-workflows.md) | 手动/自动应用、Monitor 事务、配置修复、退出恢复 | 修改行为或排查状态机 |
 | [04. 模块参考](04-module-reference.md) | 每个 Rust/Slint 模块的职责、入口 API、依赖与注意事项 | 定位实现文件 |
@@ -40,7 +40,7 @@
 
 ### UI / 文案维护者
 
-先读 [UI 与 i18n](06-ui-and-i18n.md)，再读 [数据与配置](05-data-and-configuration.md) 中的设置 schema。UI 属性的默认值不能被当成持久化真相，最终设置对象由 `src/main.rs::current_settings()` 组装并交给 `src/settings.rs` 校验。
+先读 [UI 与 i18n](06-ui-and-i18n.md)，再读 [数据与配置](05-data-and-configuration.md) 中的设置 schema。UI 属性的默认值不能被当成持久化真相，最终设置对象由 `src/app/settings_panel.rs::current_settings()` 组装并交给 `src/settings.rs` 校验。
 
 ### Windows / 驱动维护者
 
@@ -68,7 +68,7 @@
 - 国服与国际服的生效 `GameUserSettings.ini` 路径不同，不能统一扫描或互相回退。
 - Monitor 自动事务和手动 Monitor 事务必须先写 journal、启动 watchdog，再改变外部状态。
 - 自动恢复必须尽力完成所有组件，并聚合报告错误，不能因第一项失败提前停止。
-- NVIDIA advanced scaling (`0x66`) 与 override (`0x67`) 是独立状态，应用拉伸不能顺带改写 override。
+- NVIDIA advanced scaling (`0x66`) 与 override (`0x67`) 是独立状态，两者均只在高级设置中由用户直接读写，拉伸与模式切换流程不修改缩放设置。
 - 性能优化是即时写入模块，不保存或恢复原始设置，不创建性能快照；部分写入失败时保留已成功写入的状态，刷新后处理根因并重试。
 - 修改或新增 i18n 文案时必须同步更新七个语言文件，并为每种语言提供正式翻译。
 - Git 提交标题直接使用 Conventional Commit，不得添加 `@` 前缀或包裹行。
@@ -77,15 +77,15 @@
 
 | 目的 | 入口 |
 |---|---|
-| GUI 启动与回调绑定 | [`src/main.rs`](../../src/main.rs) |
+| GUI 启动与编排 | [`src/main.rs`](../../src/main.rs)、[`src/app/`](../../src/app/) |
 | 核心库模块导出 | [`src/lib.rs`](../../src/lib.rs) |
+| UI 契约测试 | [`src/ui_contract_tests.rs`](../../src/ui_contract_tests.rs) |
 | 主窗口定义 | [`ui/app-window.slint`](../../ui/app-window.slint) |
 | 共享 UI 组件 | [`ui/components.slint`](../../ui/components.slint) |
-| 配置查找与改写 | [`src/config.rs`](../../src/config.rs) |
-| 传统自动模式 | [`src/monitor.rs`](../../src/monitor.rs) |
-| Monitor 自动事务 | [`src/monitor_disable_auto.rs`](../../src/monitor_disable_auto.rs) |
+| 配置查找与协作修复 | [`src/config.rs`](../../src/config.rs) |
+| Monitor 自动事务 | [`src/monitor_disable_auto.rs`](../../src/monitor_disable_auto.rs)、[`src/monitor_disable_auto/`](../../src/monitor_disable_auto/) |
 | Monitor 手动事务 | [`src/monitor_disable_route.rs`](../../src/monitor_disable_route.rs) |
-| 统一驱动模式目录 | [`src/driver_modes.rs`](../../src/driver_modes.rs) |
+| 统一驱动模式目录 | [`src/driver_modes.rs`](../../src/driver_modes.rs)、[`src/driver_modes/`](../../src/driver_modes/) |
 | 灵敏度换算 | [`src/sensitivity.rs`](../../src/sensitivity.rs) |
 | Windows 性能优化 | [`src/performance.rs`](../../src/performance.rs) |
 | 设置 schema | [`src/settings.rs`](../../src/settings.rs) |

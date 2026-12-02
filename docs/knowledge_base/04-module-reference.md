@@ -6,52 +6,31 @@
 
 ## 2. 应用入口与公共库
 
-### `src/lib.rs`
+### `src/lib.rs` / `src/ui_contract_tests.rs`
 
 职责：
 
-- 声明 library crate `vs` 的模块边界。
-- 将可被 GUI 和测试使用的核心模块公开。
-- 通过 `#[cfg(windows)]` 隔离厂商 FFI。
-- 包含 UI/桥接契约测试。
+- `src/lib.rs` 声明 library crate `vs` 的公开模块边界，并通过 `#[cfg(windows)]` 隔离厂商 FFI。
+- `src/ui_contract_tests.rs` 以 `include_str!` 锁定关键 UI 与桥接契约。
 
 改动注意：新增核心模块后需要在此导出；若 UI 结构承担事务安全或渲染不变量，应补契约测试，而不是只靠人工记忆。
 
-### `src/main.rs`
+### `src/main.rs` 与 `src/app/`
 
-职责：
+`src/main.rs` 作为二进制薄入口调用 `app::run()`；GUI 编排按职责拆分为 `src/app/` 下的 9 个运行模块与 1 个测试模块：
 
-- GUI composition root 和 Slint callback 注册。
-- 单实例、软件 renderer、字体、永久无边框窗口和窗口图标。
-- 设置加载/保存及 UI 同步；启动设置的所有权由 `AppController` 承担。
-- 编排传统自动、Monitor 自动和手动 Monitor；句柄槽位的所有权由 `AppRuntime` 承担。
-- 驱动模式后台任务、快捷键运行时和托盘。
-- Toast HWND 定位、DPI 尺寸和显示时长。
-- 性能优化的后台查询、应用、失败状态合并，以及 `selected` / `active` 两层 UI 状态同步。
-- 文件夹选择 helper、启动项和外部 URL。
-- 日志格式化与 UI 事件分发。
+- `src/app/mod.rs`：`run()` 顶层启动编排、`AppRuntime`（自动/手动 Monitor 槽位与托盘句柄，带显式 `shutdown()` 及 `Drop` 清理）、`PendingValueUpdate<T>`、Toast 状态通知与运行日志镜像。
+- `src/app/startup.rs`：CLI helper / watchdog / 诊断导出参数分发、单实例互斥量与唤醒、`load_settings_with_recovery()` / `load_hotkeys_with_recovery()`、按需 UAC 提权确认以及启动期自动/手动待恢复事务处理。
+- `src/app/window.rs`：Slint `software` 渲染后端、内嵌字体与 CJK 回落、`UiAnimationPreferenceHandler`、永久无边框拖拽与 `WM_NCHITTEST` 边缘缩放、单截图主题淡化及目录选择/打开。
+- `src/app/toast.rs`：独立 `VS-Toast` 通知窗口 DPI 定位、`NOACTIVATE + TOOLWINDOW` 样式与悬停暂停倒计时。
+- `src/app/tray.rs`：托盘事件轮询、语言与自动开关菜单同步、显隐与统一关闭/退出（`request_close()` / `quit_application()`）。
+- `src/app/driver_panel.rs`：驱动模式目录刷新、预设与自定义批量创建、拖拽排序、删除、手动模式切换、原桌面恢复，以及 Monitor 设备面板 1200ms 轮询与逐设备控制。
+- `src/app/hotkeys.rs`：按键录入映射、冲突检查与事务性热键注册/回滚。
+- `src/app/auto_bridge.rs`：`set_auto_mode()`、`handle_monitor_auto_event()`、自动页联合刷新与区服配置路径同步。
+- `src/app/settings_panel.rs`：`apply_initial_settings()`、`current_settings()`、`persist_settings()`、NVIDIA/AMD 缩放回调、Windows 性能优化后台回调、目录检测、诊断导出、自启动同步、外链与灵敏度换算。
+- `src/app/tests.rs`：`valstretch` 二进制单元测试集合。
 
-关键入口：
-
-- `main()`：启动和顶层编排。
-- `set_auto_mode()`：按路线启动/停止正确的自动状态机。
-- `handle_event()`：传统监控事件到 UI。
-- `handle_monitor_auto_event()`：Monitor 自动事件到 UI。
-- `current_settings()`：从 UI 组装完整 `Settings`。
-- `persist_settings()`：校验、保存并同步外部系统状态。
-- `load_settings_with_recovery()` / `load_hotkeys_with_recovery()`：严格加载；用户确认后隔离无效文件并创建全新默认文件。
-- `autostart::synchronize()`：同步并查询验证当前用户的 Windows 登录计划任务，并清理旧版 HKCU Run 启动项。
-- `quit_application()`：正常退出和恢复编排。
-
-改动注意：后台线程必须通过 Slint event loop 更新 UI；面向用户的底层错误要在这里映射成一致的 i18n 引导文案。
-
-### `src/app_controller.rs` / `src/app_runtime.rs` / `src/slint_adapter.rs`
-
-- `AppController`：持有启动时完整加载的 `Settings`，不持有 UI 或后台线程。
-- `AppRuntime`：集中持有两条自动路线与手动 Monitor 的运行时槽位，并统一暴露停止/完成语义。
-- `SlintAdapter`：只绑定图标字体、版本和 Toast 主题等窗口属性，不承载设置持久化或 Monitor 调度。
-
-这三个模块属于 binary crate 的私有边界；可跨平台测试的业务规则仍应放在 `vs` library 中。
+改动注意：后台线程必须通过 Slint event loop 更新 UI；面向用户的底层错误要映射成一致的 i18n 引导文案；可跨平台测试的业务规则应下沉到 `vs` library。
 
 ### `src/bin/display-probe.rs`
 
@@ -68,13 +47,10 @@
 - 从用户选择的根目录推导候选 `Saved\Config`。
 - 自动发现国服/国际服根目录。
 - 按 `GameRegion` 定位生效 INI。
-- 管理 `.valbak`。
-- 传统路线幂等改写。
-- Monitor 自动路线检查、精确修复和多文件内存回滚。
+- 自动模式配置检查、精确修复和多文件内存回滚。
 
 主要类型：
 
-- `ResolutionConfig`
 - `DiscoveredInstallRoots`
 - `MonitorAutoConfigStatus`
 - `MonitorAutoContentIssue`
@@ -87,10 +63,8 @@
 - `find_ini_files(root, region)`
 - `inspect_monitor_auto_config_with_targets()` / `monitor_auto_content_issues_with_targets()`：按所选窗口模式、填充目标检查。
 - `repair_monitor_auto_content_with_targets()` / `repair_monitor_auto_config_files_with_targets()`：内容修正与多文件写入；无 `_with_targets` 的对应入口使用默认组合 `1, true`。
-- `backup_path()` / `create_backup()` / `restore_backup()`
-- `apply_to_file()` / `apply_with_backup()` / `apply_stretched()`
 
-传统改写使用 `.valbak`，目前会改全文件首个同名键，并无按节隔离保证。Monitor 自动改写则定位 ShooterGame 节，清理 Engine 节的三个历史键；国服顶层同步文件不能替代缺失的账户快照。自动状态机关闭「允许修改 cfg」时不调用修正，开启时失败也不阻断显示事务。
+自动模式改写只定位 `[/Script/ShooterGame.ShooterGameUserSettings]` 节中的三个协作键，并清除 `[/Script/Engine.GameUserSettings]` 中可能残留的同名冲突键；国服顶层同步文件不能替代缺失的账户快照。自动状态机关闭「允许修改 cfg」时不调用修正，开启时失败也不阻断显示事务。
 
 ### `src/process.rs`
 
@@ -130,7 +104,7 @@
 - `AvailableDisplayMode`
 - `DisplayModeSnapshot`
 
-快照包含的不只是宽高，还包括设备名、色深、刷新率、flags、方向、坐标及 fixed output 等字段。恢复不允许退化成 `set_resolution(width, height)`。
+快照包含的不只是宽高，还包括设备名、色深、刷新率、flags、方向、坐标及 fixed output 等字段。
 
 ### `src/display_target.rs`
 
@@ -175,26 +149,9 @@ CCD adapter LUID/source/target
 
 ## 5. 自动流程与 Monitor 事务
 
-### `src/monitor.rs`
+### `src/recovery.rs`
 
-职责：传统 cfg 自动模式后台线程。
-
-主要类型：
-
-- `MonitorConfig`
-- `MonitorEvent`
-- `Monitor`
-
-内部流程：`run_loop()` 一次定位并保存本局精确 INI 列表，`apply_all()` 使用该列表备份/改写并切换分辨率，正常退出和即时补偿通过 `legacy_route_recovery::restore_components_with()` 尽力恢复全部文件并始终恢复桌面分辨率。
-
-关键约束：`Drop` 会停止并 join；恢复任何 INI 失败时仍必须尝试剩余 INI 和桌面分辨率。
-
-### `src/legacy_route_recovery.rs` / `src/recovery.rs`
-
-- `legacy_route_recovery.rs`：持久化旧 cfg/ini 自动事务的目标文件、已尝试文件、原始桌面分辨率与阶段；启动和 watchdog 恢复只处理精确记录对象。
-- `recovery.rs`：三种系统事务共用的严格 journal 读写、事务 ID、条件重试原子替换和 watchdog 冷启动握手。
-
-旧 cfg/ini 的正常退出、即时补偿和崩溃恢复复用同一个组件恢复聚合器；任何文件报错都不能阻止其他文件和桌面恢复。各步骤均未报错才清理 journal。注意 `restore_backup()` 在备份不存在时返回 `Ok(false)`；自动调用方没有把它作为错误，因此清理记录不证明每份 INI 都实际从备份写回。
+职责：手动与自动 Monitor 事务共用的严格 journal 读写、事务 ID、条件重试原子替换和 watchdog 冷启动握手。
 
 ### `src/monitor_device.rs`
 
@@ -213,7 +170,7 @@ CCD adapter LUID/source/target
 
 ### `src/monitor_disable_route.rs`
 
-职责：路线 1 手动 Monitor 事务。
+职责：手动 Monitor 设备事务。
 
 主要类型与入口：
 
@@ -228,9 +185,18 @@ CCD adapter LUID/source/target
 
 Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`。批量禁用前记录全部 present 设备，只禁用 started 设备。手动逐台切换时，`ActiveMonitorDisableRoute::set_monitor_enabled()` 先将用户选择写为该设备的恢复目标。`restore()`、`Drop` 和 watchdog 都按记录核对设备，不恢复桌面模式。
 
-### `src/monitor_disable_auto.rs`
+### `src/monitor_disable_auto.rs` 与 `src/monitor_disable_auto/`
 
-职责：路线 1 自动模式的多源进程区服判定、可选配置协作、窗口门禁、Monitor/显示事务、journal 和 watchdog。
+职责：自动模式状态机、多源进程区服判定、可选配置协作、窗口门禁、Active 期观测、Monitor/显示事务、schema 2 journal 和 watchdog。
+
+子模块分层：
+
+- `monitor_disable_auto.rs`：状态机主循环、`MonitorDisableAuto` 句柄与事件定义。
+- `monitor_disable_auto/cfg_sync.rs`：进程区服筛选、配置检查修复与游戏退出后重申。
+- `monitor_disable_auto/observation.rs`：`Active` 阶段每秒只读桌面/窗口/前台采样。
+- `monitor_disable_auto/source.rs`：`DisplaySource` 物理身份与 GDI 重解析。
+- `monitor_disable_auto/transaction.rs`：schema 2 journal 持久化、外部状态应用/恢复与 watchdog。
+- `monitor_disable_auto/tests.rs`：状态机与恢复事务单元测试。
 
 主要类型：
 
@@ -246,40 +212,29 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 - `MonitorDisableAuto::start()` / `stop()` / `is_finished()`
 - `journal_path()` / `has_pending_transaction()` / `load_pending_journal()`
 - `restore_pending_transaction()`
+- `set_monitor_enabled_during_auto()`
 - `run_recovery_watchdog()`
-
-内部关键边界：
-
-- `prepare_session()`：开启前检查权限、冲突事务和模式，捕获目标显示器的物理身份；不检查游戏 INI。
-- `run_loop()`：按 PID 运行状态机；仅允许改 cfg 时才检查或修正，模式与物理显示源复检失败则停止监控。
-- `begin_cycle()`：创建单局 journal 并应用外部状态。
-- `apply_external_state()`：阶段化 Monitor/引导/目标切换。
-- `restore_external_state()`：设备和桌面尽力恢复。
-- `set_monitor_enabled_during_auto()`：仅在 `Active` 阶段切换快照内仍 present 的设备，不修改恢复目标。
-- `reassert_monitor_auto_config_after_exit_with_targets()`：确认本局退出、显示恢复成功且无其他游戏 PID 时，按本局区服、目录和配置目标尽力重写；默认组合有同名无后缀入口。
 
 `monitor-disable-auto-transaction.json` 为 schema `2`。`monitor_disable_auto/source.rs` 的 `DisplaySource` 捕获接口路径及实例 ID，恢复时按两者唯一解析当前 GDI 名，不依赖模式 registry。旧记录不补齐、不迁移；应保留记录，让生成它的版本先完成恢复。
 
 ## 6. 驱动模式
 
-### `src/driver_modes.rs`
+### `src/driver_modes.rs` 与 `src/driver_modes/`
 
 职责：NVIDIA/AMD 和 Windows 既有模式的统一主显示目录。
 
-主要类型：
+子模块分层：
 
-- `GpuVendor`
-- `DriverDisplayTarget`
-- `CustomModeRequest`
-- `CustomModeDescriptor`
-- `DriverModeCatalog`
-- `ResolvedDriverMode`
-- `CreateModesResult`
-- `DeleteModeOutcome` / `DeleteModeResult`
+- `driver_modes.rs`：模块门面与统一公开重导出。
+- `driver_modes/types.rs`：公共类型（`GpuVendor`、`CustomModeDescriptor`、`DriverModeCatalog`、`CustomModeRequest` 等）与稳定 ID 计算。
+- `driver_modes/store.rs`：`custom-mode-registry.json` 与 `driver-mode-order.json` 校验和原子持久化。
+- `driver_modes/catalog.rs`：后端会话管理、启动重试、目录组装、活动模式匹配与顺序应用。
+- `driver_modes/provisioning.rs`：预设/自定义批量创建、已有 Windows 模式登记、缓存补发、安全删除（区分已知后端、旧版自有记录与外部未知来源 NVIDIA 模式）与失败逆序补偿。
+- `driver_modes/tests.rs`：目录、归属、排序与删除策略单元测试。
 
 主要入口：
 
-- `enumerate_primary_modes()`
+- `enumerate_primary_modes()` / `enumerate_primary_modes_after_startup()`
 - `resolve_primary_mode_for_auto()`
 - `ensure_monitor_auto_guide_mode()`
 - `save_primary_mode_order()`
@@ -287,18 +242,7 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 - `ensure_primary_mode_published()`
 - `delete_primary_mode()`
 
-持久化：
-
-- `custom-mode-registry.json`
-- `driver-mode-order.json`
-
-`RegistryTarget::same_display_source()` 先比 GPU 厂商，再优先比双方非空的物理 Monitor 路径；任一侧无路径才比 GDI 名。这条匹配规则不是创建凭据：新增或登记必须取得非空物理路径。`stable_mode_id()` 则对 `ModeIdentity` 计算哈希，不含 GDI 名或物理路径。
-
-私有子模块按职责分层：
-
-- `driver_modes/catalog.rs`：枚举入口，转给父模块 `enumerate_primary_modes_impl()` 打开会话、组装目录。
-- `driver_modes/store.rs`：调用父模块的 `validate_registry()` / `validate_mode_order()`，通过 `atomic_file` 原子保存。
-- `driver_modes/provisioning.rs`：创建、发布和删除工作流入口；后端补偿仍由父模块统一维护。
+`RegistryTarget::same_display_source()` 先比 GPU 厂商，再优先比双方非空的物理 Monitor 路径；任一侧无路径才比 GDI 名。新增或登记必须取得非空物理路径。`stable_mode_id()` 对 `ModeIdentity` 计算哈希，不含 GDI 名或物理路径。
 
 ### `src/custom_resolution.rs`
 
@@ -308,6 +252,7 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 
 - `CustomResolutionSpec`
 - `CustomModeFingerprint`
+- `CtCalcRejected`
 - `enumerate_custom_modes()`
 - `prepare_custom_mode()`
 - `create_and_apply_custom_mode()`
@@ -315,23 +260,23 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 - `publish_existing_custom_mode()`
 - `delete_custom_mode()` / `delete_custom_mode_if_present()`
 
-创建优先使用控制面板 CT 接口计算、测试并保存 timing，通过 unsupported-resolution cache 发布 Windows 模式。当前 `prepare_backend()` 对 **CT 会话打开失败**记录警告后改走公开 NVAPI；已打开 CT 后的 timing 计算失败则直接返回错误。这是现有分支，不应扩展为吞掉驱动错误的通用 fallback。Windows 未验证发布时，CT 分支尝试清理本次保存项并报错；公开 NVAPI 分支可保留 catalog 和登记，明确标记未发布，引导用户在 NVIDIA 控制面板测试、保存后刷新。
+创建优先使用控制面板 CT 接口计算、测试并保存 timing，通过 unsupported-resolution cache 发布 Windows 模式。CT 会话打开失败记录警告后改走公开 NVAPI；已打开 CT 后的 timing 计算失败直接返回错误。Windows 未验证发布时，CT 分支尝试清理本次保存项并报错；公开 NVAPI 分支可保留 catalog 和登记，明确标记未发布，引导用户在 NVIDIA 控制面板测试、保存后刷新。
 
 ### `src/amd_adl.rs`
 
 职责：AMD ADL2 timing override：显示映射、枚举、完整 timing 生成、创建、删除和写后复查。
 
-这是 Windows 下的 crate 内部模块。生产代码写后在同一 ADL context 中重新枚举；跨 context 的持久化检查属于默认忽略的硬件测试。`driver_modes` 在 ADL 创建复查成功后即设置 `windows_published=true`，没有在该分支另做 Windows 模式验证。入列表不是 Windows 一定能切换的证明。不要添加 `ADL2_Flush_Driver_Data` 成功 fallback。
+这是 Windows 下的 crate 内部模块。生产代码写后在同一 ADL context 中重新枚举；跨 context 的持久化检查属于默认忽略的硬件测试。不要添加 `ADL2_Flush_Driver_Data` 成功 fallback。
 
 ### `src/nvapi.rs`
 
-职责：动态加载 `nvapi64.dll`、初始化 NVAPI、查询 interface 并在 `Drop` 中卸载 NVAPI。此模块和 `scaling.rs` 的全屏缩放入口都按 DLL 名调用 `LoadLibraryA`，不是固定 System32 绝对路径。
+职责：动态加载 `nvapi64.dll`、初始化 NVAPI、查询 interface 并在 `Drop` 中卸载 NVAPI。
 
 ### `src/nvcpl.rs`
 
 职责：`nvcpl.dll`（NVIDIA 控制面板 API）的唯一定位、加载与符号绑定入口，统一提供业务模块需要的 DLL 生命周期和错误分类。`scaling.rs` 与 `custom_resolution.rs` 共用它。
 
-`nvcpl.dll` 不是 NVIDIA App 独有组件，按固定顺序探测四处，重复路径只探测一次：
+按固定顺序探测四处，重复路径只探测一次：
 
 ```text
 1. %ProgramFiles%\NVIDIA Corporation\NVIDIA App\NvCpl\nvcpl.dll   (NVIDIA App)
@@ -340,7 +285,7 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 4. %SystemRoot%\System32\nvcpl.dll                                 (Windows 系统目录)
 ```
 
-生产入口是 `NvCplLibrary::load_first_usable()`。缩放、CT timing 和缓存发布各自声明所需导出，候选需经 `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`、绑定和 `NvCplApiInit` 全部成功才会被选中。注册表键缺失只表示继续探测。`NvCplLibrary::load()` 仅在 `#[cfg(test)]` 下编译，只验证能加载 DLL，不能证明任何生产能力可用。
+生产入口是 `NvCplLibrary::load_first_usable()`。缩放、CT timing 和缓存发布各自声明所需导出，候选需经 `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`、绑定和 `NvCplApiInit` 全部成功才会被选中。
 
 错误合同：
 
@@ -361,10 +306,9 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 - `HotkeyModifiers`
 - `HotkeyKey`
 - `DriverModeHotkeyBinding`
-- `DriverModeHotkeyStore`
-- `format_hotkey()`
+- `DriverModeHotkeys`
 - `driver_mode_hotkeys_path()`
-- `load()` / `save()`
+- `load_from_path()` / `save_to_path()`
 
 文件 schema 当前为 `2`，文件名 `driver-mode-hotkeys.json`。
 
@@ -396,21 +340,20 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 - `ScalingVendor`
 - `AmdScalingMethod`
 - `AmdScalingSettings`
-- `ScalingReport`
 
 主要入口：
 
-- NVIDIA 设置读取/写入和 override 读写 API。
-- AMD 设置读取/写入 API。
-- `apply_fullscreen_scaling()`：传统应用流程的非致命全屏缩放尝试。
+- `detect_primary_scaling_vendor()`
+- NVIDIA 设置读写（`0x66`）和 override 读写（`0x67`）API。
+- AMD 设置读写 API（缩放模式、GPU 缩放、整倍缩放、HDCP）。
 
-关键约束：NVIDIA setting `0x66` 的 advanced scaling 和 `0x67` 的 override 独立；拉伸应用通过 NVAPI 先设置每个显示目标的 GPU 全屏，再尽力同步 `0x66` 的 method/device；`0x66` 同步失败只产生警告，不改变 NVAPI 核心成功结果，也不改变 `0x67`。
+关键约束：NVIDIA setting `0x66` 与 `0x67` 独立，均只在高级设置中由用户直接读写，写入失败回滚对应 UI 控件；拉伸与模式切换流程不改动驱动缩放设置。
 
 ### `src/amd_adlx.rs`
 
 职责：AMD ADLX 动态接口，提供 scaling mode、GPU scaling、integer scaling 和 HDCP 的读写。上层通过 `scaling.rs` 访问。
 
-## 9. 性能、设置、灵敏度、i18n 与日志
+## 9. 性能、设置、灵敏度、i18n、自启动与日志
 
 ### `src/sensitivity.rs`
 
@@ -424,8 +367,6 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 - `sanitize_input()`：只保留 ASCII 数字和第一个小数点。
 - `format_result()`：拒绝非有限值，最多显示三位小数并去掉末尾零。
 
-改动注意：UI 中 `x 0.75`、`x 0.314286`、`x 3.181818` 只是帮助用户理解的标签；实际计算必须继续调用本模块，不能解析或复用这些显示字符串。比例、模式顺序、精度变化要同步单测、Slint 契约测试和用户知识库。
-
 ### `src/performance.rs`
 
 职责：查询、即时应用并复检 Windows 游戏模式、控制器启动 Game Bar、Game DVR/后台捕获和活动电源计划。
@@ -434,52 +375,27 @@ Journal schema 当前为 `3`，文件名为 `monitor-disable-transaction.json`�
 
 - `PerformanceOption`：四个可即时同步的性能开关项目。
 - `PerformanceStatus`：Windows 当前实际状态。
-- `query_status()`：读取全部系统状态，不读取持久化快照。
-- `set_option(option, enabled)`：即时写入单个项目的目标值并精确复检；其他项目不修改，失败不回滚。
+- `query_status()` / `set_option(option, enabled)`。
 
-改动注意：性能模块不保存原值、不提供恢复或清空事务。部分写入失败时保留已成功写入的系统状态，重新查询并提供与根因一致的重试引导。完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
+完整合同见 [Windows 性能优化子系统](12-performance-optimization.md)。
+
+### `src/autostart.rs`
+
+职责：管理当前用户的 Windows 登录计划任务（`ValStretch` / `ValStretch (Admin)`），按当前进程权限选择 `LeastPrivilege` 或 `HighestAvailable`，创建后查询验证，并在同步时清理旧版 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ValStretch` 注册表启动项。
 
 ### `src/settings.rs`
 
-职责：显式版本的完整严格 JSON schema、默认值、缺失/未知/旧 schema 拒绝、跨字段校验和原子保存。
+职责：`settings.json` 容错加载（缺失字段取默认、未知字段忽略，并将旧 `resolution_route: 0` 规范化为 `auto_mode = false`、将旧单槽 `config_root` 迁入当前空区服槽）、版本检查、跨字段校验和原子保存。
 
-主要类型与入口：
-
-- `Settings`
-- `SettingsValidationError`
-- `Settings::load()`
-- `Settings::validate()`
-- `Settings::save()`
-
-新增字段必须同步 `Settings`、`Default`、校验、UI 属性、`main.rs::current_settings()` 和完整严格加载测试；不添加补字段或旧 schema 迁移分支。
+新增字段必须同步 `Settings`、`Default`、校验、UI 属性、`app/settings_panel.rs::current_settings()` 和加载/校验测试；不兼容结构变更才递增 schema 版本。
 
 ### `src/i18n.rs`
 
-职责：使用 `build.rs` 从七份 TOML 生成的静态排序表，按 dotted-path key 二分查询；生产运行时不解析 TOML、不构造 map。
-
-主要类型与入口：
-
-- `Language`
-- `t(language, key)`
-- `tr(language, key, args)`
-- `option_list(language, keys)`
-
-缺 key 直接 panic，不 fallback；测试会校验语言 key 和 `{0}` 等占位符集合。
+职责：使用 `build.rs` 从七份 TOML 生成的静态排序表，按 dotted-path key 二分查询；生产运行时不解析 TOML、不构造 map。缺 key 直接 panic，不 fallback。
 
 ### `src/runtime_log.rs`
 
-职责：将 `env_logger` 输出保留在标准日志通道，把全部启用的记录追加持久化到 `%APPDATA%\valstretch\valstretch.log`，并把应用自身 target 的记录镜像到线程安全 UI 缓冲区。
-
-主要类型与入口：
-
-- `UI_MIRROR_TARGET`
-- `RuntimeLogEntry`
-- `RuntimeLogBuffer::drain()`
-- `init()`
-
-日志文件按大小轮转为 `.1`、`.2`、`.3`，每行写入后立即 flush；日志目录创建或文件打开失败会阻止启动并显示准确路径与权限处理步骤。
-
-UI 使用定时器 drain，避免从日志线程直接触碰 Slint。
+职责：将 `env_logger` 输出保留在标准日志通道，把全部启用的记录追加持久化到 `%APPDATA%\valstretch\valstretch.log`（按 8MB 轮转为 `.1`、`.2`、`.3`），并把应用自身 target 的记录镜像到线程安全 UI 缓冲区。
 
 ## 10. Slint 文件
 
@@ -487,16 +403,13 @@ UI 使用定时器 drain，避免从日志线程直接触碰 Slint。
 
 主窗口真相来源，包含：
 
-- 自动/手动主页。
-- 路线选择和高级设置。
-- Windows 性能优化二级页面。
+- 自动/手动主页与驱动模式管理、排序、快捷键弹窗。
+- 高级设置与 Windows 性能优化二级页面。
 - 永久无边框的应用内标题栏、拖动区和窗口控制。
 - 三种鼠标灵敏度换算及解释 Tips。
-- 驱动模式管理、排序、快捷键弹窗。
-- Monitor 自动状态。
+- Monitor 自动状态与逐设备面板。
 - 关于、捐赠和免责声明。
-- 唯一窗口级 Tips overlay。
-- `ToastWindow`。
+- 唯一窗口级 Tips overlay 与 `ToastWindow`。
 
 ### `ui/components.slint`
 
@@ -504,24 +417,23 @@ UI 使用定时器 drain，避免从日志线程直接触碰 Slint。
 
 ### `ui/theme.slint`
 
-主题颜色、尺寸等全局常量。修改颜色时需检查明暗主题、禁用/hover/pressed 状态和软件 renderer 输出。
+主题颜色、圆角、字体与间距全局令牌。
 
 ## 11. 按任务定位文件
 
 | 任务 | 首要文件 | 同步检查 |
 |---|---|---|
-| 改传统 INI 字段 | `config.rs` | `monitor.rs`、config tests、技术文档 |
-| 改 Monitor 自动字段 | `config.rs` | `monitor_disable_auto.rs`、七语言错误文案 |
-| 改区服识别 | `process.rs` | `config.rs`、两种自动状态机测试 |
-| 改显示模式验证 | `display.rs` | `driver_modes.rs`、`manual_display_state.rs`、自动 journal |
-| 改 Monitor 启停 | `monitor_device.rs` | 两个事务模块和 watchdog 测试 |
-| 改 NVIDIA 模式创建 | `custom_resolution.rs` | `nvcpl.rs`、`nvapi.rs`、`driver_modes.rs` |
-| 改 AMD 模式创建 | `amd_adl.rs` | `display_target.rs`、`driver_modes.rs` |
-| 改缩放设置 | `scaling.rs` | `amd_adlx.rs`、`main.rs` UI 回滚、settings |
-| 改灵敏度换算 | `sensitivity.rs` | `main.rs` callback、`app-window.slint`、模块单测、用户知识库 |
-| 改性能优化 | `performance.rs` | `main.rs`、`app-window.slint`、UI 契约、性能专题文档 |
-| 改开机自启动 | `main.rs`、`autostart.rs` | schtasks、登录任务 XML、旧 Run 项迁移、i18n、用户排障 |
-| 新增设置 | `settings.rs` | `main.rs`、Slint、i18n、测试 |
-| 改 UI | `.slint` | `main.rs` callback、`lib.rs` 契约测试 |
-| 改托盘/快捷键 | `tray_win.rs` | `driver_mode_hotkeys.rs`、`main.rs` |
+| 改 Monitor 自动配置协作 | `config.rs` | `monitor_disable_auto/cfg_sync.rs`、七语言错误文案 |
+| 改区服识别 | `process.rs` | `config.rs`、`monitor_disable_auto/cfg_sync.rs` |
+| 改显示模式验证 | `display.rs` | `driver_modes/`、`manual_display_state.rs`、自动 journal |
+| 改 Monitor 启停 | `monitor_device.rs` | `monitor_disable_route.rs`、`monitor_disable_auto/transaction.rs`、watchdog 测试 |
+| 改 NVIDIA 模式创建 | `custom_resolution.rs` | `nvcpl.rs`、`nvapi.rs`、`driver_modes/` |
+| 改 AMD 模式创建 | `amd_adl.rs` | `display_target.rs`、`driver_modes/` |
+| 改缩放设置 | `scaling.rs` | `amd_adlx.rs`、`app/settings_panel.rs` UI 回滚、settings |
+| 改灵敏度换算 | `sensitivity.rs` | `app/settings_panel.rs` callback、`app-window.slint`、模块单测、用户知识库 |
+| 改性能优化 | `performance.rs` | `app/settings_panel.rs`、`app-window.slint`、UI 契约、性能专题文档 |
+| 改开机自启动 | `app/settings_panel.rs`、`autostart.rs` | schtasks、登录任务 XML、i18n、用户排障 |
+| 新增设置 | `settings.rs` | `app/settings_panel.rs`、Slint、i18n、测试 |
+| 改 UI | `.slint` | `src/app/` callback、`ui_contract_tests.rs` 契约测试 |
+| 改托盘/快捷键 | `tray_win.rs` | `driver_mode_hotkeys.rs`、`app/tray.rs`、`app/hotkeys.rs` |
 | 改发布产物 | `release.cmd` | Cargo profiles、release workflow、技术文档 |

@@ -35,7 +35,7 @@ ValStretch 只面向 Windows 10 / 11 x64 上的 VALORANT。以下方向不会被
 - 注入游戏进程、读写游戏内存，或以任何方式绕过反作弊。
 - 云端服务、账号系统或遥测。
 
-较大的改动（新模块、新的分辨率路线、改变自动模式状态机或持久化格式）请先开 issue 讨论方案，再开始编码。
+较大的改动（新模块、改变自动模式状态机或持久化格式）请先开 issue 讨论方案，再开始编码。
 
 ## 开发环境
 
@@ -69,7 +69,8 @@ cargo check --target x86_64-pc-windows-gnu --no-default-features --lib
 | 路径 | 职责 |
 | --- | --- |
 | `src/lib.rs` 及其模块 | lib crate `vs`：配置、显示、Monitor 事务、驱动模式、设置、i18n 等与界面无关的逻辑，可跨平台测试 |
-| `src/main.rs` | bin crate `valstretch`：Slint 与逻辑之间的桥接、回调、托盘、Toast 和窗口系统集成 |
+| `src/main.rs` 与 `src/app/` | bin crate `valstretch`：Slint 与逻辑之间的桥接、回调、托盘、Toast 和窗口系统集成 |
+| `src/ui_contract_tests.rs` | lib crate 内的 UI 与桥接源码契约测试 |
 | `ui/*.slint` | 界面的真相来源：`app-window.slint`、`components.slint`、`theme.slint` |
 | `assets/i18n/*.toml` | 七种语言文案，由 `build.rs` 在编译期校验 |
 | `build.rs` | 编译 Slint、校验翻译、嵌入图标 |
@@ -82,7 +83,7 @@ cargo check --target x86_64-pc-windows-gnu --no-default-features --lib
 
 ### 通用
 
-- 新逻辑优先放进 lib crate 并配上测试；`main.rs` 只做 UI 桥接和系统集成。
+- 新逻辑优先放进 lib crate 并配上测试；`src/main.rs` 与 `src/app/` 只做 UI 桥接和系统集成。
 - Windows 专属代码用 `#[cfg(windows)]` 隔离，保证 `cargo test --no-default-features --lib` 在非 Windows 平台仍能编译运行。
 - 使用 `cargo fmt --all` 格式化，`cargo clippy --all-targets -- -D warnings` 必须零警告。
 - 标识符使用英文；注释、文档和用户可见文案默认使用简体中文，与现有代码保持一致。注释说明“为什么”和关键约束，不复述代码。
@@ -94,7 +95,7 @@ cargo check --target x86_64-pc-windows-gnu --no-default-features --lib
 这是本项目最重要的规范：
 
 - 失败必须以错误、日志或测试失败的形式如实暴露，不吞掉错误、不伪造成功。
-- 多步恢复要尽力完成所有步骤，最后聚合报告错误，不能在第一项失败时提前返回。例如任一配置文件恢复失败时，仍要继续恢复其他文件和桌面分辨率。
+- 多步恢复要尽力完成所有步骤，最后聚合报告错误，不能在第一项失败时提前返回。例如某台 Monitor 恢复失败时，仍要继续恢复其余设备并尝试恢复原始桌面分辨率。
 - 面向用户的错误必须同时包含：准确的失败原因、相关对象（文件路径、区服、显示器、驱动）、必要的技术细节、下一步怎么处理，以及处理后如何重试。同一根因在预检、日志、Toast 等出口要使用一致的引导文案。用户无法自行恢复时，要说明限制和所需的外部条件，不给出虚假的解决步骤。
 
 ```text
@@ -119,7 +120,7 @@ cargo check --target x86_64-pc-windows-gnu --no-default-features --lib
 
 - 界面改动在 `.slint` 文件中完成，Rust 侧只负责属性和回调桥接。
 - 主窗口永久使用应用内无边框标题栏，不要加入原生标题栏或运行期切换窗口装饰。
-- Tips 提示卡必须画在同一窗口的统一浮层中，不要换成原生 popup。新增或调整 Tips 时，要在 `src/lib.rs` 的 `ui_contract_tests` 中补充 UI 契约测试。
+- Tips 提示卡必须画在同一窗口的统一浮层中，不要换成原生 popup。新增或调整 Tips 时，要在 `src/ui_contract_tests.rs` 中补充 UI 契约测试。
 - 检查七种语言、100%–150% DPI、深色与浅色主题下的文字都不重叠，关键操作不被截断。
 - 修改主界面后，运行 `cargo run --locked --example render-readme` 重新生成 `docs/images/` 中的截图，检查后与改动一起提交。
 
@@ -131,7 +132,7 @@ cargo check --target x86_64-pc-windows-gnu --no-default-features --lib
 
 ### 设置
 
-- 新增设置字段时，同步修改 `Settings`、`Default`、`validate()`、UI 属性和 `main.rs` 中的 `current_settings()`；如果新字段的默认值对老用户有特别含义，补一个旧文件缺失该字段时取默认值的测试。
+- 新增设置字段时，同步修改 `Settings`、`Default`、`validate()`、UI 属性和 `src/app/settings_panel.rs::current_settings()`；如果新字段的默认值对老用户有特别含义，补一个旧文件缺失该字段时取默认值的测试。
 - 跨字段约束写进 `validate()`，不要只靠在 UI 中禁用控件来保证。
 
 ## 测试
@@ -145,7 +146,7 @@ cargo check --target x86_64-pc-windows-gnu --no-default-features --lib
   ```
 
   会改变外部状态的测试必须先记录原状态，并在失败路径上也尽力恢复。
-- 锁定关键行为的契约测试（例如 `monitor.rs` 中的 `resolution_restore_is_attempted_when_config_restore_fails`）不能为了让改动通过而削弱。行为确实需要改变时，同时更新测试、`AGENTS.md` 和相关文档。
+- 锁定关键行为的契约测试（例如 `monitor_disable_auto` 中的恢复聚合测试、`config.rs` 的区服定位测试以及 `ui_contract_tests.rs` 中的界面契约）不能为了让改动通过而削弱。行为确实需要改变时，同时更新测试、`AGENTS.md` 和相关文档。
 
 ## 提交前检查
 
@@ -228,7 +229,7 @@ docs(knowledge-base): document driver mode lifecycle
 
 一项改动满足以下条件才算完成：
 
-- 行为符合当前路线和各状态的归属，没有吞掉错误或伪造成功。
+- 行为符合各状态域的归属和事务边界，没有吞掉错误或伪造成功。
 - 失败显式、可诊断，并给出可执行的下一步。
 - 设置 schema、UI、i18n 与文档已同步。
 - 测试覆盖与改动风险相称，格式、测试、Clippy 和 `git diff --check` 全部通过。

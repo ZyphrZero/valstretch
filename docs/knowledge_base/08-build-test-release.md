@@ -35,7 +35,7 @@ cargo fmt --all -- --check
 cargo test --no-default-features --lib
 ```
 
-`--no-default-features --lib` 覆盖 config、process、monitor、settings、i18n、驱动模式纯逻辑等跨平台测试，不会启动 GUI。
+`--no-default-features --lib` 覆盖 `config`、`process`、`monitor_disable_auto`、`monitor_disable_route`、`settings`、`i18n`、`driver_modes` 与 `ui_contract_tests` 等跨平台测试，不会启动 GUI。
 
 ### Windows GUI 测试
 
@@ -121,8 +121,8 @@ scripts\release.cmd -Jobs 2
 
 1. 读取 `Cargo.toml` 版本。
 2. `cargo fmt --all -- --check`，格式检查失败时在测试和构建前停止，并提示运行 `cargo fmt --all`。
-3. 可选运行完整 `cargo test`。
-4. `cargo build --profile dist`。
+3. 可选运行 `cargo test --locked --no-default-features --lib` 与 `cargo test --locked --bin valstretch -- --test-threads=1`（与 CI 门禁保持一致）。
+4. `cargo build --locked --profile dist --bin valstretch`。
 5. 检查 `target\dist\valstretch.exe` 存在；不存在立即失败，不使用旧 exe。
 6. 复制到随机 staging 目录。
 7. 创建 `dist\valstretch-<version>-windows-x64.zip`。
@@ -159,7 +159,7 @@ scripts\release.cmd -Jobs 2
 
 非 Windows 核心检查能验证：
 
-- 配置解析/改写/恢复逻辑。
+- 配置解析、合规检查、修复与多文件内存回滚逻辑。
 - 区服路径判定。
 - 纯逻辑状态机和稳定采样。
 - 设置 schema、默认值、未知字段和 i18n。

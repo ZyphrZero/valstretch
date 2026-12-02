@@ -67,14 +67,7 @@ cargo run --no-default-features --bin display-probe
 
 ### `DisplayModeSnapshot`
 
-Monitor 自动和手动桌面模式恢复使用完整快照；传统 cfg 路线只记录宽高，不具备同样的恢复能力。只保存宽高会丢失：
-
-- 多显示器坐标。
-- 色深。
-- 刷新率。
-- 方向。
-- flags。
-- 设备选择。
+Monitor 自动和手动桌面模式恢复统一使用完整快照，不会退化成只保存宽高（只保存宽高会丢失多显示器坐标、色深、刷新率、方向、flags 与 fixed output 等字段）。
 
 Monitor 自动 journal 和手动桌面状态文件各自保存快照，不能互相借用。
 
@@ -85,7 +78,7 @@ Monitor 自动 journal 和手动桌面状态文件各自保存快照，不能互
 ### 枚举合同
 
 - 手动批量禁用先记录**全部 present** 设备，只对其中 started 的设备执行禁用。逐台开关可更新指定设备在手动 journal 中的恢复目标。
-- 自动路线在发现 PID 后要求**全部 present 设备均已 started**。若不满足，本局在创建 journal 和切换显示之前失败；应先启用报错设备、完全退出游戏再重试。`Active` 阶段允许临时切换事务内设备，但不会改原始恢复目标。
+- 自动模式在发现 PID 后要求**全部 present 设备均已 started**。若不满足，本局在创建 journal 和切换显示之前失败；应先启用报错设备、完全退出游戏再重试。`Active` 阶段允许临时切换事务内设备，但不会改原始恢复目标。
 
 ### 权限
 
@@ -93,8 +86,8 @@ Monitor 自动 journal 和手动桌面状态文件各自保存快照，不能互
 
 ### 恢复
 
-- 两条路线都逆序对照 journal 与当前 present 列表；目标为 started 且当前未启动才启用。已不再 present 的原设备使用的是非持久禁用，无需再启用旧实例；不会操作一台新设备来代替它。
-- 自动路线即使启用某设备失败，仍尝试其余设备及桌面恢复。桌面要求 schema `2` 所存接口路径和实例 ID 唯一匹配活动目标，再将快照中的 GDI 名换为当前名。桌面身份缺失或歧义时不能套用 registry 的 GDI 匹配规则；保留 journal 并合并报告错误。
+- 自动与手动事务都逆序对照 journal 与当前 present 列表；目标为 started 且当前未启动才启用。已不再 present 的原设备使用的是非持久禁用，无需再启用旧实例；不会操作一台新设备来代替它。
+- 自动模式即使启用某设备失败，仍尝试其余设备及桌面恢复。桌面要求 schema `2` 所存接口路径和实例 ID 唯一匹配活动目标，再将快照中的 GDI 名换为当前名。桌面身份缺失或歧义时不能套用 registry 的 GDI 匹配规则；保留 journal 并合并报告错误。
 
 ## 5. NVIDIA 集成
 
@@ -102,7 +95,7 @@ Monitor 自动 journal 和手动桌面状态文件各自保存快照，不能互
 
 | 目的 | 模块 | DLL/接口 |
 |---|---|---|
-| 显示目标映射、custom catalog 和 GPU 全屏缩放 | `nvapi.rs` / `scaling.rs` | `LoadLibraryA("nvapi64.dll")`，按文件名加载，未限定为 System32 绝对路径 |
+| 显示目标映射与 custom catalog | `nvapi.rs` / `custom_resolution.rs` | `LoadLibraryA("nvapi64.dll")`，按文件名加载 |
 | 控制面板 API 缩放设置和 CT custom timing | `nvcpl.rs`（定位/加载）+ `scaling.rs` / `custom_resolution.rs`（调用） | `nvcpl.dll`，按下表顺序探测；custom timing 缺少 CT 能力时由 NVAPI 保存 catalog |
 
 `nvcpl.dll` 不是 NVIDIA App 独有组件：传统 NVIDIA 控制面板同样提供它。`nvcpl.rs` 是唯一的定位/加载/符号绑定入口，按固定顺序探测四处，重复路径只探测一次：
@@ -124,7 +117,7 @@ LoadLibraryExW(
 )
 ```
 
-这组搜索标志用于 `nvcpl.dll`，不能据此推断 NVAPI 的搜索范围。生产调用方在每个候选上绑定本能力所需的导出并检查 `NvCplApiInit`；`NvCplLibrary::load()` 只在测试编译，能加载文件不等于能执行缩放或管理 timing。
+这组搜索标志用于 `nvcpl.dll`，不能据此推断 NVAPI 的搜索范围。调用方在每个候选上绑定本能力所需的导出并检查 `NvCplApiInit`。
 
 加载器保留各候选的存在性、导出、初始化和加载错误，全部失败时返回所有路径和原因。缩放调用不换后端；custom timing 对此错误的处理见下一节。加载错误的引导按两类分流：
 
@@ -145,15 +138,12 @@ LoadLibraryExW(
 
 关键边界：
 
-- `apply_fullscreen_scaling()` 先通过 NVAPI 将每个显示目标的 per-target scaling 设为 GPU 全屏；随后尽力同步 `0x66` 的全屏 + GPU。NVAPI 已成功而 `0x66` 同步失败时，结果仍是成功并带有警告，不得把核心缩放伪装成失败。
-- 游戏启动、退出、关闭自动模式和 ValStretch 退出不自动切换 `0x67`。
-- 高级设置开关直接读写 `0x67`，写入失败必须回滚 UI。
+- `0x66`（模式/设备）与 `0x67`（覆盖）均只在高级设置中由用户直接读写，写入失败必须回滚 UI。
+- 游戏启动、退出、模式切换、关闭自动模式和 ValStretch 退出均不自动切换 `0x66` 或 `0x67`。
 - 启动和进入高级设置时，只有 `0x66` 与 `0x67` 都读取成功才同步 UI；部分读取成功不单独采用，整组标为不可用。
 - `nvcpl.dll` 只能经 `nvcpl.rs` 的加载器取得，写入后必须执行 commit。
 - 固定 `gpu_index=0`、`display_index=0` 是当前实现合同，不自行改成猜测的索引。
 - 启动读取失败的提示指向 NVIDIA 驱动与控制面板组件（NVIDIA 控制面板或 NVIDIA App），并复用底层错误已给出的处理步骤，不叠加可能与根因冲突的安装引导。
-
-传统自动路线的 NVAPI 核心缩放失败是非致命的，但 UI 必须说明可能仍有黑边，并引导用户手动检查显卡/显示器缩放；核心成功而 `0x66` 同步失败时必须单独显示警告，提示更新/修复 NVIDIA 驱动及控制面板组件后重试。Monitor 自动模式的核心显示事务失败则按状态机恢复，不可用缩放失败消息掩盖 Monitor/模式失败。
 
 ## 6. NVIDIA 驱动自定义模式生命周期
 
@@ -174,7 +164,7 @@ NvCplApiCTCalc
 
 逻辑尺寸和后端 timing 尺寸可能不同，例如逻辑 `1980x1440` 对应后端扫描尺寸 `1984x1440`。缓存始终写逻辑尺寸。AUTO timing policy 拒绝时立即失败，不改用手算公式假装成功。
 
-删除按实际 backend 进行：CT 使用 `NvCplApiCTDelete` 并清理对应 cache；公开 NVAPI 按精确 fingerprint 删除 catalog 项。历史条目的来源未知时，不能承诺已清理旧 CT cache。
+删除按实际 backend 进行：CT 使用 `NvCplApiCTDelete` 并清理对应 cache；公开 NVAPI 按精确 fingerprint 删除 catalog 项。缺少 `nvidia_backend` 元数据时，按所有权区分旧版 ValStretch 记录（`LegacyNvidiaCatalogDeleted`）与外部未知来源项（`UnknownNvidiaCatalogDeleted`），均精确删除 NVAPI catalog 项并提示可能残留 Windows 缩放缓存。
 
 旧版本只存在 custom catalog、未发布到 Windows 目录的模式，应用前可以补发 cache；没有唯一新增项或验证不一致时不取得所有权，也不清理可能属于其他程序的模式。
 

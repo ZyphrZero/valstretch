@@ -28,34 +28,18 @@ Windows 输出同一低分辨率模式
 
 除显示状态管理外，高级设置还提供纯计算的鼠标灵敏度换算：`16:9 -> 4:3` 使用屏幕距离口径的 `0.75` 系数，CS2 与 VALORANT 双向换算使用同 DPI、同 `cm/360` 口径。换算结果不会写入游戏配置。
 
-## 2. 两条分辨率路线
+## 2. 运行视图
 
-`Settings.resolution_route` 决定实现路线：
+ValStretch 统一采用“禁用 Monitor + NVIDIA/AMD 驱动自定义模式”机制，按首页视图 `Settings.mode` 区分两种操作方式：
 
-| 值 | 路线 | 当前定位 | 是否修改 INI | 是否操作 Monitor |
-|---:|---|---|---|---|
-| `0` | 传统 cfg / 已有模式路线 | 保留的旧路线 | 应用前备份；自动随游戏退出或停止监控恢复，手动需显式恢复 | 否 |
-| `1` | 禁用 Monitor + 驱动模式路线 | 默认路线 | 手动不修改；自动仅在允许修改 cfg 时按用户选择维护三个字段，不还原旧值 | 是 |
+- `mode = 0`（默认）：**自动模式**。监听本地 VALORANT PID 并基于多源证据自动识别区服，完成 Monitor 禁用、1280×882 引导模式、目标 4:3 模式切换与退出恢复事务；可选开启「允许修改 cfg」维护游戏窗口模式与黑边字段，区服未知或目录缺失不阻塞显示事务。
+- `mode = 1`：**手动模式**。用户分别控制 Monitor 启停、驱动模式创建/排序/应用、全局快捷键与手动桌面模式恢复，四个状态域相互独立。
 
-路线 1 又按首页视图区分：
-
-- `mode = 0`：自动模式。检测游戏 PID，可选的配置修正依赖区服证据；区服未知不阻止 Monitor 禁用、引导模式、目标模式和显示恢复事务。
-- `mode = 1`：手动模式。用户分别控制 Monitor、驱动模式和桌面模式恢复，三个状态域保持独立。
-
-默认设置是 `resolution_route = 1`、`mode = 0`、`auto_mode = false`。自动模式不会在首次启动时自行开启。
+默认设置是 `mode = 0`、`auto_mode = false`。自动模式不会在首次启动时自行开启。
 
 ## 3. 功能边界
 
-### 传统路线
-
-- 自动发现国服或国际服配置目录。
-- 按区服定位实际生效的 `GameUserSettings.ini`。
-- 创建 `.valbak` 原始备份并幂等改写目标字段。
-- 切换桌面分辨率。
-- 自动模式在游戏退出或监控停止时，用 `.valbak` 尽力恢复本局记录的 INI。个别文件失败仍处理其余文件，并始终尝试恢复原桌面宽高；恢复报错则保留记录并合并上报。备份缺失不算写回成功的证据，详见[旧路线 journal](05-data-and-configuration.md#11-journal-数据)。传统手动模式没有这个 watchdog，需在对应区服执行恢复。
-- 通过 NVAPI 尝试将每个显示目标的 GPU 缩放设为全屏；核心调用失败明确报告，核心成功但 NVIDIA advanced scaling `0x66` 同步失败则单独显示警告，不伪装成整体失败。
-
-### Monitor 手动路线
+### 手动视图
 
 - 枚举并禁用所有 `present && started` 的 Monitor devnode。
 - 通过 journal 和独立 watchdog 恢复 Monitor；手动面板逐台切换会更新对应设备的恢复目标，不等同于自动事务中的临时切换。
@@ -64,10 +48,10 @@ Windows 输出同一低分辨率模式
 - 为稳定模式 ID 绑定 Windows 全局快捷键。
 - 不读取或修改 VALORANT INI。
 
-### Monitor 自动路线
+### 自动视图
 
-- 自动路线从路径、父进程、有效签名和活动连接反向 DNS 线索识别国服/国际服；自动页不提供区服选择。
-- 「允许修改 cfg」默认开启：选中游戏 PID 后才尝试按用户选择写窗口模式和两个 letterbox 字段，默认无边框加填充；不创建 `.valbak`，修正失败只告警。关闭该选项则跳过本局配置处理，退出也不重写。
+- 自动模式从路径、父进程、有效签名和活动连接反向 DNS 线索识别国服/国际服；自动页不提供区服选择。
+- 「允许修改 cfg」默认开启：选中游戏 PID 后才尝试按用户选择写窗口模式和两个 letterbox 字段（「全屏」与「全屏窗口（无边框）」搭配「填充」均支持拉伸，默认无边框加填充）；修复时同步清除 `[/Script/Engine.GameUserSettings]` 中的三个历史冲突键，不创建独立备份文件，修正失败只告警。关闭该选项则跳过本局配置处理，退出也不重写。
 - 要求管理员权限和稳定目标模式；区服证据未知时跳过 cfg 协作，配置目录可以暂时不可用。
 - 创建或复用 `1280x882` 引导模式。
 - 每局把 Monitor 列表、完整桌面模式、目标显示器接口路径和实例 ID 写入 schema `2` 的自动 journal，之后才禁用设备。
@@ -101,22 +85,27 @@ valstretch-code/
 ├── Cargo.toml                 # crate、feature、依赖和构建 profile
 ├── build.rs                   # i18n key 校验、Slint 编译、MSVC 图标嵌入
 ├── src/
-│   ├── lib.rs                 # vs 核心库及 UI 契约测试
-│   ├── main.rs                # valstretch GUI 二进制和 Slint 桥接
+│   ├── lib.rs                 # vs 核心库入口
+│   ├── ui_contract_tests.rs   # UI 与桥接源码契约测试
+│   ├── main.rs                # valstretch GUI 二进制入口
+│   ├── app/                   # GUI 应用编排（startup/window/toast/tray/panel/hotkeys/auto/settings）
 │   ├── bin/display-probe.rs   # 只读显示身份诊断工具
-│   ├── config.rs              # VALORANT 配置定位、改写和门禁
+│   ├── config.rs              # VALORANT 配置发现、生效 INI 定位与自动模式配置协作
 │   ├── display*.rs            # 桌面模式与显示身份
-│   ├── monitor*.rs            # 三种监控/Monitor 事务实现
-│   ├── driver_*.rs            # 驱动模式目录和快捷键
+│   ├── monitor_disable_auto/  # 自动模式状态机、cfg 协作、观测、物理身份与事务
+│   ├── monitor_disable_route.rs / monitor_device.rs  # 手动 Monitor 事务与 PnP 设备控制
+│   ├── driver_modes/          # 统一驱动模式目录（types/store/catalog/provisioning）
+│   ├── driver_mode_hotkeys.rs # 全局快捷键校验与持久化
 │   ├── custom_resolution.rs   # NVIDIA custom timing
 │   ├── amd_*.rs               # AMD 模式与缩放接口
 │   ├── scaling.rs             # NVIDIA/AMD 缩放统一入口
 │   ├── performance.rs         # Windows 性能优化即时写入
 │   ├── sensitivity.rs         # 纯函数灵敏度换算、输入清理和结果格式化
-│   ├── settings.rs            # 严格设置 schema
+│   ├── settings.rs            # 设置 schema 与容错加载
 │   ├── i18n.rs                # 运行时翻译查询
 │   ├── runtime_log.rs         # 日志分发
-│   └── tray_win.rs            # 原生 Win32 托盘
+│   ├── diagnostics/           # 结构化诊断采集与报告导出
+│   └── tray_win.rs            # 原生 Win32 托盘与热键窗口
 ├── ui/
 │   ├── app-window.slint       # 主窗口和 ToastWindow
 │   ├── components.slint       # 共享组件和唯一 Tips overlay
@@ -154,35 +143,34 @@ use vs::config;
 
 GUI 主程序启动阶段大致承担以下职责：
 
-1. 解析内部 helper 参数；watchdog 和文件夹选择 helper 走专用分支，不创建常规主窗口。
-2. 建立单实例约束；第二个常规实例不会继续初始化完整应用。
-3. 初始化日志，将项目日志同步到终端和 UI 缓冲区。
-4. 在加载设置和创建主窗口前恢复未完成的旧 cfg/ini 自动事务；失败时保留 journal 并停止常规启动。
-5. 加载 `settings.json`：缺失字段取默认值、未知字段忽略，比当前更新的 `schema_version` 拒绝；加载失败时由用户确认是否隔离原文件并创建全新默认文件。
-6. 显式选择 winit 软件渲染后端，固定主窗口为无边框，并配置 toast 窗口不激活、不显示任务栏按钮。
-7. 注册嵌入字体与 CJK 回落链。
-8. 创建 Slint 主窗口，安装翻译回调并打开 `translations-ready` 屏障。
-9. 将设置同步到 UI；设置由 `AppController` 持有。先严格解析遗留 Monitor 自动 journal，再检查手动 journal；需要管理员权限时走提权重启流程，恢复失败时保留记录。
-10. 连接 UI 回调；运行中的 Monitor 句柄由 `AppRuntime` 持有。
-11. 初始化原生托盘、全局快捷键、窗口图标、DPI 和通知能力；登录早期 Explorer 未就绪时托盘注册执行有限重试。
-12. 根据设置恢复自动模式或最小化到托盘状态。
+1. 解析内部 helper 参数；watchdog、诊断导出和文件夹选择 helper 走专用分支，不创建常规主窗口。
+2. 建立单实例约束；第二个常规实例唤醒已有实例后退出。
+3. 初始化日志与启动诊断基线，将项目日志同步到终端、轮转文件和 UI 缓冲区。
+4. 加载 `settings.json`：缺失字段取默认值、未知字段忽略，旧版 `resolution_route: 0` 自动置 `auto_mode = false`、旧单槽 `config_root` 迁入当前空区服槽，比当前更新的 `schema_version` 拒绝；加载失败时由用户确认是否隔离原文件并创建全新默认文件。
+5. 显式选择 winit 软件渲染后端，固定主窗口为无边框，并配置 toast 窗口不激活、不显示任务栏按钮。
+6. 注册嵌入字体与 CJK 回落链。
+7. 创建 Slint 主窗口和 Toast 窗口，安装翻译回调并打开 `translations-ready` 屏障。
+8. 将设置与当前显卡缩放状态同步到 UI；先严格解析遗留 Monitor 自动 journal，再检查手动 journal；需要管理员权限时走提权重启流程，恢复失败时保留记录。
+9. 绑定各面板与窗口回调；运行中的 Monitor 句柄由 `AppRuntime` 统一持有。
+10. 初始化原生托盘、全局快捷键、窗口图标、边缘缩放子类、DPI 和通知能力；登录早期 Explorer 未就绪时托盘注册执行有限重试。
+11. 根据设置恢复自动模式或最小化到托盘状态。
 
-精确顺序以 [`src/main.rs`](../../src/main.rs) 为准，尤其不要把外部状态恢复移动到可能再次修改显示状态的初始化之后。
+精确顺序以 [`src/app/mod.rs`](../../src/app/mod.rs) 为准，尤其不要把外部状态恢复移动到可能再次修改显示状态的初始化之后。
 
 ## 8. 核心产品不变量
 
 ### 状态不能互相猜测
 
 - Monitor 是否启动来自 SetupAPI/Config Manager 状态，不从是否能枚举显示模式推断。
-- Monitor 路线的桌面原模式来自完整 `DisplayModeSnapshot`；传统路线只记录桌面宽高。两者都不从“最大分辨率”猜测原模式。
+- 桌面原模式来自完整 `DisplayModeSnapshot`，不从“最大分辨率”猜测原模式。
 - 自动目标来自稳定 `mode_id`，不按宽高选择第一项。
-- 两条自动路线均使用进程区服证据；传统自动路线不能在未知区服下改 INI，Monitor 自动路线可以跳过 cfg 继续。手动选区服只用于传统手动操作，设置中不保存自动区服。
+- 自动模式基于运行进程的区服证据定位配置；证据未知或冲突时跳过 cfg 协作并发出警告，不按设置目录猜测区服。
 - NVIDIA override 来自独立驱动 setting，不从 advanced scaling method 推断。
 - 性能页状态来自 Windows 当前查询结果 `active`；`selected` 只表示当前开关请求的目标值，不保存原始快照。
 
 ### 事务先持久化再改外部状态
 
-传统自动、Monitor 手动设备和 Monitor 自动显示事务都在改变其负责的外部状态前写 journal 并启动 watchdog。不要把这个保证套用到传统手动操作、手动桌面模式或可选的 INI 修正；它们的恢复责任见[状态所有权](02-architecture.md#5-状态所有权)。
+Monitor 手动设备和 Monitor 自动显示事务都在改变其负责的外部状态前写 journal 并启动 watchdog。不要把这个保证套用到手动桌面模式或可选的 INI 修正；它们的恢复责任见[状态所有权](02-architecture.md#5-状态所有权)。
 
 ### 错误必须可行动
 
@@ -199,6 +187,6 @@ GUI 主程序启动阶段大致承担以下职责：
 
 - 普通用户使用方式：[根 README](../../README.md)。
 - 单篇完整实现说明：[technical.md](../technical.md)。
-- Monitor 自动路线现行合同：[11-monitor-auto-contract.md](11-monitor-auto-contract.md)。
+- Monitor 自动模式现行合同：[11-monitor-auto-contract.md](11-monitor-auto-contract.md)。
 - Windows 性能优化即时应用：[12-performance-optimization.md](12-performance-optimization.md)。
 - 面向普通用户的完整指南：[用户知识库](../knowledge_user/README.md)。

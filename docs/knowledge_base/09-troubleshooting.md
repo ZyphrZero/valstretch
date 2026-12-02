@@ -7,7 +7,7 @@
 ```text
 用户症状
   -> 运行日志和可见错误
-  -> 路线 / 视图 / 当前 phase
+  -> 视图（自动/手动）与当前 phase
   -> 相关配置、journal 或驱动状态
   -> 最小只读诊断
   -> 根因一致的恢复操作
@@ -23,7 +23,6 @@
 优先在高级设置的运行日志下方点击「导出诊断报告」。若界面无法启动，在 exe 所在目录运行 `.\valstretch.exe --export-diagnostics "$env:TEMP\valstretch-report.zip"`（PowerShell）。这是只读导出，不会触发启动恢复，也不会修复故障。记录发生时间，用报告中的 `transaction_id` 对齐主程序和看门狗，再分别核对应用和恢复操作的结果；缺少结果不代表成功。报告内容和脱敏边界见[自动诊断与报告导出](13-diagnostics.md)。
 
 - ValStretch 版本和构建来源。
-- `resolution_route`：传统 cfg 还是禁用 Monitor。
 - `mode`：自动还是手动。
 - 问题发生时的 Monitor 自动 phase。
 - 国服/国际服和启动器来源。
@@ -136,7 +135,7 @@ LastKnownUser=<UUID>
 4. 正常退出游戏和客户端，等待文件落盘。
 5. 在 ValStretch 高级设置重新选择 `live` 目录或自动检测。
 
-顶层 `Config\WindowsClient\GameUserSettings.ini` 不能替代缺失账户快照。Monitor 自动路线在找到账户快照后，也会将已存在的国服顶层文件纳入 cfg 检查；不要把它误认成另一服配置。
+顶层 `Config\WindowsClient\GameUserSettings.ini` 不能替代缺失账户快照。自动模式在找到账户快照后，也会将已存在的国服顶层文件纳入 cfg 检查；不要把它误认成另一服配置。
 
 ## 5. 找不到国际服配置
 
@@ -158,8 +157,7 @@ LastKnownUser=<UUID>
 
 ### 症状
 
-- Monitor 自动路线在发现游戏 PID 后，尝试按用户目标修正 cfg 时报告文件或目录只读；这是配置警告，不是显示事务的开启门禁。
-- 传统应用显示某个 INI 写入失败。
+- 自动模式在发现游戏 PID 后，尝试按用户目标修正 cfg 时报告文件或目录只读；这是配置警告，不是显示事务的开启门禁。
 - 错误包含 `Access denied`、sharing violation 或 lock violation。
 
 ### 检查
@@ -180,13 +178,13 @@ Get-Item -LiteralPath (Split-Path -LiteralPath '<full-ini-path>') | Select-Objec
 
 不要在应用中加入无限重试或忽略写入错误。无限等待会让用户无法判断是否仍在事务中。
 
-## 7. 传统路线应用后仍有黑边
+## 7. 应用拉伸后仍有黑边
 
 先区分三个状态：
 
-1. INI 是否已写入目标分辨率和 `bShouldLetterbox=False`。
-2. Windows 桌面是否切到同一目标分辨率。
-3. GPU scaling 是否为全屏 + GPU。
+1. INI 中 `[/Script/ShooterGame.ShooterGameUserSettings]` 是否已将 `FullscreenMode` 设为 `0`（全屏）或 `1`（全屏窗口，两者均支持拉伸）且 `bShouldLetterbox=False`、`bLastConfirmedShouldLetterbox=False`（ValStretch 不向 INI 写入目标分辨率）。
+2. Windows 桌面是否切到目标 4:3 分辨率。
+3. GPU scaling 是否为全屏（NVIDIA 全屏幕 / AMD 整个面板）+ GPU。
 
 检查 NVIDIA/AMD 高级设置的驱动读取结果和运行日志。若应用日志显示 GPU scaling 未成功，按驱动错误处理；不要把 INI 再改成其他窗口模式碰运气。
 
@@ -232,7 +230,7 @@ NVIDIA override (`0x67`) 是独立开关。用户可在高级设置显式开启�
 
 可能原因：
 
-- 游戏没有采用新的无边框/窗口客户区。
+- 游戏没有采用新的全屏或无边框客户区尺寸。
 - 配置协作状态被游戏或同步文件覆盖（只产生警告，不代表 Monitor 显示事务失败）。
 - 驱动/Windows 回读模式发生变化。
 - 游戏在引导阶段退出或卡死。
@@ -385,7 +383,7 @@ HDCP 修改成功但行为未变化时，按 UI 提示重启 Windows。不要在
 可能原因：
 
 - 快捷键被系统或其他程序占用。
-- 当前路线不是 `resolution_route = 1`。
+- 当前未处于手动视图（`mode != 1`）。
 - 目标模式暂时不在当前主显示目录，因此绑定保留但未注册。
 - 自动模式运行中，手动模式入口被锁定。
 - 模式已删除，绑定已清理。
@@ -455,7 +453,7 @@ ValStretch 版本：
 Windows 版本：
 GPU / 驱动 / NVIDIA 控制面板或 NVIDIA App / AMD Software：
 主显示与其他显示设备：
-路线（0/1）与视图（自动/手动）：
+视图（自动/手动）：
 区服与启动器：
 发生时 phase：
 完整错误文案：
@@ -491,7 +489,7 @@ display-probe JSON：
 5. 退出并重新登录 Windows 验证；勾选托盘静默启动时，同时检查通知区域和任务管理器中的进程。
 6. 若错误点名 `Shell_NotifyIconW(NIM_ADD)`，等待桌面和任务栏完全加载后重试；持续失败时在任务管理器重启“Windows 资源管理器”，并检查通知区域策略和安全软件。
 
-任务同步失败不能中止 ValStretch 当前会话，因为它只影响下次登录；用户开关会恢复此前状态，设置文件不会记录失败的新值。错误必须指出失败的任务操作并引导回到同一开关重试。普通用户不能删除管理员级任务，需要以管理员身份运行后再关闭自启。旧 HKCU Run 项会在同步时清理，计划任务是唯一受支持的启动来源。
+任务同步失败不能中止 ValStretch 当前会话，因为它只影响下次登录；用户开关会恢复此前状态，设置文件不会记录失败的新值。错误必须指出失败的任务操作并引导回到同一开关重试。普通用户不能删除管理员级任务，需要以管理员身份运行后再关闭自启。任务计划程序是唯一受支持的启动来源。
 
 ## 26. 性能优化无法应用或读取
 
