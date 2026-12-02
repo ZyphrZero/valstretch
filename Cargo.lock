@@ -5080,6 +5080,7 @@ dependencies = [
  "i-slint-backend-winit",
  "icu_provider",
  "log",
+ "png",
  "raw-window-handle",
  "regex",
  "rfd",

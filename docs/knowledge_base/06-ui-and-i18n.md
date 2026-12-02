@@ -13,6 +13,10 @@ ValStretch 的 GUI 不是在 Rust 中手写控件树。真相来源是：
 
 `build.rs` 调用 `slint_build::compile("ui/app-window.slint")`。生成的 Rust 类型由 `slint::include_modules!()` 引入，不能手工编辑生成文件。
 
+### 更新 README 预览图
+
+在 Windows 开发环境中运行 `cargo run --locked --example render-readme`。它用 Slint 软件渲染器在内存中绘制同一份 `AppWindow`，将中文和英文的自动、手动页以 2 倍像素密度导出到 `docs/images/`。显示器、模式列表和快捷键都是固定示例，不读取用户设置，不调用显示驱动，也不截取桌面。修改主界面后重新运行，检查四张 PNG，再与 README 一起提交。
+
 ## 2. 主窗口状态分组
 
 `AppWindow` 暴露的属性可按所有权分组理解。

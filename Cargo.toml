@@ -15,6 +15,10 @@ name = "valstretch"
 path = "src/main.rs"
 required-features = ["gui"]
 
+[[example]]
+name = "render-readme"
+required-features = ["gui"]
+
 [features]
 default = ["gui"]
 # gui：界面所需的 slint 运行时。Windows 默认开启即可正常构建运行。
@@ -88,6 +92,9 @@ windows = { version = "0.62", features = [
 ] }
 rfd = "0.17"
 winreg = "0.55"
+
+[dev-dependencies]
+png = "0.18"
 
 [build-dependencies]
 slint-build = "=1.17.1"
