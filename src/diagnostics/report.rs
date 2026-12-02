@@ -30,13 +30,28 @@ static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)([\\/]+Config[\\/]+)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-[a-z0-9]+)?)").unwrap()
 });
 
+/// 小写十六进制编码。sha2 0.11 的摘要输出类型不再实现 `LowerHex`，因此手动编码。
+fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex_lower(&Sha256::digest(bytes))
+}
+
 fn token(value: &str) -> String {
     if value.starts_with("<redacted-") && value.ends_with('>') {
         return value.to_string();
     }
     format!(
         "<redacted-{}>",
-        &format!("{:x}", Sha256::digest(value.to_lowercase().as_bytes()))[..16]
+        &sha256_hex(value.to_lowercase().as_bytes())[..16]
     )
 }
 
@@ -270,7 +285,7 @@ fn export_from(data_dir: &Path, destination: &Path) -> Result<ExportedReport> {
                 }
                 hash.update(&buffer[..size]);
             }
-            Some(format!("{:x}", hash.finalize()))
+            Some(hex_lower(&hash.finalize()))
         }
         Err(error) => {
             warnings.push(format!("无法计算当前程序 SHA-256: {error}"));
@@ -283,7 +298,10 @@ fn export_from(data_dir: &Path, destination: &Path) -> Result<ExportedReport> {
         "findings.json".into(),
         serde_json::to_vec_pretty(&analysis.finish())?,
     ));
-    let inventory = entries.iter().map(|(name, bytes)| json!({"file":name, "bytes":bytes.len(), "sha256":format!("{:x}", Sha256::digest(bytes))})).collect::<Vec<_>>();
+    let inventory = entries
+        .iter()
+        .map(|(name, bytes)| json!({"file":name, "bytes":bytes.len(), "sha256":sha256_hex(bytes)}))
+        .collect::<Vec<_>>();
     let mut manifest = json!({
         "schema_version":1, "exported_at_utc":chrono::Utc::now().to_rfc3339(),
         "build":super::build_identity(), "executable_sha256": executable_sha256,

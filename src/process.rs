@@ -77,12 +77,18 @@ pub struct ProcessWatcher {
 }
 
 impl ProcessWatcher {
-    pub fn new() -> Self {
-        Self {
-            sys: System::new(),
+    /// 创建进程监视器。sysinfo 初始化系统信息失败时返回带重试引导的错误。
+    pub fn new() -> anyhow::Result<Self> {
+        let sys = System::new().map_err(|error| {
+            anyhow::anyhow!(
+                "无法初始化 Windows 进程枚举（{error}），自动模式无法检测 VALORANT；请确认安全软件没有拦截 ValStretch 查询进程列表，然后重新开启自动拉伸"
+            )
+        })?;
+        Ok(Self {
+            sys,
             region_cache: HashMap::new(),
             secondary_evidence: HashMap::new(),
-        }
+        })
     }
 
     /// 刷新进程列表并判断指定名称的进程是否正在运行（不区分大小写，`.exe` 可省略）。
@@ -534,12 +540,6 @@ fn wait_for_process_window(
 
 pub fn flush_desktop_composition() -> Result<DesktopCompositionSync> {
     imp::flush_desktop_composition()
-}
-
-impl Default for ProcessWatcher {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 fn process_name_matches(actual: &str, expected: &str) -> bool {
@@ -1763,7 +1763,7 @@ mod tests {
 
     #[test]
     fn background_secondary_evidence_updates_the_pid_region() {
-        let mut watcher = ProcessWatcher::new();
+        let mut watcher = ProcessWatcher::new().unwrap();
         let (sender, receiver) = mpsc::channel();
         sender
             .send(vec![RegionEvidence {

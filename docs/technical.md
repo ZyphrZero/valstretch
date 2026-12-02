@@ -129,7 +129,7 @@ Slint 的 `pure callback translate` handler 只能在 `AppWindow::new()` 返回�
 
 ### 驱动模式列表滚动
 
-模式行在 `ScrollView` 内绝对定位，因此必须显式设置 `viewport-width`、按行数计算的 `viewport-height` 和同高内容容器；否则 Slint 不会推导可滚动范围，`viewport-y` 会被钳制。排序手柄关闭 ScrollView 自带拖拽平移，将局部鼠标坐标转换为滚动内容坐标，并用 16ms Timer 在上下边缘自动滚动、同步重算目标行。`src/lib.rs` 的 UI 契约测试锁定滚轮可用、跨可视区拖拽和坐标换算。
+模式行在 `ScrollView` 内绝对定位，因此必须显式设置 `content-width`、按行数计算的 `content-height` 和同高内容容器；否则 Slint 不会推导可滚动范围，`content-y` 会被钳制。排序手柄关闭 ScrollView 自带拖拽平移，将局部鼠标坐标转换为滚动内容坐标，并用 16ms Timer 在上下边缘自动滚动、同步重算目标行。`src/lib.rs` 的 UI 契约测试锁定滚轮可用、跨可视区拖拽和坐标换算。
 
 ### 明暗主题过渡
 

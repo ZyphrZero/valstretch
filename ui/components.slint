@@ -46,8 +46,8 @@ export component SelectableLogView inherits Rectangle {
             y: 8px;
             width: parent.width - 16px;
             height: parent.height - 16px;
-            viewport-width: self.visible-width;
-            viewport-height: max(self.visible-height, log-input.preferred-height);
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, log-input.preferred-height);
 
             log-input := TextInput {
                 text: root.text;
@@ -63,10 +63,10 @@ export component SelectableLogView inherits Rectangle {
                 accessible-role: none;
 
                 cursor-position-changed(position) => {
-                    if (position.y + log-scroll.viewport-y < 8px) {
-                        log-scroll.viewport-y = min(0px, max(log-scroll.visible-height - self.height, -position.y + 8px));
-                    } else if (position.y + log-scroll.viewport-y > log-scroll.visible-height - 28px) {
-                        log-scroll.viewport-y = min(0px, max(log-scroll.visible-height - self.height, log-scroll.visible-height - position.y - 28px));
+                    if (position.y + log-scroll.content-y < 8px) {
+                        log-scroll.content-y = min(0px, max(log-scroll.visible-height - self.height, -position.y + 8px));
+                    } else if (position.y + log-scroll.content-y > log-scroll.visible-height - 28px) {
+                        log-scroll.content-y = min(0px, max(log-scroll.visible-height - self.height, log-scroll.visible-height - position.y - 28px));
                     }
                 }
             }

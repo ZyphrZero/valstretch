@@ -669,12 +669,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let silent_start = std::env::args().skip(1).any(|arg| arg == "/silent");
 
     // 注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）并配置 CJK 回落链。
-    // Slint 1.17.1 使用 Fontique 0.10。
+    // Slint 1.19.1 使用 Fontique 0.12。
     // shared_collection() 返回 Slint 进程级共享字体集合，必须在 AppWindow::new() 之前调用。
     let icon_font = {
-        use slint::fontique_010::fontique;
+        use slint::fontique_012::fontique;
 
-        let mut collection = slint::fontique_010::shared_collection();
+        let mut collection = slint::fontique_012::shared_collection();
 
         // 可变字体：单文件覆盖全部字重（Plus Jakarta Sans 200–800、JetBrains Mono 全字重）。
         // Blob 直接持有静态内嵌切片，避免每次启动复制两份完整字体数据。
@@ -695,7 +695,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             collection.family_id(FLUENT_ICON_FONT).is_some(),
             collection.family_id(MDL2_ICON_FONT).is_some(),
         );
-        let hani = fontique::FallbackKey::new(fontique::Script::from_str_unchecked("Hani"), None);
+        let hani = fontique::FallbackKey::new(fontique::Script::from_bytes(*b"Hani"), None);
         // 先 collect 成 Vec 释放对 collection 的可变借用，否则 append_fallbacks 无法再次借用。
         let chain: Vec<_> = [
             "PingFang SC",
@@ -2963,7 +2963,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             let my_gen = theme_anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
-            // Slint 1.17.1 的软件渲染器会为透明窗口返回正确的 RGBA 快照：
+            // Slint 1.17.1 起，软件渲染器会为透明窗口返回正确的 RGBA 快照：
             // 客户区保持不透明，无边框模式的四个圆角保持透明。
             let old_snapshot = match ui.window().take_snapshot() {
                 Ok(buffer) => Some(buffer),
@@ -5169,6 +5169,7 @@ mod icon_button_software_renderer_tests {
     }
 
     slint::slint! {
+        #[edition = "1.19"]
         import { IconButton } from "../ui/components.slint";
 
         export component SpinningIconProbe inherits Window {

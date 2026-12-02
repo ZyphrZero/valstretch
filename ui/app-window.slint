@@ -1854,8 +1854,8 @@ export component AppWindow inherits Window {
                             y: root.monitor-panel-error.is-empty ? 30px : 62px;
                             width: 100%;
                             height: root.monitor-panel-visible-list-height;
-                            viewport-width: self.visible-width;
-                            viewport-height: max(self.visible-height, root.monitor-panel-rows.length * 32px);
+                            content-width: self.visible-width;
+                            content-height: max(self.visible-height, root.monitor-panel-rows.length * 32px);
                             mouse-drag-pan-enabled: false;
 
                             Rectangle {
@@ -1926,10 +1926,10 @@ export component AppWindow inherits Window {
                         width: 100%;
                         height: parent.height - 216px - root.driver-manager-mode-offset - root.monitor-auto-multi-monitor-offset - root.monitor-panel-list-offset;
                         // ScrollView 不会从绝对定位的子项推导可滚动范围；必须显式给出
-                        // 视口内容高度，否则 viewport-y 始终被钳制为 0，滚轮和拖拽越界
+                        // 视口内容高度，否则 content-y 始终被钳制为 0，滚轮和拖拽越界
                         // 自动滚动都不会生效。
-                        viewport-width: self.visible-width;
-                        viewport-height: max(
+                        content-width: self.visible-width;
+                        content-height: max(
                             self.visible-height,
                             root.driver-mode-rows.length * root.driver-mode-row-step + 24px,
                         );
@@ -1938,10 +1938,10 @@ export component AppWindow inherits Window {
 
                         Rectangle {
                             width: mode-list-scroll.visible-width;
-                            height: mode-list-scroll.viewport-height;
+                            height: mode-list-scroll.content-height;
 
                             // TouchArea 的 mouse-y 是相对拖拽源行的坐标。转换到滚动内容坐标后，
-                            // 即使自动滚动改变了 viewport-y，也能稳定得到跨可视区的目标行。
+                            // 即使自动滚动改变了 content-y，也能稳定得到跨可视区的目标行。
                             driver-mode-drag-target-tracker := Rectangle {
                                 width: 0px;
                                 height: 0px;
@@ -1959,7 +1959,7 @@ export component AppWindow inherits Window {
                                             -root.driver-mode-drag-source
                                                 * root.driver-mode-row-step,
                                             root.driver-mode-drag-pointer-y
-                                                - mode-list-scroll.viewport-y
+                                                - mode-list-scroll.content-y
                                                 - (20px
                                                 + root.driver-mode-drag-source
                                                     * root.driver-mode-row-step
@@ -2077,7 +2077,7 @@ export component AppWindow inherits Window {
                                                     root.driver-mode-drag-pointer-y = 20px
                                                         + row.order-index * root.driver-mode-row-step
                                                         + self.pressed-y
-                                                        + mode-list-scroll.viewport-y;
+                                                        + mode-list-scroll.content-y;
                                                     root.driver-mode-drag-scroll-direction = 0;
                                                     root.driver-mode-drag-label = row.label;
                                                     root.driver-mode-drag-active = row.active;
@@ -2110,7 +2110,7 @@ export component AppWindow inherits Window {
                                                     root.driver-mode-drag-pointer-y = 20px
                                                         + row.order-index * root.driver-mode-row-step
                                                         + self.mouse-y
-                                                        + mode-list-scroll.viewport-y;
+                                                        + mode-list-scroll.content-y;
                                                     root.driver-mode-drag-scroll-direction =
                                                         root.driver-mode-drag-pointer-y
                                                             < root.driver-mode-drag-scroll-edge ? -1
@@ -2336,18 +2336,18 @@ export component AppWindow inherits Window {
                                 && !root.driver-mode-reorder-settling;
 
                             triggered => {
-                                mode-list-scroll.viewport-y = min(0px, max(
-                                    mode-list-scroll.visible-height - mode-list-scroll.viewport-height,
-                                    mode-list-scroll.viewport-y
+                                mode-list-scroll.content-y = min(0px, max(
+                                    mode-list-scroll.visible-height - mode-list-scroll.content-height,
+                                    mode-list-scroll.content-y
                                         - root.driver-mode-drag-scroll-direction * 10px,
                                 ));
                                 driver-mode-drag-target-tracker.update-target();
                                 if ((root.driver-mode-drag-scroll-direction < 0
-                                    && mode-list-scroll.viewport-y >= 0px)
+                                    && mode-list-scroll.content-y >= 0px)
                                     || (root.driver-mode-drag-scroll-direction > 0
-                                        && mode-list-scroll.viewport-y
+                                        && mode-list-scroll.content-y
                                             <= mode-list-scroll.visible-height
-                                                - mode-list-scroll.viewport-height)) {
+                                                - mode-list-scroll.content-height)) {
                                     root.driver-mode-drag-scroll-direction = 0;
                                 }
                             }
@@ -2356,7 +2356,7 @@ export component AppWindow inherits Window {
                             property <length> anchor-y: 20px
                                 + root.driver-mode-tooltip-row * root.driver-mode-row-step;
                             property <bool> show-below: self.anchor-y
-                                + mode-list-scroll.viewport-y < self.height + 3px;
+                                + mode-list-scroll.content-y < self.height + 3px;
                             x: max(0px, min(
                                 root.driver-mode-tooltip-x - self.width,
                                 parent.width - self.width,
@@ -2430,7 +2430,7 @@ export component AppWindow inherits Window {
                     ScrollView {
                         width: 100%;
                         height: 100%;
-                        viewport-width: self.visible-width;
+                        content-width: self.visible-width;
                         scrolled => { TipsOverlayState.visible = false; }
                         VerticalLayout {
                             width: parent.width;
@@ -3148,7 +3148,7 @@ export component AppWindow inherits Window {
 
                         if root.performance-error != "": ScrollView {
                             height: 62px;
-                            viewport-width: self.visible-width;
+                            content-width: self.visible-width;
                             Text {
                                 width: parent.width;
                                 text: root.performance-error;

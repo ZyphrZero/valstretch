@@ -2,6 +2,8 @@
 name = "valstretch"
 version = "0.5.7"
 edition = "2021"
+# Slint 1.19 要求的最低 Rust 版本。
+rust-version = "1.95"
 default-run = "valstretch"
 description = "为 VALORANT 设置真实拉伸分辨率，并在游戏启动/退出时自动切换分辨率与配置"
 publish = false
@@ -26,14 +28,15 @@ default = ["gui"]
 gui = ["dep:slint", "dep:i-slint-backend-winit", "dep:winit"]
 
 [dependencies]
-# 1.17.1 修复软件渲染器透明窗口 take_snapshot() 丢失 alpha；主题交叉淡化依赖该行为。
-slint = { version = "=1.17.1", optional = true, default-features = false, features = [
+# 精确锁定 Slint：主题交叉淡化依赖软件渲染器透明窗口 take_snapshot() 保留 alpha（1.17.1 起修复）。
+# 升级时同步 i-slint-backend-winit、slint-build、build.rs 中的语言 edition，并重新生成 README 截图核对渲染。
+slint = { version = "=1.19.1", optional = true, default-features = false, features = [
     "std",
     "backend-winit",
     "renderer-software",
     # 运行时注册嵌入字体（Plus Jakarta Sans / JetBrains Mono）+ 配置 CJK 回落链。
-    # Slint 1.17.1 使用 Fontique 0.10。
-    "unstable-fontique-010",
+    # Slint 1.19.1 使用 Fontique 0.12。
+    "unstable-fontique-012",
     "compat-1-2",
     # 启用 HasWindowHandle 实现，以便直接从 Slint 窗口取原生 HWND 设置主窗口图标。
     "raw-window-handle-06",
@@ -41,13 +44,13 @@ slint = { version = "=1.17.1", optional = true, default-features = false, featur
 ] }
 # 仅用于进程检测（System / ProcessRefreshKind / ProcessesToUpdate），
 # 因此关闭默认特性，只启用 system
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 regex = "1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
-dirs = "6"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+dirs = "7"
 anyhow = "1"
 log = "0.4"
 # 终端日志保留 RUST_LOG 正则过滤，但不需要颜色和自带时间戳：持久化日志有统一格式，
@@ -63,9 +66,9 @@ icu_provider = { version = "2", features = ["logging"] }
 
 # 仅在 Windows 目标上编译的依赖（系统 API + 原生文件夹选择对话框）
 [target.'cfg(windows)'.dependencies]
-i-slint-backend-winit = { version = "=1.17.1", optional = true, default-features = false, features = ["renderer-software"] }
+i-slint-backend-winit = { version = "=1.19.1", optional = true, default-features = false, features = ["renderer-software"] }
 winit = { version = "0.30", optional = true, default-features = false, features = ["rwh_06"] }
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Foundation",
@@ -90,16 +93,16 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
-rfd = "0.17"
-winreg = "0.55"
+rfd = "0.18"
+winreg = "0.56"
 
 [dev-dependencies]
 png = "0.18"
 
 [build-dependencies]
-slint-build = "=1.17.1"
-embed-resource = "2"
-toml = "0.9"
+slint-build = "=1.19.1"
+embed-resource = "3"
+toml = "1.2"
 
 [profile.release]
 lto = false

@@ -142,7 +142,7 @@ mod ui_contract_tests {
         assert!(APP_WINDOW.contains("property <length> reorder-offset-y:"));
         assert!(APP_WINDOW.contains("animate y { duration: 180ms; easing: ease-in-out; }"));
         assert!(APP_WINDOW.contains("root.driver-mode-drag-offset-y = min("));
-        assert!(APP_WINDOW.contains("root.driver-mode-drag-pointer-y\n                                                - mode-list-scroll.viewport-y"));
+        assert!(APP_WINDOW.contains("root.driver-mode-drag-pointer-y\n                                                - mode-list-scroll.content-y"));
         assert!(APP_WINDOW.contains("opacity: self.is-drag-source ? 0.24 : 1.0;"));
 
         let drag_preview = APP_WINDOW
@@ -175,11 +175,11 @@ mod ui_contract_tests {
             .unwrap()
             .0;
 
-        assert!(mode_list.contains("viewport-width: self.visible-width;"));
+        assert!(mode_list.contains("content-width: self.visible-width;"));
         assert!(mode_list.contains(
-            "viewport-height: max(\n                            self.visible-height,\n                            root.driver-mode-rows.length * root.driver-mode-row-step + 24px,\n                        );"
+            "content-height: max(\n                            self.visible-height,\n                            root.driver-mode-rows.length * root.driver-mode-row-step + 24px,\n                        );"
         ));
-        assert!(mode_list.contains("height: mode-list-scroll.viewport-height;"));
+        assert!(mode_list.contains("height: mode-list-scroll.content-height;"));
         assert!(mode_list.contains(
             "y: 20px + row.order-index * root.driver-mode-row-step\n                                    + self.reorder-offset-y;"
         ));
@@ -200,9 +200,9 @@ mod ui_contract_tests {
 
         assert!(mode_list.contains("mouse-drag-pan-enabled: false;"));
         assert!(mode_list.contains("driver-mode-drag-scroll-timer := Timer {"));
-        assert!(mode_list.contains("mode-list-scroll.viewport-y = min("));
+        assert!(mode_list.contains("mode-list-scroll.content-y = min("));
         assert!(mode_list.contains(
-            "root.driver-mode-drag-pointer-y\n                                                - mode-list-scroll.viewport-y"
+            "root.driver-mode-drag-pointer-y\n                                                - mode-list-scroll.content-y"
         ));
     }
 
@@ -329,7 +329,7 @@ mod ui_contract_tests {
         assert!(APP_WINDOW.contains("root.driver-mode-tooltip-x - self.width"));
         assert!(APP_WINDOW.contains("tooltip-label := Text {"));
         assert!(APP_WINDOW.contains("font-size: Theme.fs-small;"));
-        assert!(APP_WINDOW.contains("+ mode-list-scroll.viewport-y < self.height + 3px;"));
+        assert!(APP_WINDOW.contains("+ mode-list-scroll.content-y < self.height + 3px;"));
         assert!(APP_WINDOW.contains(": self.anchor-y - self.height - 3px;"));
         assert!(!APP_WINDOW.contains("y: 216px + 20px"));
         assert!(APP_WINDOW.contains("z: 10000;"));
@@ -545,7 +545,7 @@ mod ui_contract_tests {
             .unwrap()
             .0;
 
-        assert!(advanced_scroll.contains("viewport-width: self.visible-width;"));
+        assert!(advanced_scroll.contains("content-width: self.visible-width;"));
         assert!(advanced_scroll.contains("                        VerticalLayout {\n                            width: parent.width;"));
     }
 

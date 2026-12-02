@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use slint::fontique_010::fontique;
+use slint::fontique_012::fontique;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalSize, Model, ModelRc, PlatformError, VecModel};
@@ -21,7 +21,7 @@ impl Platform for PreviewPlatform {
 }
 
 fn register_fonts() -> Result<&'static str> {
-    let mut collection = slint::fontique_010::shared_collection();
+    let mut collection = slint::fontique_012::shared_collection();
     for data in [
         include_bytes!("../assets/fonts/PlusJakartaSans-VF.ttf").as_slice(),
         include_bytes!("../assets/fonts/JetBrainsMono-VF.ttf").as_slice(),

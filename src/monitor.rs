@@ -100,7 +100,14 @@ fn run_loop<F>(cfg: MonitorConfig, cb: F, stop: Arc<AtomicBool>)
 where
     F: Fn(MonitorEvent),
 {
-    let mut watcher = ProcessWatcher::new();
+    let mut watcher = match ProcessWatcher::new() {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            log::error!("初始化进程监视器失败: {error:#}");
+            cb(MonitorEvent::Error(format!("{error:#}")));
+            return;
+        }
+    };
     let mut applied: Option<AppliedState> = None;
     let mut failed_pid = FailedPidGuard::default();
     let mut game_running = false;

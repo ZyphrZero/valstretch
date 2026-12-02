@@ -86,12 +86,12 @@ Rust callback 实现应：
 
 驱动模式行采用绝对定位，`ScrollView` 不会从这类子项自动推导内容高度。列表必须显式设置：
 
-- `viewport-width = visible-width`，避免横向内容漂移。
-- `viewport-height = max(visible-height, rows * row-step + bottom-padding)`，确保滚轮实际拥有可滚动范围。
-- 内容容器高度等于 `viewport-height`。
+- `content-width = visible-width`，避免横向内容漂移。
+- `content-height = max(visible-height, rows * row-step + bottom-padding)`，确保滚轮实际拥有可滚动范围。
+- 内容容器高度等于 `content-height`。
 - `mouse-drag-pan-enabled = false`，避免排序手柄的拖拽被 ScrollView 平移手势抢走。
 
-排序指针要转换到滚动内容坐标，并在靠近上下边缘时由 16ms Timer 调整 `viewport-y`、同步重算目标行。只用源行局部 `mouse-y` 会在滚动后把目标算错，也无法把一行拖到当前可视区之外。相关契约由 `driver_mode_drag_can_cross_scroll_view_regions` 等 `lib.rs` 测试锁定。
+排序指针要转换到滚动内容坐标，并在靠近上下边缘时由 16ms Timer 调整 `content-y`、同步重算目标行。只用源行局部 `mouse-y` 会在滚动后把目标算错，也无法把一行拖到当前可视区之外。相关契约由 `driver_mode_drag_can_cross_scroll_view_regions` 等 `lib.rs` 测试锁定。
 
 ### 灵敏度换算控件合同
 
@@ -109,11 +109,13 @@ features = [
   "std",
   "backend-winit",
   "renderer-software",
-  "unstable-fontique-010",
+  "unstable-fontique-012",
   "raw-window-handle-06",
   "compat-1-2",
 ]
 ```
+
+`build.rs` 以 `CompilerConfiguration::with_edition((1, 19))` 编译 `.slint`，`slint!` 测试宏也声明 `#[edition = "1.19"]`。升级 Slint 时先阅读新版本的 edition 行为变化，再决定是否提升 edition。
 
 禁止启用 femtovg、Skia、wgpu 或其他 GPU renderer。`i-slint-backend-winit` 的 Windows 直接依赖不是重复依赖：`main.rs` 需要 backend builder 的 window attributes hook，在 Toast HWND 创建时设置不激活和跳过任务栏。
 
@@ -131,7 +133,7 @@ features = [
 - `PlusJakartaSans-VF.ttf`
 - `JetBrainsMono-VF.ttf`
 
-Slint 1.17+ 使用 `slint::fontique_010::shared_collection()` 注册字体并配置 CJK 回落链。旧的 `register_font_from_memory` 已移除，不应恢复旧 API。
+Slint 1.19 通过 `unstable-fontique-012` feature 提供 `slint::fontique_012::shared_collection()`，用它注册字体并配置 CJK 回落链。脚本标记使用 `fontique::Script::from_bytes(*b"Hani")`。该模块随 Fontique 大版本改名（`fontique_010` → `fontique_012`），升级 Slint 时同步 feature 名与模块路径。
 
 字体初始化必须在依赖字体测量的 UI 稳定显示之前完成。新增语言时还要检查系统/嵌入回落是否覆盖字符集。
 

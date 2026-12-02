@@ -18,13 +18,23 @@ fn main() {
     build_identity();
     let translations = verify_translations();
     generate_translation_tables(&translations);
-    slint_build::compile("ui/app-window.slint").expect("Slint 界面编译失败");
+    // 固定 Slint 语言 edition，升级 Slint 时显式评估并迁移语言行为变化。
+    let slint_config = slint_build::CompilerConfiguration::new().with_edition((1, 19));
+    slint_build::compile_with_config("ui/app-window.slint", slint_config)
+        .expect("Slint 界面编译失败");
 
     // 把 assets/logo/valorant.ico 作为应用图标（资源 ID 1）嵌入 exe：资源管理器 /
     // 任务栏进程图标用它，运行期 set_window_icon() 也以资源 ID 1 经 WM_SETICON 应用到窗口。
     // 仅 MSVC 目标编译资源（gnu 目标无 rc.exe，且 README 的交叉 check 走 gnu，跳过以免破坏 check）。
     if cfg!(target_os = "windows") && cfg!(target_env = "msvc") {
-        embed_resource::compile("icon.rc", embed_resource::NONE);
+        // 图标属于正式产物的一部分：资源编译器缺失或编译失败都必须让构建失败。
+        embed_resource::compile("icon.rc", embed_resource::NONE)
+            .manifest_required()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "嵌入 icon.rc 失败：{error}；请确认已安装 Windows SDK（提供 rc.exe）后重新构建"
+                )
+            });
     }
     println!("cargo:rerun-if-changed=icon.rc");
     println!("cargo:rerun-if-changed=assets/logo/valorant.ico");

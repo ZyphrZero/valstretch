@@ -510,7 +510,13 @@ fn run_loop<F>(
 ) where
     F: Fn(MonitorDisableAutoEvent),
 {
-    let mut watcher = ProcessWatcher::new();
+    let mut watcher = match ProcessWatcher::new() {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            callback(MonitorDisableAutoEvent::Fatal(format!("{error:#}")));
+            return;
+        }
+    };
     let mut active: Option<ActiveCycle> = None;
     let mut failed_pids = HashSet::new();
     emit_phase(&callback, MonitorDisableAutoPhase::WaitingForGame, None);

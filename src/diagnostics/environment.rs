@@ -108,8 +108,8 @@ fn snapshot_now(stage: &str) -> Value {
         "atomic": false,
         "coverage": "active CCD paths plus all present Monitor devnodes; driver registry includes installed adapters, possibly inactive",
         "state": {
-            "os": sysinfo::System::long_os_version(),
-            "boot_time_unix_seconds": sysinfo::System::boot_time(),
+            "os": probe(sysinfo::System::long_os_version().map_err(anyhow::Error::from)),
+            "boot_time_unix_seconds": probe(sysinfo::System::boot_time().map_err(anyhow::Error::from)),
             "elevated": probe(crate::monitor_device::process_is_elevated()),
             "remote_session": remote_session(),
             "driver_installations": drivers,
