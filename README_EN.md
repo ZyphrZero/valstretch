@@ -12,6 +12,7 @@ Switches to a stretched 4:3 resolution when the game starts and restores your de
 <img src="https://img.shields.io/badge/GPU-NVIDIA%20%2F%20AMD-76b900?style=flat-square" alt="GPU: NVIDIA / AMD">
 <img src="https://img.shields.io/badge/Servers-Global%20%2F%20CN-ff4655?style=flat-square" alt="Servers: Global / CN">
 <img src="https://img.shields.io/badge/Free-local%20only%20%C2%B7%20no%20telemetry-2ea44f?style=flat-square" alt="Free: local only, no telemetry">
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-8250df?style=flat-square" alt="License: GPL-3.0-only"></a>
 
 **[Download](https://github.com/ZyphrZero/ValStretch/releases)** · [Quick start](#quick-start) · [User guide (Chinese)](docs/knowledge_user/README.md) · [Video (Chinese)](https://www.bilibili.com/video/BV1r4Ks6pEn5) · [简体中文](README.md)
 
@@ -144,3 +145,10 @@ The executable is written to `target\release\valstretch.exe`.
 - [Developer guide (Chinese)](docs/knowledge_base/README.md): architecture, modules, build, test, and release
 - [Contributing guide (Chinese)](CONTRIBUTING.md): bug reports, development setup, coding rules, commit messages, and pull requests
 - Videos (Chinese): [walkthrough](https://www.bilibili.com/video/BV1r4Ks6pEn5) · [how stretching works](https://www.bilibili.com/video/BV1d6NR6wECk)
+
+## License
+
+ValStretch is licensed under the [GNU General Public License v3.0 only (GPL-3.0-only)](LICENSE). Copyright © 2026 ZyphrZero and contributors.
+
+- You may use, modify, and redistribute this project under GPL-3.0-only. Distributed binaries or derivative works must retain the original copyright and license notices and provide the corresponding source code under the same license.
+- The embedded UI fonts (`Plus Jakarta Sans` and `JetBrains Mono`) are licensed under their respective SIL Open Font License 1.1 (OFL-1.1) terms.

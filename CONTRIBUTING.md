@@ -237,3 +237,7 @@ docs(knowledge-base): document driver mode lifecycle
 - 测试和失败路径中改变的外部状态都尽力恢复了。
 
 更详细的说明见[开发与变更指南 · 完成定义](docs/knowledge_base/10-development-guide.md#17-完成定义)。
+
+## 开源协议
+
+本项目采用 [GNU General Public License v3.0 only (GPL-3.0-only)](LICENSE)。向本项目提交 Pull Request 或其他贡献，即表示你同意所提交的内容同样以 GPL-3.0-only 许可发布。

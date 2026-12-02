@@ -12,6 +12,7 @@
 <img src="https://img.shields.io/badge/%E6%98%BE%E5%8D%A1-NVIDIA%20%2F%20AMD-76b900?style=flat-square" alt="显卡：NVIDIA / AMD">
 <img src="https://img.shields.io/badge/%E5%8C%BA%E6%9C%8D-%E5%9B%BD%E6%9C%8D%20%2F%20%E5%9B%BD%E9%99%85%E6%9C%8D-ff4655?style=flat-square" alt="区服：国服 / 国际服">
 <img src="https://img.shields.io/badge/%E5%85%8D%E8%B4%B9-%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C%20%C2%B7%20%E6%97%A0%E9%81%A5%E6%B5%8B-2ea44f?style=flat-square" alt="免费：本地运行 · 无遥测">
+<a href="LICENSE"><img src="https://img.shields.io/badge/%E5%8D%8F%E8%AE%AE-GPL--3.0-8250df?style=flat-square" alt="协议：GPL-3.0-only"></a>
 
 **[下载](https://github.com/ZyphrZero/ValStretch/releases)** · [快速上手](#快速上手) · [用户手册](docs/knowledge_user/README.md) · [视频教程](https://www.bilibili.com/video/BV1r4Ks6pEn5) · [English](README_EN.md)
 
@@ -144,3 +145,10 @@ cargo build --locked --release --bin valstretch
 - [开发者知识库](docs/knowledge_base/README.md)：架构、模块、构建测试与发布
 - [贡献指南](CONTRIBUTING.md)：报告问题、开发环境、编码规范、提交信息与 Pull Request
 - 视频：[使用教程](https://www.bilibili.com/video/BV1r4Ks6pEn5) · [工作原理](https://www.bilibili.com/video/BV1d6NR6wECk)
+
+## 开源协议
+
+本项目基于 [GNU General Public License v3.0 only (GPL-3.0-only)](LICENSE) 开源。Copyright © 2026 ZyphrZero 及贡献者。
+
+- 允许自由使用、修改和再分发；分发二进制程序或修改版本时，必须遵守 GPL-3.0-only，保留原作者版权声明与协议文本，并以相同协议公开对应完整源码。
+- 界面嵌入字体 `Plus Jakarta Sans` 与 `JetBrains Mono` 分别遵循各自的 SIL Open Font License 1.1（OFL-1.1）。

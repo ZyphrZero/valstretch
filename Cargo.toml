@@ -6,6 +6,7 @@ edition = "2021"
 rust-version = "1.95"
 default-run = "valstretch"
 description = "为 VALORANT 设置真实拉伸分辨率（16:9 → 4:3），在游戏启动时禁用监视器并切换分辨率、退出时自动恢复"
+license = "GPL-3.0-only"
 publish = false
 
 [lib]
