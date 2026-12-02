@@ -1,6 +1,6 @@
 [package]
 name = "valstretch"
-version = "0.5.7"
+version = "0.6.0"
 edition = "2021"
 # Slint 1.19 要求的最低 Rust 版本。
 rust-version = "1.95"
