@@ -53,6 +53,7 @@ pub(crate) fn cleanup_runtime(
         }
     }
     let _ = tray_state.borrow_mut().take();
+    super::startup::clear_pending_elevation_handler();
 }
 
 pub(crate) fn quit_application(

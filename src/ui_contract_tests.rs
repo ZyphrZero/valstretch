@@ -927,11 +927,67 @@ fn startup_display_initialization_retries_before_restoring_monitor_auto_mode() {
 #[test]
 fn monitor_operations_prompt_before_runas_and_wait_for_the_old_instance() {
     assert!(MAIN.contains("request_monitor_elevation("));
+    assert!(MAIN.contains("request_monitor_elevation_async("));
     assert!(MAIN.contains("MonitorElevationDecision::Relaunched"));
     assert!(MAIN.contains("SingleInstance::acquire(elevated_restart)"));
     assert!(ELEVATION.contains("ShellExecuteW("));
     assert!(ELEVATION.contains("ELEVATED_RESTART_ARG"));
     assert!(ELEVATION.contains("MessageBoxW("));
+    assert!(ELEVATION.contains("MB_SETFOREGROUND"));
+    assert!(ELEVATION.contains("MB_TOPMOST"));
+}
+
+#[test]
+fn runtime_monitor_elevation_prompts_off_ui_thread_to_avoid_winit_paint_livelock() {
+    let auto_mode = MAIN
+        .split_once("fn set_auto_mode(")
+        .unwrap()
+        .1
+        .split_once("\n}\n")
+        .unwrap()
+        .0;
+    assert!(auto_mode.contains("request_monitor_elevation_async("));
+    assert!(!auto_mode.contains("request_monitor_elevation("));
+
+    let disable_monitors = MAIN
+        .split_once("ui.on_disable_monitors(move || {")
+        .unwrap()
+        .1
+        .split_once("ui.on_enable_monitors")
+        .unwrap()
+        .0;
+    assert!(disable_monitors.contains("request_monitor_elevation_async("));
+    assert!(!disable_monitors.contains("request_monitor_elevation("));
+
+    let set_monitor_enabled = MAIN
+        .split_once("ui.on_set_monitor_enabled(move |instance_id, enabled| {")
+        .unwrap()
+        .1
+        .split_once("ui.on_set_monitor_auto_target")
+        .unwrap()
+        .0;
+    assert!(set_monitor_enabled.contains("request_monitor_elevation_async("));
+    assert!(!set_monitor_enabled.contains("request_monitor_elevation("));
+
+    let async_helper = MAIN
+        .split_once("fn request_monitor_elevation_async<F>(")
+        .unwrap()
+        .1
+        .split_once("\n}\n")
+        .unwrap()
+        .0;
+    assert!(async_helper.contains("ElevationPromptGuard::try_acquire()"));
+    assert!(async_helper.contains(".spawn(move || {"));
+    assert!(async_helper.contains("upgrade_in_event_loop("));
+
+    let cleanup = MAIN
+        .split_once("fn cleanup_runtime(")
+        .unwrap()
+        .1
+        .split_once("\n}\n")
+        .unwrap()
+        .0;
+    assert!(cleanup.contains("clear_pending_elevation_handler();"));
 }
 
 #[test]

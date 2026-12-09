@@ -1,7 +1,9 @@
 //! 启动流程：辅助子进程分发、单实例锁、配置/快捷键启动期恢复、提权确认与待恢复事务处理。
 
+use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -32,6 +34,39 @@ pub(crate) enum MonitorElevationDecision {
     Ready,
     Declined,
     Relaunched,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeElevationCheck {
+    Ready,
+    Prompting,
+}
+
+static ELEVATION_PROMPT_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+type RuntimeElevationHandler =
+    Box<dyn FnOnce(&AppWindow, anyhow::Result<MonitorElevationDecision>)>;
+
+thread_local! {
+    static RUNTIME_ELEVATION_HANDLER: RefCell<Option<RuntimeElevationHandler>> =
+        const { RefCell::new(None) };
+}
+
+pub(crate) struct ElevationPromptGuard;
+
+impl ElevationPromptGuard {
+    pub(crate) fn try_acquire() -> Option<Self> {
+        ELEVATION_PROMPT_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for ElevationPromptGuard {
+    fn drop(&mut self) {
+        ELEVATION_PROMPT_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -365,7 +400,7 @@ pub(crate) fn report_startup_error(error: &str) {
     eprintln!("ValStretch 启动失败: {error}");
 }
 
-/// 在需要修改 Monitor devnode 的操作前按需确认管理员权限，避免整应用声明 `requireAdministrator`。
+/// 在启动期（事件循环尚未运行前）同步确认管理员权限。
 pub(crate) fn request_monitor_elevation(
     language: Language,
     purpose: elevation::ElevationPurpose,
@@ -373,10 +408,65 @@ pub(crate) fn request_monitor_elevation(
     if monitor_device::process_is_elevated()? {
         return Ok(MonitorElevationDecision::Ready);
     }
+    prompt_for_monitor_elevation(language, purpose)
+}
+
+fn prompt_for_monitor_elevation(
+    language: Language,
+    purpose: elevation::ElevationPurpose,
+) -> anyhow::Result<MonitorElevationDecision> {
     Ok(match elevation::prompt_and_relaunch(language, purpose)? {
         elevation::RelaunchOutcome::Declined => MonitorElevationDecision::Declined,
         elevation::RelaunchOutcome::Launched => MonitorElevationDecision::Relaunched,
     })
+}
+
+/// 在 GUI 事件循环运行期间按需确认管理员权限。
+///
+/// 已具备管理员权限时立即返回 `Ready`；否则在后台线程弹出确认框并执行 `runas`，
+/// 避免在 winit 事件回调中进入 `MessageBoxW` 嵌套消息循环引发 `WM_PAINT` 活锁卡死。
+pub(crate) fn request_monitor_elevation_async<F>(
+    ui: &AppWindow,
+    purpose: elevation::ElevationPurpose,
+    on_result: F,
+) -> anyhow::Result<RuntimeElevationCheck>
+where
+    F: FnOnce(&AppWindow, anyhow::Result<MonitorElevationDecision>) + 'static,
+{
+    if monitor_device::process_is_elevated()? {
+        return Ok(RuntimeElevationCheck::Ready);
+    }
+    let Some(guard) = ElevationPromptGuard::try_acquire() else {
+        return Ok(RuntimeElevationCheck::Prompting);
+    };
+    RUNTIME_ELEVATION_HANDLER.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(on_result));
+    });
+    let language = ui_language(ui);
+    let weak = ui.as_weak();
+    if let Err(error) = std::thread::Builder::new()
+        .name("valstretch-elevation".to_string())
+        .spawn(move || {
+            let outcome = prompt_for_monitor_elevation(language, purpose);
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let _guard = guard;
+                let handler = RUNTIME_ELEVATION_HANDLER.with(|slot| slot.borrow_mut().take());
+                if let Some(handler) = handler {
+                    handler(&ui, outcome);
+                }
+            });
+        })
+    {
+        clear_pending_elevation_handler();
+        return Err(error).context("启动管理员提权确认线程失败");
+    }
+    Ok(RuntimeElevationCheck::Prompting)
+}
+
+pub(crate) fn clear_pending_elevation_handler() {
+    RUNTIME_ELEVATION_HANDLER.with(|slot| {
+        let _ = slot.borrow_mut().take();
+    });
 }
 
 pub(crate) fn report_elevation_declined(ui: &AppWindow) {

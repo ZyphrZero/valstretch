@@ -42,6 +42,11 @@ pub enum RelaunchOutcome {
 ///
 /// 返回 `Launched` 后，调用方必须停止当前事件循环；新实例会在单实例锁释放
 /// 后继续启动。返回 `Declined` 时，调用方应取消当前操作并保留准确的权限提示。
+///
+/// 注意：Windows 下本函数会进入 `MessageBoxW` 模态消息循环并调用阻塞的
+/// `ShellExecuteW("runas")`。GUI 事件循环启动后不得在 winit 主线程直接调用，
+/// 否则会与 winit 的 `WM_PAINT` 重绘缓冲机制形成死循环并卡死界面；请改由
+/// 后台线程调用。
 #[cfg(windows)]
 pub fn prompt_and_relaunch(
     language: Language,
@@ -50,7 +55,8 @@ pub fn prompt_and_relaunch(
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_TASKMODAL, MB_YESNO, SW_SHOWNORMAL,
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TASKMODAL,
+        MB_TOPMOST, MB_YESNO, SW_SHOWNORMAL,
     };
 
     let purpose_text = i18n::t(language, purpose.i18n_key());
@@ -62,7 +68,12 @@ pub fn prompt_and_relaunch(
             None,
             PCWSTR(message.as_ptr()),
             PCWSTR(title.as_ptr()),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TASKMODAL,
+            MB_YESNO
+                | MB_ICONWARNING
+                | MB_DEFBUTTON2
+                | MB_TASKMODAL
+                | MB_SETFOREGROUND
+                | MB_TOPMOST,
         ) == IDYES
     };
     if !confirmed {

@@ -21,7 +21,8 @@ use crate::{AppWindow, DriverModeRow, MonitorPanelRow, ToastKind};
 use super::hotkeys::manual_driver_hotkeys_enabled;
 use super::settings_panel::save_settings;
 use super::startup::{
-    report_elevation_declined, request_monitor_elevation, MonitorElevationDecision,
+    report_elevation_declined, request_monitor_elevation_async, MonitorElevationDecision,
+    RuntimeElevationCheck,
 };
 use super::tray::{quit_application, TrayState};
 use super::{
@@ -58,29 +59,27 @@ pub(crate) fn bind_callbacks(
                 return;
             }
 
-            match request_monitor_elevation(
-                ui_language(&ui),
+            let monitor_slot_for_elevation = monitor_slot.clone();
+            let monitor_disable_slot_for_elevation = monitor_disable_slot.clone();
+            let tray_state_for_elevation = tray_state.clone();
+            match request_monitor_elevation_async(
+                &ui,
                 elevation::ElevationPurpose::ManualMonitor,
+                move |ui, decision| match decision {
+                    Ok(MonitorElevationDecision::Ready) => {}
+                    Ok(MonitorElevationDecision::Declined) => report_elevation_declined(ui),
+                    Ok(MonitorElevationDecision::Relaunched) => quit_application(
+                        &monitor_slot_for_elevation,
+                        &monitor_disable_slot_for_elevation,
+                        &tray_state_for_elevation,
+                    ),
+                    Err(error) => report_disable_monitors_elevation_error(ui, &error),
+                },
             ) {
-                Ok(MonitorElevationDecision::Ready) => {}
-                Ok(MonitorElevationDecision::Declined) => {
-                    report_elevation_declined(&ui);
-                    return;
-                }
-                Ok(MonitorElevationDecision::Relaunched) => {
-                    quit_application(&monitor_slot, &monitor_disable_slot, &tray_state);
-                    return;
-                }
+                Ok(RuntimeElevationCheck::Ready) => {}
+                Ok(RuntimeElevationCheck::Prompting) => return,
                 Err(error) => {
-                    let message = tr(
-                        &ui,
-                        "runtime.monitors_disable_failed",
-                        [format!(
-                            "检查管理员权限失败: {error:#}。请确认 UAC 未被禁用，并重新触发本操作重试"
-                        )],
-                    );
-                    push_log(&ui, &format_error_line(&ui, &message));
-                    set_status(&ui, &message, ToastKind::Error);
+                    report_disable_monitors_elevation_error(&ui, &error);
                     return;
                 }
             }
@@ -198,35 +197,44 @@ pub(crate) fn bind_callbacks(
             }
 
             if !automatic_active && lock_manual_monitor_slot(&monitor_disable_slot).is_none() {
-                match request_monitor_elevation(
-                    ui_language(&ui),
+                let instance_id_for_elevation = instance_id.to_string();
+                let monitor_slot_for_elevation = monitor_slot.clone();
+                let monitor_disable_slot_for_elevation = monitor_disable_slot.clone();
+                let tray_state_for_elevation = tray_state.clone();
+                match request_monitor_elevation_async(
+                    &ui,
                     elevation::ElevationPurpose::ManualMonitor,
+                    move |ui, decision| match decision {
+                        Ok(MonitorElevationDecision::Ready) => {}
+                        Ok(MonitorElevationDecision::Declined) => {
+                            report_elevation_declined(ui);
+                            refresh_monitor_panel_async(ui);
+                        }
+                        Ok(MonitorElevationDecision::Relaunched) => quit_application(
+                            &monitor_slot_for_elevation,
+                            &monitor_disable_slot_for_elevation,
+                            &tray_state_for_elevation,
+                        ),
+                        Err(error) => {
+                            report_monitor_state_elevation_error(
+                                ui,
+                                &instance_id_for_elevation,
+                                &error,
+                            );
+                            refresh_monitor_panel_async(ui);
+                        }
+                    },
                 ) {
-                    Ok(MonitorElevationDecision::Ready) => {}
-                    Ok(MonitorElevationDecision::Declined) => {
+                    Ok(RuntimeElevationCheck::Ready) => {}
+                    Ok(RuntimeElevationCheck::Prompting) => {
                         MONITOR_STATUS_REFRESHING.store(false, Ordering::SeqCst);
-                        report_elevation_declined(&ui);
-                        return;
-                    }
-                    Ok(MonitorElevationDecision::Relaunched) => {
-                        MONITOR_STATUS_REFRESHING.store(false, Ordering::SeqCst);
-                        quit_application(&monitor_slot, &monitor_disable_slot, &tray_state);
+                        refresh_monitor_panel_async(&ui);
                         return;
                     }
                     Err(error) => {
                         MONITOR_STATUS_REFRESHING.store(false, Ordering::SeqCst);
-                        let message = tr(
-                            &ui,
-                            "runtime.monitor_state_change_failed",
-                            [
-                                instance_id.to_string(),
-                                format!(
-                                    "检查管理员权限失败: {error:#}。请确认 UAC 未被禁用，然后再次切换该显示器状态重试"
-                                ),
-                            ],
-                        );
-                        push_log(&ui, &format_error_line(&ui, &message));
-                        set_status(&ui, &message, ToastKind::Error);
+                        report_monitor_state_elevation_error(&ui, instance_id.as_str(), &error);
+                        refresh_monitor_panel_async(&ui);
                         return;
                     }
                 }
@@ -249,9 +257,11 @@ pub(crate) fn bind_callbacks(
                         enabled,
                     ) {
                         Ok(states) => (None, Ok(()), Ok(states)),
-                        Err(error) => {
-                            (None, Err(error), monitor_device::enumerate_present_monitors())
-                        }
+                        Err(error) => (
+                            None,
+                            Err(error),
+                            monitor_device::enumerate_present_monitors(),
+                        ),
                     }
                 } else if let Some(mut active) = active {
                     let result = active.set_monitor_enabled(&instance_id, enabled);
@@ -292,11 +302,8 @@ pub(crate) fn bind_callbacks(
                             } else {
                                 t(&ui, "monitor_auto.device_disabled")
                             };
-                            let message = tr(
-                                &ui,
-                                "runtime.monitor_state_changed",
-                                [instance_id, state],
-                            );
+                            let message =
+                                tr(&ui, "runtime.monitor_state_changed", [instance_id, state]);
                             push_log(&ui, &message);
                             set_status(&ui, &message, ToastKind::Success);
                         }
@@ -809,6 +816,33 @@ pub(crate) fn delete_driver_mode_message(
 
 pub(crate) fn report_driver_mode_error(ui: &AppWindow, key: &str, error: &anyhow::Error) {
     let message = tr(ui, key, [format!("{error:#}")]);
+    push_log(ui, &format_error_line(ui, &message));
+    set_status(ui, &message, ToastKind::Error);
+}
+
+fn report_disable_monitors_elevation_error(ui: &AppWindow, error: &anyhow::Error) {
+    let message = tr(
+        ui,
+        "runtime.monitors_disable_failed",
+        [format!(
+            "检查管理员权限失败: {error:#}。请确认 UAC 未被禁用，并重新触发本操作重试"
+        )],
+    );
+    push_log(ui, &format_error_line(ui, &message));
+    set_status(ui, &message, ToastKind::Error);
+}
+
+fn report_monitor_state_elevation_error(ui: &AppWindow, instance_id: &str, error: &anyhow::Error) {
+    let message = tr(
+        ui,
+        "runtime.monitor_state_change_failed",
+        [
+            instance_id.to_string(),
+            format!(
+                "检查管理员权限失败: {error:#}。请确认 UAC 未被禁用，然后再次切换该显示器状态重试"
+            ),
+        ],
+    );
     push_log(ui, &format_error_line(ui, &message));
     set_status(ui, &message, ToastKind::Error);
 }

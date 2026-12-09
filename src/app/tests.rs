@@ -417,6 +417,25 @@ mod icon_button_software_renderer_tests {
     }
 }
 
+mod elevation_prompt_guard_tests {
+    use super::super::startup::ElevationPromptGuard;
+
+    #[test]
+    fn guard_rejects_concurrent_prompts_and_releases_on_drop() {
+        let first = ElevationPromptGuard::try_acquire()
+            .expect("first elevation prompt acquisition should succeed");
+        assert!(
+            ElevationPromptGuard::try_acquire().is_none(),
+            "second concurrent elevation prompt must be rejected while the first is in flight"
+        );
+        drop(first);
+        assert!(
+            ElevationPromptGuard::try_acquire().is_some(),
+            "elevation prompt guard must release when dropped"
+        );
+    }
+}
+
 mod scaling_override_tests {
     use super::super::PendingBoolUpdate;
 

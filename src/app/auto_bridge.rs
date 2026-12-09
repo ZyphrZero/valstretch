@@ -25,12 +25,13 @@ use super::hotkeys::{
 };
 use super::settings_panel::{current_settings, format_validation_failed, save_settings};
 use super::startup::{
-    report_elevation_declined, request_monitor_elevation, MonitorElevationDecision,
+    report_elevation_declined, request_monitor_elevation_async, MonitorElevationDecision,
+    RuntimeElevationCheck,
 };
 use super::tray::{quit_application, TrayState};
 use super::{
     format_error_line, lock_manual_monitor_slot, push_log, set_status, set_status_for_toggle, t,
-    tr, ui_language, AutoMonitorSlot, ManualMonitorSlot,
+    tr, AutoMonitorSlot, ManualMonitorSlot,
 };
 
 #[derive(Clone, Copy)]
@@ -137,17 +138,49 @@ pub(crate) fn set_auto_mode(
         tray_state,
     } = runtime;
     if checked {
-        match request_monitor_elevation(ui_language(ui), elevation::ElevationPurpose::AutoMonitor) {
-            Ok(MonitorElevationDecision::Ready) => {}
-            Ok(MonitorElevationDecision::Declined) => {
-                ui.set_auto_mode(false);
-                ui.set_monitor_auto_phase_key("monitor_auto.phase_blocked".into());
-                report_elevation_declined(ui);
-                save_settings(ui);
-                return;
-            }
-            Ok(MonitorElevationDecision::Relaunched) => {
-                quit_application(monitor_slot, monitor_disable_slot, tray_state);
+        let monitor_slot_for_elevation = monitor_slot.clone();
+        let monitor_disable_slot_for_elevation = monitor_disable_slot.clone();
+        let tray_state_for_elevation = tray_state.clone();
+        match request_monitor_elevation_async(
+            ui,
+            elevation::ElevationPurpose::AutoMonitor,
+            move |ui, decision| match decision {
+                Ok(MonitorElevationDecision::Ready) => {}
+                Ok(MonitorElevationDecision::Declined) => {
+                    ui.set_auto_mode(false);
+                    ui.set_monitor_auto_phase_key("monitor_auto.phase_blocked".into());
+                    report_elevation_declined(ui);
+                    save_settings(ui);
+                }
+                Ok(MonitorElevationDecision::Relaunched) => {
+                    quit_application(
+                        &monitor_slot_for_elevation,
+                        &monitor_disable_slot_for_elevation,
+                        &tray_state_for_elevation,
+                    );
+                }
+                Err(error) => {
+                    ui.set_auto_mode(false);
+                    ui.set_monitor_auto_phase_key("monitor_auto.phase_blocked".into());
+                    let message = tr(
+                        ui,
+                        "runtime.monitor_auto_enable_failed",
+                        [format!(
+                            "检查管理员权限失败: {error:#}。请确认 UAC 未被禁用，并重新触发自动模式重试"
+                        )],
+                    );
+                    push_log(ui, &format_error_line(ui, &message));
+                    set_status(ui, &message, ToastKind::Error);
+                    save_settings(ui);
+                }
+            },
+        ) {
+            Ok(RuntimeElevationCheck::Ready) => {}
+            Ok(RuntimeElevationCheck::Prompting) => {
+                // 提权确认框在后台线程异步展示；先恢复开关状态，避免误将未生效的 auto_mode 持久化。
+                if ui.get_auto_mode() {
+                    ui.set_auto_mode(false);
+                }
                 return;
             }
             Err(error) => {
